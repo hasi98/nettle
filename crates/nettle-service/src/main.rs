@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nettle background capture and storage console service (Layer 1).
+//! Nettle Windows service and CLI entry point.
+
+mod runner;
+mod service_scm;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 use nettle_core::aggregator::bytes_to_mb;
-use nettle_core::app_id::AppIdentifier;
-use nettle_core::batcher::EventBatcher;
-use nettle_core::capture::{is_elevated, pause_if_own_console, stop_stale_session, EtwCapture};
-use nettle_core::config::{CaptureConfig, StorageConfig};
+use nettle_core::capture::{is_elevated, pause_if_own_console};
+use nettle_core::config::StorageConfig;
 use nettle_core::storage::{local_tz_offset_secs, resolve_db_path, Database};
 use tracing_subscriber::EnvFilter;
 
-fn now_utc_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use runner::{now_utc_secs, run_nettle_runtime};
 
 fn exit_with_error(msg: &str) -> ! {
     eprintln!("{msg}");
@@ -39,9 +34,7 @@ fn run_report(storage_cfg: &StorageConfig) {
         }
     };
 
-    let now = now_utc_secs();
-    let tz_offset = local_tz_offset_secs();
-    let rows = match db.today_report(now, tz_offset) {
+    let rows = match db.today_report(now_utc_secs(), local_tz_offset_secs()) {
         Ok(r) => r,
         Err(err) => {
             exit_with_error(&format!("Error: failed to query today's report: {err}"));
@@ -78,14 +71,7 @@ fn truncate_name(name: &str, max_chars: usize) -> String {
     }
 }
 
-fn main() {
-    let storage_cfg = StorageConfig::default();
-
-    if std::env::args().any(|arg| arg == "--report") {
-        run_report(&storage_cfg);
-        return;
-    }
-
+fn run_console() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -96,8 +82,8 @@ fn main() {
         Ok(true) => {}
         Ok(false) => {
             exit_with_error(
-                "Error: nettle-service requires Administrator privileges to capture kernel network ETW events.\n\
-                 Right-click nettle-service.exe and choose 'Run as administrator', or run it from an elevated terminal.",
+                "Error: nettle-service run-console requires Administrator privileges.\n\
+                 Right-click and 'Run as administrator', or run from an elevated terminal.",
             );
         }
         Err(err) => {
@@ -107,130 +93,69 @@ fn main() {
         }
     }
 
-    let capture_cfg = CaptureConfig::default();
-    let db_path = resolve_db_path(&storage_cfg);
-    let mut db = match Database::open(&db_path) {
-        Ok(d) => d,
-        Err(err) => {
-            exit_with_error(&format!(
-                "Error: failed to open SQLite database at {}: {err}",
-                db_path.display()
-            ));
-        }
-    };
-    tracing::info!(db = %db_path.display(), "Opened SQLite database");
-
-    match db.run_maintenance(
-        now_utc_secs(),
-        local_tz_offset_secs(),
-        &storage_cfg.retention,
-    ) {
-        Ok(stats) => tracing::info!(?stats, "Startup maintenance complete"),
-        Err(err) => tracing::error!(error = %err, "Startup maintenance failed"),
-    }
-
-    match stop_stale_session(&capture_cfg.session_name) {
-        Ok(true) => tracing::warn!(
-            session = %capture_cfg.session_name,
-            "Stopped stale ETW session left over from a previous run"
-        ),
-        Ok(false) => {}
-        Err(err) => tracing::warn!(
-            session = %capture_cfg.session_name,
-            error = %err,
-            "Could not check stale ETW session"
-        ),
-    }
-
-    let running = Arc::new(AtomicBool::new(true));
-    let running_ctrlc = Arc::clone(&running);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_ctrlc = Arc::clone(&shutdown);
     if let Err(err) = ctrlc::set_handler(move || {
-        running_ctrlc.store(false, Ordering::SeqCst);
+        shutdown_ctrlc.store(true, Ordering::SeqCst);
     }) {
         exit_with_error(&format!("Error: failed to install Ctrl+C handler: {err}"));
     }
 
-    let batcher = Arc::new(Mutex::new(EventBatcher::new(AppIdentifier::new())));
-    let batcher_cb = Arc::clone(&batcher);
+    if let Err(err) = run_nettle_runtime(shutdown) {
+        exit_with_error(&err);
+    }
+}
 
-    let capture = match EtwCapture::start(capture_cfg.clone(), move |ev| {
-        let tz = local_tz_offset_secs();
-        if let Ok(mut guard) = batcher_cb.lock() {
-            guard.record(&ev, tz);
+fn print_usage() {
+    println!(
+        "Usage: nettle-service <command>\n\n\
+         Commands:\n\
+         \x20 install       Install the 'Nettle' Windows service (requires Admin)\n\
+         \x20 uninstall     Uninstall the 'Nettle' Windows service (requires Admin)\n\
+         \x20 start         Start the 'Nettle' Windows service (requires Admin)\n\
+         \x20 stop          Stop the 'Nettle' Windows service (requires Admin)\n\
+         \x20 run-console   Run in foreground console mode (requires Admin)\n\
+         \x20 --report      Print today's per-app usage report from SQLite\n"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.is_empty() {
+        // When started by Windows SCM, dispatch_service() connects to the service dispatcher.
+        if let Err(err) = service_scm::dispatch_service() {
+            eprintln!(
+                "Failed to start as a Windows service ({err}).\n\
+                 To run interactively, use 'nettle-service run-console'."
+            );
+            print_usage();
+            std::process::exit(1);
         }
-    }) {
-        Ok(c) => c,
-        Err(err) => {
-            exit_with_error(&format!(
-                "Error: failed to start ETW session '{}': {err}",
-                capture_cfg.session_name
-            ));
+        return;
+    }
+
+    let res = match args[0].as_str() {
+        "install" => service_scm::install_service(),
+        "uninstall" => service_scm::uninstall_service(),
+        "start" => service_scm::start_service_cmd(),
+        "stop" => service_scm::stop_service_cmd(),
+        "run-console" => {
+            run_console();
+            Ok(())
         }
+        "--report" => {
+            run_report(&StorageConfig::default());
+            Ok(())
+        }
+        "--help" | "-h" | "help" => {
+            print_usage();
+            Ok(())
+        }
+        other => Err(format!("Unknown command '{other}'. Use --help for usage.")),
     };
 
-    tracing::info!(
-        session = %capture_cfg.session_name,
-        exclude_loopback = capture_cfg.exclude_loopback,
-        flush_secs = storage_cfg.flush_interval_secs,
-        "Nettle service started; press Ctrl+C to stop"
-    );
-
-    let flush_interval = Duration::from_secs(storage_cfg.flush_interval_secs);
-    let maint_interval = Duration::from_secs(storage_cfg.maintenance_interval_secs);
-    let mut last_flush = Instant::now();
-    let mut last_maint = Instant::now();
-    let mut last_lost_count = 0u64;
-
-    while running.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(200));
-
-        if last_flush.elapsed() >= flush_interval {
-            last_flush = Instant::now();
-            let batch = batcher.lock().unwrap().take_batch();
-            if !batch.is_empty() {
-                if let Err(err) =
-                    db.flush_batch(&batch, storage_cfg.max_connections_per_app_per_day)
-                {
-                    tracing::error!(error = %err, "Failed to flush batch to SQLite");
-                }
-            }
-
-            let lost = capture.lost_events_count();
-            if lost > last_lost_count {
-                tracing::warn!(
-                    total_lost = lost,
-                    delta = lost - last_lost_count,
-                    "ETW capture reported lost/dropped events"
-                );
-                last_lost_count = lost;
-            }
-        }
-
-        if last_maint.elapsed() >= maint_interval {
-            last_maint = Instant::now();
-            match db.run_maintenance(
-                now_utc_secs(),
-                local_tz_offset_secs(),
-                &storage_cfg.retention,
-            ) {
-                Ok(stats) => tracing::info!(?stats, "Hourly maintenance complete"),
-                Err(err) => tracing::error!(error = %err, "Hourly maintenance failed"),
-            }
-        }
+    if let Err(err) = res {
+        exit_with_error(&err);
     }
-
-    tracing::info!("Shutting down: stopping ETW session and flushing final batch...");
-    if let Err(err) = capture.stop() {
-        tracing::warn!(error = %err, "Error while stopping ETW session");
-    }
-
-    let final_batch = batcher.lock().unwrap().take_batch();
-    if !final_batch.is_empty() {
-        if let Err(err) = db.flush_batch(&final_batch, storage_cfg.max_connections_per_app_per_day)
-        {
-            tracing::error!(error = %err, "Failed to flush final batch to SQLite");
-        }
-    }
-    drop(db);
-    tracing::info!("Nettle service stopped cleanly");
 }
