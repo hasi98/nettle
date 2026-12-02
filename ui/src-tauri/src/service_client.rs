@@ -101,6 +101,51 @@ pub struct ConnectionRow {
     pub last_seen: i64,
     pub bytes_down: u64,
     pub bytes_up: u64,
+    pub domain: Option<String>,
+    pub domain_source: Option<String>,
+    pub domain_is_hint: bool,
+    pub country_code: Option<String>,
+    pub asn: Option<u32>,
+    pub asn_org: Option<String>,
+    pub service: Option<String>,
+    pub likely_encrypted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppDomainRow {
+    pub domain: String,
+    pub domain_source: String,
+    pub country_code: Option<String>,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupRow {
+    pub key: String,
+    pub label: String,
+    pub country_code: Option<String>,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+    pub connection_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeoIpStatus {
+    pub city_db_date: Option<u64>,
+    pub asn_db_date: Option<u64>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichmentStatus {
+    pub geoip: GeoIpStatus,
+    pub rdns_queue_depth: usize,
+    pub rdns_cache_size: usize,
+    pub dns_cache_size: usize,
+    pub dropped_lookups: usize,
 }
 
 #[derive(Debug)]
@@ -246,6 +291,51 @@ impl NettleClient {
             query.push_str(&format!("&day={d}"));
         }
         self.get_json(&query).await
+    }
+
+    pub async fn get_app_domains(
+        &self,
+        app_id: i64,
+        day: Option<i64>,
+    ) -> Result<Vec<AppDomainRow>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_app_domains(app_id));
+        }
+        let mut query = format!("/v1/apps/{app_id}/domains");
+        if let Some(d) = day {
+            query.push_str(&format!("?day={d}"));
+        }
+        self.get_json(&query).await
+    }
+
+    pub async fn get_groups(
+        &self,
+        by: &str,
+        from: Option<i64>,
+        to: Option<i64>,
+        app_id: Option<i64>,
+    ) -> Result<Vec<GroupRow>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_groups(by));
+        }
+        let mut query = format!("/v1/groups?by={by}");
+        if let Some(f) = from {
+            query.push_str(&format!("&from={f}"));
+        }
+        if let Some(t) = to {
+            query.push_str(&format!("&to={t}"));
+        }
+        if let Some(aid) = app_id {
+            query.push_str(&format!("&app_id={aid}"));
+        }
+        self.get_json(&query).await
+    }
+
+    pub async fn get_enrichment_status(&self) -> Result<EnrichmentStatus, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_enrichment_status());
+        }
+        self.get_json("/v1/enrichment/status").await
     }
 }
 

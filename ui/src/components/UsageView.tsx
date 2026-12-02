@@ -3,15 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts";
-import type { UsageResponse } from "../types";
+import type { GroupRow, UsageResponse } from "../types";
 import { appColor, formatBytes, formatTimestamp } from "../utils/format";
 import { AppIcon } from "./AppIcon";
+import { CountryFlag } from "./CountryFlag";
 
 type PeriodDays = 7 | 30 | 90;
 
 export function UsageView({ themeKey }: { themeKey: string }) {
   const [days, setDays] = useState<PeriodDays>(30);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
+  const [topCountries, setTopCountries] = useState<GroupRow[]>([]);
+  const [topNetworks, setTopNetworks] = useState<GroupRow[]>([]);
   const [loading, setLoading] = useState(false);
 
   const chartEl = useRef<HTMLDivElement | null>(null);
@@ -21,14 +24,31 @@ export function UsageView({ themeKey }: { themeKey: string }) {
     const to = Math.floor(Date.now() / 1000);
     const from = to - days * 86400;
     setLoading(true);
-    invoke<UsageResponse>("get_usage", {
-      from,
-      to,
-      resolution: "1d",
-      appId: null,
-    })
-      .then((resp) => setUsage(resp))
-      .catch(() => setUsage(null))
+    Promise.all([
+      invoke<UsageResponse>("get_usage", {
+        from,
+        to,
+        resolution: "1d",
+        appId: null,
+      }).catch(() => null),
+      invoke<GroupRow[]>("get_groups", {
+        by: "country",
+        from,
+        to,
+        appId: null,
+      }).catch(() => []),
+      invoke<GroupRow[]>("get_groups", {
+        by: "asn",
+        from,
+        to,
+        appId: null,
+      }).catch(() => []),
+    ])
+      .then(([resp, countries, networks]) => {
+        setUsage(resp);
+        setTopCountries((countries ?? []).slice(0, 8));
+        setTopNetworks((networks ?? []).slice(0, 8));
+      })
       .finally(() => setLoading(false));
   }, [days]);
 
@@ -89,7 +109,8 @@ export function UsageView({ themeKey }: { themeKey: string }) {
     if (!chart) return;
     const styles = getComputedStyle(document.documentElement);
     const axisColor = styles.getPropertyValue("--axis-color").trim() || "#879392";
-    const gridColor = styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
+    const gridColor =
+      styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
     const accent = styles.getPropertyValue("--accent").trim() || "#5fa37a";
 
     chart.setOption({
@@ -103,7 +124,11 @@ export function UsageView({ themeKey }: { themeKey: string }) {
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: axisColor, fontSize: 11, formatter: (v: number) => formatBytes(v) },
+        axisLabel: {
+          color: axisColor,
+          fontSize: 11,
+          formatter: (v: number) => formatBytes(v),
+        },
         splitLine: { lineStyle: { color: gridColor } },
       },
       series: [
@@ -166,6 +191,48 @@ export function UsageView({ themeKey }: { themeKey: string }) {
         >
           <div ref={chartEl} style={{ width: "100%", height: "230px" }} />
         </div>
+      </section>
+
+      <section className="grid grid-cols-2 gap-5">
+        <article className="glass-card rounded-2xl p-6 flex flex-col gap-3">
+          <h2 className="text-[16px] font-semibold">Top countries ({days}d)</h2>
+          {topCountries.length === 0 ? (
+            <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+              No country data recorded yet.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2.5">
+              {topCountries.map((c) => (
+                <li key={c.key} className="flex items-center justify-between text-[13px]">
+                  <CountryFlag code={c.country_code ?? c.key} />
+                  <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                    {formatBytes(c.bytes_down + c.bytes_up)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </article>
+
+        <article className="glass-card rounded-2xl p-6 flex flex-col gap-3">
+          <h2 className="text-[16px] font-semibold">Top networks ({days}d)</h2>
+          {topNetworks.length === 0 ? (
+            <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+              No network ASN data recorded yet.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2.5">
+              {topNetworks.map((n) => (
+                <li key={n.key} className="flex items-center justify-between gap-2 text-[13px]">
+                  <span className="truncate">{n.label}</span>
+                  <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
+                    {formatBytes(n.bytes_down + n.bytes_up)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </article>
       </section>
 
       <section className="glass-card rounded-2xl p-6 flex flex-col gap-4">

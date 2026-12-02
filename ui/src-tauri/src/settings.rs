@@ -18,12 +18,20 @@ pub enum ThemeMode {
     System,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSettings {
     pub theme: ThemeMode,
     pub reduce_transparency: bool,
     /// Optional native blur (Mica on Windows 11, Acrylic on Windows 10). Default OFF.
     pub window_vibrancy: bool,
+    #[serde(default = "default_true")]
+    pub reverse_dns_enabled: bool,
+    #[serde(default = "default_true")]
+    pub geoip_auto_download: bool,
 }
 
 impl Default for UiSettings {
@@ -32,6 +40,8 @@ impl Default for UiSettings {
             theme: ThemeMode::Dark,
             reduce_transparency: false,
             window_vibrancy: false,
+            reverse_dns_enabled: true,
+            geoip_auto_download: true,
         }
     }
 }
@@ -59,7 +69,21 @@ pub fn save_settings(settings: &UiSettings) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))
+    std::fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))?;
+
+    // Best-effort sync of enrichment settings to %ProgramData%\Nettle\enrichment.json.
+    let program_data = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    let enrichment_path = program_data.join("Nettle").join("enrichment.json");
+    let enrichment_json = serde_json::json!({
+        "reverse_dns_enabled": settings.reverse_dns_enabled,
+        "geoip_auto_download": settings.geoip_auto_download,
+    });
+    if let Ok(s) = serde_json::to_string_pretty(&enrichment_json) {
+        let _ = std::fs::write(enrichment_path, s);
+    }
+    Ok(())
 }
 
 /// Reads Windows HKCU Personalize\EnableTransparency (0 => OS reduce transparency is enabled).

@@ -5,8 +5,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::service_client::{
-    AppSummary, AppUsageSeries, ConnectionRow, LiveAppRate, LiveTick, ServiceStatus, UsagePoint,
-    UsageResponse,
+    AppDomainRow, AppSummary, AppUsageSeries, ConnectionRow, EnrichmentStatus, GeoIpStatus,
+    GroupRow, LiveAppRate, LiveTick, ServiceStatus, UsagePoint, UsageResponse,
 };
 
 pub fn is_demo_mode() -> bool {
@@ -176,32 +176,169 @@ pub fn demo_connections(app_id: Option<i64>) -> Vec<ConnectionRow> {
     let ts = now_secs();
     let day_ts = (ts / 86400) * 86400;
     let endpoints = [
-        (1, "out", "tcp", "104.16.132.229", 443, 8_420_000, 320_000),
-        (1, "out", "udp", "172.217.16.206", 443, 3_150_000, 410_000),
-        (2, "out", "tcp", "35.186.224.25", 4070, 5_210_000, 180_000),
-        (3, "out", "tcp", "52.22.14.91", 443, 2_890_000, 640_000),
-        (4, "out", "tcp", "54.192.151.12", 443, 980_000, 210_000),
-        (5, "out", "tcp", "140.82.121.4", 443, 740_000, 115_000),
+        (1, "out", "tcp", "104.16.132.229", 443, 8_420_000, 320_000, Some("cdn.cloudflare.net"), Some("dns-query"), false, Some("US"), Some(13335), Some("Cloudflare, Inc."), Some("https"), true),
+        (1, "out", "udp", "172.217.16.206", 443, 3_150_000, 410_000, Some("www.google.com"), Some("dns-query"), false, Some("US"), Some(15169), Some("Google LLC"), Some("https"), true),
+        (2, "out", "tcp", "35.186.224.25", 4070, 5_210_000, 180_000, Some("ap-gew1.spotify.com"), Some("reverse-dns"), true, Some("DE"), Some(15169), Some("Google Cloud"), None, false),
+        (3, "out", "tcp", "52.22.14.91", 443, 2_890_000, 640_000, Some("registry-1.docker.io"), Some("dns-query"), false, Some("US"), Some(14618), Some("Amazon.com, Inc."), Some("https"), true),
+        (4, "out", "tcp", "54.192.151.12", 443, 980_000, 210_000, Some("slack.com"), Some("dns-query"), false, Some("US"), Some(16509), Some("Amazon CloudFront"), Some("https"), true),
+        (5, "out", "tcp", "140.82.121.4", 443, 740_000, 115_000, Some("github.com"), Some("dns-query"), false, Some("GB"), Some(36459), Some("GitHub, Inc."), Some("https"), true),
     ];
 
     endpoints
         .iter()
         .enumerate()
         .filter(|(_, (aid, ..))| app_id.is_none_or(|id| id == *aid))
-        .map(|(idx, (aid, dir, proto, addr, port, down, up))| ConnectionRow {
-            id: (idx + 1) as i64,
-            app_id: *aid,
-            day_ts,
-            direction: (*dir).to_string(),
-            proto: (*proto).to_string(),
-            remote_addr: (*addr).to_string(),
-            remote_port: *port,
-            first_seen: ts - 1800,
-            last_seen: ts - (idx as i64 * 12),
-            bytes_down: *down,
-            bytes_up: *up,
+        .map(
+            |(idx, (aid, dir, proto, addr, port, down, up, dom, src, hint, cc, asn, org, svc, enc))| {
+                ConnectionRow {
+                    id: (idx + 1) as i64,
+                    app_id: *aid,
+                    day_ts,
+                    direction: (*dir).to_string(),
+                    proto: (*proto).to_string(),
+                    remote_addr: (*addr).to_string(),
+                    remote_port: *port,
+                    first_seen: ts - 1800,
+                    last_seen: ts - (idx as i64 * 12),
+                    bytes_down: *down,
+                    bytes_up: *up,
+                    domain: dom.map(str::to_string),
+                    domain_source: src.map(str::to_string),
+                    domain_is_hint: *hint,
+                    country_code: cc.map(str::to_string),
+                    asn: *asn,
+                    asn_org: org.map(str::to_string),
+                    service: svc.map(str::to_string),
+                    likely_encrypted: *enc,
+                }
+            },
+        )
+        .collect()
+}
+
+pub fn demo_app_domains(app_id: i64) -> Vec<AppDomainRow> {
+    demo_connections(Some(app_id))
+        .into_iter()
+        .filter_map(|c| {
+            let domain = c.domain?;
+            Some(AppDomainRow {
+                domain,
+                domain_source: c.domain_source.unwrap_or_else(|| "dns-query".to_string()),
+                country_code: c.country_code,
+                first_seen: c.first_seen,
+                last_seen: c.last_seen,
+                bytes_down: c.bytes_down,
+                bytes_up: c.bytes_up,
+            })
         })
         .collect()
+}
+
+pub fn demo_groups(by: &str) -> Vec<GroupRow> {
+    match by {
+        "country" => vec![
+            GroupRow {
+                key: "US".to_string(),
+                label: "US".to_string(),
+                country_code: Some("US".to_string()),
+                bytes_down: 15_440_000,
+                bytes_up: 1_580_000,
+                connection_count: 4,
+            },
+            GroupRow {
+                key: "DE".to_string(),
+                label: "DE".to_string(),
+                country_code: Some("DE".to_string()),
+                bytes_down: 5_210_000,
+                bytes_up: 180_000,
+                connection_count: 1,
+            },
+            GroupRow {
+                key: "GB".to_string(),
+                label: "GB".to_string(),
+                country_code: Some("GB".to_string()),
+                bytes_down: 740_000,
+                bytes_up: 115_000,
+                connection_count: 1,
+            },
+        ],
+        "asn" => vec![
+            GroupRow {
+                key: "13335".to_string(),
+                label: "Cloudflare, Inc.".to_string(),
+                country_code: Some("US".to_string()),
+                bytes_down: 8_420_000,
+                bytes_up: 320_000,
+                connection_count: 1,
+            },
+            GroupRow {
+                key: "15169".to_string(),
+                label: "Google LLC".to_string(),
+                country_code: Some("US".to_string()),
+                bytes_down: 8_360_000,
+                bytes_up: 590_000,
+                connection_count: 2,
+            },
+        ],
+        "port" => vec![
+            GroupRow {
+                key: "443".to_string(),
+                label: "443 (https)".to_string(),
+                country_code: None,
+                bytes_down: 16_180_000,
+                bytes_up: 1_695_000,
+                connection_count: 5,
+            },
+            GroupRow {
+                key: "4070".to_string(),
+                label: "4070".to_string(),
+                country_code: None,
+                bytes_down: 5_210_000,
+                bytes_up: 180_000,
+                connection_count: 1,
+            },
+        ],
+        "protocol" => vec![
+            GroupRow {
+                key: "tcp".to_string(),
+                label: "TCP".to_string(),
+                country_code: None,
+                bytes_down: 18_240_000,
+                bytes_up: 1_465_000,
+                connection_count: 5,
+            },
+            GroupRow {
+                key: "udp".to_string(),
+                label: "UDP".to_string(),
+                country_code: None,
+                bytes_down: 3_150_000,
+                bytes_up: 410_000,
+                connection_count: 1,
+            },
+        ],
+        _ => vec![GroupRow {
+            key: "cdn.cloudflare.net".to_string(),
+            label: "cdn.cloudflare.net".to_string(),
+            country_code: Some("US".to_string()),
+            bytes_down: 8_420_000,
+            bytes_up: 320_000,
+            connection_count: 1,
+        }],
+    }
+}
+
+pub fn demo_enrichment_status() -> EnrichmentStatus {
+    EnrichmentStatus {
+        geoip: GeoIpStatus {
+            city_db_date: Some(now_secs() as u64 - 86400),
+            asn_db_date: Some(now_secs() as u64 - 86400),
+            source: "DB-IP Lite (CC BY 4.0) — https://db-ip.com".to_string(),
+        },
+        rdns_queue_depth: 0,
+        rdns_cache_size: 42,
+        dns_cache_size: 128,
+        dropped_lookups: 0,
+    }
 }
 
 #[cfg(test)]

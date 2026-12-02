@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts";
-import type { AppSummary, ConnectionRow, UsageResponse } from "../types";
+import type { AppDomainRow, AppSummary, ConnectionRow, UsageResponse } from "../types";
 import { formatBytes, formatDateTime, formatTimestamp } from "../utils/format";
 import { AppIcon } from "./AppIcon";
+import { CountryFlag } from "./CountryFlag";
 
 export function AppDetailView({
   app,
@@ -18,6 +19,7 @@ export function AppDetailView({
 }) {
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [connections, setConnections] = useState<ConnectionRow[]>([]);
+  const [domains, setDomains] = useState<AppDomainRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const chartEl = useRef<HTMLDivElement | null>(null);
@@ -40,10 +42,15 @@ export function AppDetailView({
         appId: app.app_id,
         day: null,
       }).catch(() => []),
-    ]).then(([u, c]) => {
+      invoke<AppDomainRow[]>("get_app_domains", {
+        appId: app.app_id,
+        day: null,
+      }).catch(() => []),
+    ]).then(([u, c, d]) => {
       if (cancelled) return;
       setUsage(u);
       setConnections(c ?? []);
+      setDomains(d ?? []);
       setLoading(false);
     });
 
@@ -70,7 +77,8 @@ export function AppDetailView({
     const points = usage?.series[0]?.points ?? [];
     const styles = getComputedStyle(document.documentElement);
     const axisColor = styles.getPropertyValue("--axis-color").trim() || "#879392";
-    const gridColor = styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
+    const gridColor =
+      styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
 
     chart.setOption({
       animation: false,
@@ -83,7 +91,11 @@ export function AppDetailView({
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: axisColor, fontSize: 11, formatter: (v: number) => formatBytes(v) },
+        axisLabel: {
+          color: axisColor,
+          fontSize: 11,
+          formatter: (v: number) => formatBytes(v),
+        },
         splitLine: { lineStyle: { color: gridColor } },
       },
       series: [
@@ -168,6 +180,57 @@ export function AppDetailView({
         </div>
       </section>
 
+      {/* Domains section */}
+      <section className="glass-card rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b" style={{ borderColor: "var(--glass-border)" }}>
+          <h2 className="text-[16px] font-semibold">
+            Domains ({loading ? "loading..." : domains.length})
+          </h2>
+        </div>
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
+              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Domain
+              </th>
+              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Country
+              </th>
+              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Source
+              </th>
+              <th className="px-5 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+                Bytes
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {domains.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="px-5 py-5 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                  No domains recorded for this app yet.
+                </td>
+              </tr>
+            ) : (
+              domains.map((d) => (
+                <tr key={d.domain} className="border-b" style={{ borderColor: "var(--glass-border)" }}>
+                  <td className="px-5 py-3 text-[13px] font-medium">{d.domain}</td>
+                  <td className="px-5 py-3">
+                    <CountryFlag code={d.country_code} />
+                  </td>
+                  <td className="px-5 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    {d.domain_source}
+                  </td>
+                  <td className="px-5 py-3 text-[13px] tabular-nums text-right">
+                    {formatBytes(d.bytes_down + d.bytes_up)}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </section>
+
       <section className="glass-card rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b" style={{ borderColor: "var(--glass-border)" }}>
           <h2 className="text-[16px] font-semibold">
@@ -177,19 +240,22 @@ export function AppDetailView({
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Remote address
+              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Host / IP
               </th>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Port
+              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Country
               </th>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Protocol
+              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Network
               </th>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                Service / Port
+              </th>
+              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
                 Direction
               </th>
-              <th className="px-5 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+              <th className="px-4 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
                 Bytes
               </th>
             </tr>
@@ -197,18 +263,40 @@ export function AppDetailView({
           <tbody>
             {connections.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-5 py-6 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                <td colSpan={6} className="px-5 py-6 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
                   {loading ? "Loading connections..." : "No connections recorded today."}
                 </td>
               </tr>
             ) : (
               connections.map((c) => (
                 <tr key={c.id} className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-                  <td className="px-5 py-3 text-[13px]">{c.remote_addr}</td>
-                  <td className="px-5 py-3 text-[13px] tabular-nums">{c.remote_port}</td>
-                  <td className="px-5 py-3 text-[13px] uppercase">{c.proto}</td>
-                  <td className="px-5 py-3 text-[13px]">{c.direction}</td>
-                  <td className="px-5 py-3 text-[13px] tabular-nums text-right">
+                  <td className="px-4 py-3 text-[13px]" title={c.remote_addr}>
+                    <span>{c.domain ?? c.remote_addr}</span>
+                    {c.domain_is_hint && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] glass-subtle">
+                        hint
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <CountryFlag code={c.country_code} />
+                  </td>
+                  <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    {c.asn_org ?? "unknown"}
+                  </td>
+                  <td className="px-4 py-3 text-[13px] tabular-nums">
+                    {c.likely_encrypted && (
+                      <span className="mr-1" title="Usually encrypted">
+                        🔒
+                      </span>
+                    )}
+                    {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}{" "}
+                    <span className="text-[11px] uppercase" style={{ color: "var(--text-secondary)" }}>
+                      {c.proto}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-[13px]">{c.direction}</td>
+                  <td className="px-4 py-3 text-[13px] tabular-nums text-right">
                     {formatBytes(c.bytes_down + c.bytes_up)}
                   </td>
                 </tr>

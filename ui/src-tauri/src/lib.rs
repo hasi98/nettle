@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use service_client::{
-    spawn_live_ws_loop, AppSummary, ConnectionRow, NettleClient, ServiceStatus, UsageResponse,
+    spawn_live_ws_loop, AppDomainRow, AppSummary, ConnectionRow, EnrichmentStatus, GroupRow,
+    NettleClient, ServiceStatus, UsageResponse,
 };
 use settings::{
     apply_window_vibrancy, detect_os_reduce_transparency, load_settings, save_settings, ThemeMode,
@@ -50,6 +51,31 @@ async fn get_connections(
     day: Option<i64>,
 ) -> Result<Vec<ConnectionRow>, String> {
     client.get_connections(app_id, day).await
+}
+
+#[tauri::command]
+async fn get_app_domains(
+    client: State<'_, NettleClient>,
+    app_id: i64,
+    day: Option<i64>,
+) -> Result<Vec<AppDomainRow>, String> {
+    client.get_app_domains(app_id, day).await
+}
+
+#[tauri::command]
+async fn get_groups(
+    client: State<'_, NettleClient>,
+    by: String,
+    from: Option<i64>,
+    to: Option<i64>,
+    app_id: Option<i64>,
+) -> Result<Vec<GroupRow>, String> {
+    client.get_groups(&by, from, to, app_id).await
+}
+
+#[tauri::command]
+async fn get_enrichment_status(client: State<'_, NettleClient>) -> Result<EnrichmentStatus, String> {
+    client.get_enrichment_status().await
 }
 
 #[tauri::command]
@@ -154,6 +180,9 @@ pub fn run() {
             get_apps,
             get_usage,
             get_connections,
+            get_app_domains,
+            get_groups,
+            get_enrichment_status,
             get_app_icon,
             get_ui_settings,
             save_ui_settings,

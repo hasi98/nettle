@@ -57,6 +57,8 @@ function MainApp() {
     theme: "dark",
     reduce_transparency: false,
     window_vibrancy: false,
+    reverse_dns_enabled: true,
+    geoip_auto_download: true,
   });
   const [osReduceTransparency, setOsReduceTransparency] = useState(false);
 

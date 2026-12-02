@@ -70,6 +70,47 @@ export interface ConnectionRow {
   last_seen: number;
   bytes_down: number;
   bytes_up: number;
+  domain: string | null;
+  domain_source: string | null;
+  domain_is_hint: boolean;
+  country_code: string | null;
+  asn: number | null;
+  asn_org: string | null;
+  service: string | null;
+  likely_encrypted: boolean;
+}
+
+export interface AppDomainRow {
+  domain: string;
+  domain_source: string;
+  country_code: string | null;
+  first_seen: number;
+  last_seen: number;
+  bytes_down: number;
+  bytes_up: number;
+}
+
+export interface GroupRow {
+  key: string;
+  label: string;
+  country_code: string | null;
+  bytes_down: number;
+  bytes_up: number;
+  connection_count: number;
+}
+
+export interface GeoIpStatus {
+  city_db_date: number | null;
+  asn_db_date: number | null;
+  source: string;
+}
+
+export interface EnrichmentStatus {
+  geoip: GeoIpStatus;
+  rdns_queue_depth: number;
+  rdns_cache_size: number;
+  dns_cache_size: number;
+  dropped_lookups: number;
 }
 
 export type ThemeMode = "dark" | "light" | "system";
@@ -78,4 +119,6 @@ export interface UiSettings {
   theme: ThemeMode;
   reduce_transparency: boolean;
   window_vibrancy: boolean;
+  reverse_dns_enabled: boolean;
+  geoip_auto_download: boolean;
 }
