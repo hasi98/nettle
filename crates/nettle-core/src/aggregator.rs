@@ -2,11 +2,7 @@
 
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    Download,
-    Upload,
-}
+use crate::capture::Direction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkEvent {
@@ -73,7 +69,6 @@ impl TrafficAggregator {
         }
     }
 
-    #[cfg(test)]
     pub fn record_events(&mut self, events: impl IntoIterator<Item = NetworkEvent>) {
         for event in events {
             self.record_event(event);
@@ -164,7 +159,6 @@ mod tests {
         assert_eq!(top[1].total_rx_bytes, 2048);
         assert_eq!(top[1].total_tx_bytes, 1024);
 
-        // Next interval with no new events should have 0 interval bytes but preserve totals.
         let top_next = agg.snapshot_and_reset_interval(10);
         assert_eq!(top_next.len(), 3);
         assert_eq!(top_next[0].pid, 200);
@@ -188,7 +182,6 @@ mod tests {
             bytes: 10_000,
         });
 
-        // Same PID, different start_time -> OS reused PID 4242.
         agg.record_event(NetworkEvent {
             pid: 4242,
             start_time: Some(2000),

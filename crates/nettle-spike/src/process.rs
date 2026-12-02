@@ -4,12 +4,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 struct OwnedHandle(HANDLE);
@@ -22,31 +19,6 @@ impl Drop for OwnedHandle {
             }
         }
     }
-}
-
-/// Returns true if the current process is running with elevated (Administrator) privileges.
-pub fn is_elevated() -> Result<bool, String> {
-    let mut token = HANDLE::default();
-    unsafe {
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
-            .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
-    }
-    let _token_guard = OwnedHandle(token);
-
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut returned_len = 0u32;
-    unsafe {
-        GetTokenInformation(
-            token,
-            TokenElevation,
-            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut _),
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut returned_len,
-        )
-        .map_err(|e| format!("GetTokenInformation(TokenElevation) failed: {e}"))?;
-    }
-
-    Ok(elevation.TokenIsElevated != 0)
 }
 
 #[derive(Debug, Clone)]
