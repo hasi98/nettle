@@ -5,14 +5,18 @@
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HOST};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+
+use crate::demo;
 
 const DEFAULT_PORT: u16 = 47821;
 
@@ -82,6 +86,21 @@ pub struct LiveTick {
     pub total_up_bps: u64,
     pub dropped_events: u64,
     pub apps: Vec<LiveAppRate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionRow {
+    pub id: i64,
+    pub app_id: i64,
+    pub day_ts: i64,
+    pub direction: String,
+    pub proto: String,
+    pub remote_addr: String,
+    pub remote_port: u16,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
 }
 
 #[derive(Debug)]
@@ -181,10 +200,16 @@ impl NettleClient {
     }
 
     pub async fn get_status(&self) -> Result<ServiceStatus, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_status());
+        }
         self.get_json("/v1/status").await
     }
 
     pub async fn get_apps(&self) -> Result<Vec<AppSummary>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_apps());
+        }
         self.get_json("/v1/apps").await
     }
 
@@ -195,6 +220,9 @@ impl NettleClient {
         resolution: Option<String>,
         app_id: Option<i64>,
     ) -> Result<UsageResponse, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_usage(from, to, resolution, app_id));
+        }
         let mut query = format!("/v1/usage?from={from}&to={to}");
         if let Some(res) = resolution {
             query.push_str(&format!("&resolution={res}"));
@@ -204,10 +232,57 @@ impl NettleClient {
         }
         self.get_json(&query).await
     }
+
+    pub async fn get_connections(
+        &self,
+        app_id: i64,
+        day: Option<i64>,
+    ) -> Result<Vec<ConnectionRow>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_connections(Some(app_id)));
+        }
+        let mut query = format!("/v1/connections?app_id={app_id}");
+        if let Some(d) = day {
+            query.push_str(&format!("&day={d}"));
+        }
+        self.get_json(&query).await
+    }
 }
 
-pub fn spawn_live_ws_loop(app: AppHandle) {
+fn should_emit_live(
+    app: &AppHandle,
+    paused_live: &AtomicBool,
+    window_active: &AtomicBool,
+) -> bool {
+    if paused_live.load(Ordering::Relaxed) {
+        return false;
+    }
+    if window_active.load(Ordering::Relaxed) {
+        return true;
+    }
+    app.get_webview_window("tray-popup")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+pub fn spawn_live_ws_loop(
+    app: AppHandle,
+    paused_live: Arc<AtomicBool>,
+    window_active: Arc<AtomicBool>,
+) {
     tauri::async_runtime::spawn(async move {
+        if demo::is_demo_mode() {
+            let _ = app.emit("nettle:connection-state", ConnectionStateEvent::Connected);
+            let mut step = 0u64;
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                step = step.wrapping_add(1);
+                if should_emit_live(&app, &paused_live, &window_active) {
+                    let _ = app.emit("nettle:live-tick", demo::demo_tick(step));
+                }
+            }
+        }
+
         let mut backoff_secs = 1u64;
         loop {
             let token = match read_api_token() {
@@ -258,7 +333,9 @@ pub fn spawn_live_ws_loop(app: AppHandle) {
                     while let Some(msg) = ws_stream.next().await {
                         match msg {
                             Ok(Message::Text(text)) => {
-                                if let Ok(tick) = serde_json::from_str::<LiveTick>(&text) {
+                                if should_emit_live(&app, &paused_live, &window_active)
+                                    && let Ok(tick) = serde_json::from_str::<LiveTick>(&text)
+                                {
                                     let _ = app.emit("nettle:live-tick", tick);
                                 }
                             }
