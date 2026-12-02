@@ -2,5 +2,7 @@
 
 pub mod aggregator;
 pub mod app_id;
+pub mod batcher;
 pub mod capture;
 pub mod config;
+pub mod storage;
