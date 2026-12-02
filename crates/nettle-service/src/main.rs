@@ -2,6 +2,7 @@
 
 //! Nettle Windows service and CLI entry point.
 
+mod api;
 mod runner;
 mod service_scm;
 

@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::Serialize;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
 use crate::config::{RetentionConfig, StorageConfig};
@@ -151,6 +152,96 @@ pub struct AppUsageReport {
     pub bytes_up: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageResolution {
+    #[serde(rename = "1m")]
+    OneMinute,
+    #[serde(rename = "1h")]
+    OneHour,
+    #[serde(rename = "1d")]
+    OneDay,
+}
+
+impl UsageResolution {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "1m" => Some(Self::OneMinute),
+            "1h" => Some(Self::OneHour),
+            "1d" => Some(Self::OneDay),
+            _ => None,
+        }
+    }
+
+    pub fn pick_auto(from: i64, to: i64) -> Self {
+        let span = to - from;
+        if span <= 3 * 3600 {
+            Self::OneMinute
+        } else if span <= 14 * 86400 {
+            Self::OneHour
+        } else {
+            Self::OneDay
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppSummaryRow {
+    pub app_id: i64,
+    pub name: String,
+    pub exe_path: String,
+    pub today_bytes_down: u64,
+    pub today_bytes_up: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsagePoint {
+    pub ts: i64,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUsageSeries {
+    pub app_id: i64,
+    pub name: String,
+    pub exe_path: String,
+    pub points: Vec<UsagePoint>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionRow {
+    pub id: i64,
+    pub app_id: i64,
+    pub day_ts: i64,
+    pub direction: String,
+    pub proto: String,
+    pub remote_addr: String,
+    pub remote_port: u16,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+}
+
+#[derive(Debug)]
+pub enum UsageQueryError {
+    Storage(StorageError),
+    TooManyPoints,
+}
+
+impl From<StorageError> for UsageQueryError {
+    fn from(e: StorageError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+impl From<rusqlite::Error> for UsageQueryError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Storage(StorageError::Sqlite(e))
+    }
+}
+
 pub fn resolve_db_path(config: &StorageConfig) -> PathBuf {
     if let Some(path) = &config.db_path {
         return path.clone();
@@ -210,6 +301,17 @@ impl Database {
         let mut conn = Connection::open_in_memory()?;
         configure_connection(&conn, false)?;
         migrate(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    pub fn open_read_only(path: &Path) -> Result<Self, StorageError> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;",
+        )?;
         Ok(Self { conn })
     }
 
@@ -486,6 +588,164 @@ impl Database {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        Ok(rows)
+    }
+
+    pub fn read_apps_with_today_totals(
+        &self,
+        now_utc: i64,
+        tz_offset_secs: i64,
+    ) -> Result<Vec<AppSummaryRow>, StorageError> {
+        let today_start = local_midnight_utc(now_utc, tz_offset_secs);
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.name, a.exe_path,
+                    COALESCE(SUM(u.bytes_down), 0) AS down_bytes,
+                    COALESCE(SUM(u.bytes_up), 0) AS up_bytes
+             FROM apps a
+             LEFT JOIN usage_1m u ON u.app_id = a.id AND u.minute_ts >= ?1
+             GROUP BY a.id
+             ORDER BY (down_bytes + up_bytes) DESC, a.name ASC",
+        )?;
+
+        let rows = stmt
+            .query_map(params![today_start], |row| {
+                Ok(AppSummaryRow {
+                    app_id: row.get(0)?,
+                    name: row.get(1)?,
+                    exe_path: row.get(2)?,
+                    today_bytes_down: row.get::<_, i64>(3)?.max(0) as u64,
+                    today_bytes_up: row.get::<_, i64>(4)?.max(0) as u64,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rows)
+    }
+
+    pub fn read_usage(
+        &self,
+        from: i64,
+        to: i64,
+        resolution: UsageResolution,
+        app_id: Option<i64>,
+        max_points: usize,
+    ) -> Result<Vec<AppUsageSeries>, UsageQueryError> {
+        let (table, ts_col) = match resolution {
+            UsageResolution::OneMinute => ("usage_1m", "minute_ts"),
+            UsageResolution::OneHour => ("usage_1h", "hour_ts"),
+            UsageResolution::OneDay => ("usage_1d", "day_ts"),
+        };
+
+        let limit = (max_points + 1) as i64;
+        let sql = if app_id.is_some() {
+            format!(
+                "SELECT a.id, a.name, a.exe_path, u.{ts_col}, u.bytes_down, u.bytes_up
+                 FROM {table} u
+                 JOIN apps a ON a.id = u.app_id
+                 WHERE u.{ts_col} >= ?1 AND u.{ts_col} <= ?2 AND u.app_id = ?3
+                 ORDER BY u.{ts_col} ASC, a.id ASC
+                 LIMIT ?4"
+            )
+        } else {
+            format!(
+                "SELECT a.id, a.name, a.exe_path, u.{ts_col}, u.bytes_down, u.bytes_up
+                 FROM {table} u
+                 JOIN apps a ON a.id = u.app_id
+                 WHERE u.{ts_col} >= ?1 AND u.{ts_col} <= ?2
+                 ORDER BY u.{ts_col} ASC, a.id ASC
+                 LIMIT ?3"
+            )
+        };
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, UsagePoint)> {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                UsagePoint {
+                    ts: row.get(3)?,
+                    bytes_down: row.get::<_, i64>(4)?.max(0) as u64,
+                    bytes_up: row.get::<_, i64>(5)?.max(0) as u64,
+                },
+            ))
+        };
+
+        let raw_rows: Vec<(i64, String, String, UsagePoint)> = if let Some(aid) = app_id {
+            stmt.query_map(params![from, to, aid, limit], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(params![from, to, limit], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+
+        if raw_rows.len() > max_points {
+            return Err(UsageQueryError::TooManyPoints);
+        }
+
+        let mut by_app: HashMap<i64, AppUsageSeries> = HashMap::new();
+        for (aid, name, exe_path, pt) in raw_rows {
+            let entry = by_app.entry(aid).or_insert_with(|| AppUsageSeries {
+                app_id: aid,
+                name,
+                exe_path,
+                points: Vec::new(),
+            });
+            entry.points.push(pt);
+        }
+
+        let mut series: Vec<AppUsageSeries> = by_app.into_values().collect();
+        series.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.app_id.cmp(&b.app_id)));
+        Ok(series)
+    }
+
+    pub fn read_connections(
+        &self,
+        app_id: i64,
+        day_ts: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<ConnectionRow>, StorageError> {
+        let lim = limit.min(500) as i64;
+        let sql = if day_ts.is_some() {
+            "SELECT id, app_id, day_ts, direction, proto, remote_addr, remote_port,
+                    first_seen, last_seen, bytes_down, bytes_up
+             FROM connections
+             WHERE app_id = ?1 AND day_ts = ?2
+             ORDER BY last_seen DESC, id DESC
+             LIMIT ?3"
+        } else {
+            "SELECT id, app_id, day_ts, direction, proto, remote_addr, remote_port,
+                    first_seen, last_seen, bytes_down, bytes_up
+             FROM connections
+             WHERE app_id = ?1
+             ORDER BY last_seen DESC, id DESC
+             LIMIT ?2"
+        };
+
+        let mut stmt = self.conn.prepare(sql)?;
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ConnectionRow> {
+            Ok(ConnectionRow {
+                id: row.get(0)?,
+                app_id: row.get(1)?,
+                day_ts: row.get(2)?,
+                direction: row.get(3)?,
+                proto: row.get(4)?,
+                remote_addr: row.get(5)?,
+                remote_port: row.get::<_, i64>(6)?.clamp(0, u16::MAX as i64) as u16,
+                first_seen: row.get(7)?,
+                last_seen: row.get(8)?,
+                bytes_down: row.get::<_, i64>(9)?.max(0) as u64,
+                bytes_up: row.get::<_, i64>(10)?.max(0) as u64,
+            })
+        };
+
+        let rows = if let Some(day) = day_ts {
+            stmt.query_map(params![app_id, day, lim], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(params![app_id, lim], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
         Ok(rows)
     }
 }
@@ -854,5 +1114,28 @@ mod tests {
             )
             .unwrap();
         assert_eq!((other_down, other_up), (300, 150));
+    }
+
+    #[test]
+    fn read_connection_works_while_writer_is_flushing() {
+        let dir = std::env::temp_dir().join(format!("nettle_wal_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("wal.db");
+
+        let mut writer = Database::open(&db_path).unwrap();
+        let reader = Database::open_read_only(&db_path).unwrap();
+
+        let b1 = make_batch(r"C:\wal.exe", "WAL App", 1_796_083_200, 1234, 567);
+        writer.flush_batch(&b1, 500).unwrap();
+
+        let apps = reader
+            .read_apps_with_today_totals(1_796_083_260, 0)
+            .unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].today_bytes_down, 1234);
+
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

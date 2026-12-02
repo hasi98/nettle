@@ -55,3 +55,14 @@ impl Default for StorageConfig {
         }
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct ApiConfig {
+    pub port: u16,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self { port: 47821 }
+    }
+}

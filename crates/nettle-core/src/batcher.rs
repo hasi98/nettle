@@ -21,7 +21,7 @@ impl EventBatcher {
         }
     }
 
-    pub fn record(&mut self, event: &CaptureEvent, tz_offset_secs: i64) {
+    pub fn record(&mut self, event: &CaptureEvent, tz_offset_secs: i64) -> (String, String) {
         let app = self.identifier.resolve(event.pid);
         let ts = event.timestamp;
         let minute_ts = ts.div_euclid(60) * 60;
@@ -37,7 +37,7 @@ impl EventBatcher {
                 first_seen: ts,
                 last_seen: ts,
             });
-        app_entry.name = app.name;
+        app_entry.name = app.name.clone();
         if app_entry.sha256.is_none() {
             app_entry.sha256 = app.sha256;
         }
@@ -63,7 +63,7 @@ impl EventBatcher {
                 Direction::Upload => "out",
             };
             let key = ConnectionKey {
-                exe_path: app.exe_path,
+                exe_path: app.exe_path.clone(),
                 day_ts,
                 direction: dir_str,
                 proto: event.proto.as_str(),
@@ -85,6 +85,8 @@ impl EventBatcher {
             conn.bytes_down = conn.bytes_down.saturating_add(down);
             conn.bytes_up = conn.bytes_up.saturating_add(up);
         }
+
+        (app.exe_path, app.name)
     }
 
     pub fn take_batch(&mut self) -> FlushBatch {
