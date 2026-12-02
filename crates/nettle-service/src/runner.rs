@@ -2,6 +2,8 @@
 
 //! Shared runtime loop used by both `run-console` and the Windows service.
 
+use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,17 +12,130 @@ use nettle_core::app_id::AppIdentifier;
 use nettle_core::batcher::EventBatcher;
 use nettle_core::capture::{stop_stale_session, Direction, EtwCapture};
 use nettle_core::config::{ApiConfig, CaptureConfig, StorageConfig};
+use nettle_core::dns::DnsMap;
+use nettle_core::geoip::{default_geo_dir, download_dbip_databases, GeoIpReader};
+use nettle_core::rdns::{ReverseDnsWorker, NEGATIVE_RDNS_TTL_SECS, POSITIVE_RDNS_TTL_SECS};
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
-use nettle_core::storage::{local_tz_offset_secs, resolve_db_path, Database};
+use nettle_core::storage::{local_tz_offset_secs, normalize_ip_str, resolve_db_path, Database, HostRecord};
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::api::{default_token_path, load_or_create_token, serve_api, ApiState};
+
+const MONTHLY_SECONDS: u64 = 30 * 86_400;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichmentConfigFile {
+    pub reverse_dns_enabled: bool,
+    pub geoip_auto_download: bool,
+}
+
+impl Default for EnrichmentConfigFile {
+    fn default() -> Self {
+        Self {
+            reverse_dns_enabled: true,
+            geoip_auto_download: true,
+        }
+    }
+}
+
+pub fn enrichment_config_path() -> PathBuf {
+    let program_data = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    program_data.join("Nettle").join("enrichment.json")
+}
+
+pub fn load_enrichment_config() -> EnrichmentConfigFile {
+    let path = enrichment_config_path();
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
 
 pub fn now_utc_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn spawn_geoip_download(geo_dir: PathBuf, geoip: Arc<Mutex<GeoIpReader>>, now: i64) {
+    let _ = std::thread::Builder::new()
+        .name("nettle-geoip-dl".to_string())
+        .spawn(move || {
+            tracing::info!(dir = %geo_dir.display(), "Downloading DB-IP Lite GeoIP/ASN databases");
+            match download_dbip_databases(&geo_dir, now) {
+                Ok(()) => {
+                    geoip.lock().unwrap().reload(&geo_dir);
+                    tracing::info!("DB-IP Lite databases updated and reloaded");
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to download DB-IP Lite databases");
+                }
+            }
+        });
+}
+
+fn enrich_ips(
+    ips: &[String],
+    now: i64,
+    reverse_dns_enabled: bool,
+    dns_map: &Mutex<DnsMap>,
+    rdns: &ReverseDnsWorker,
+    geoip: &Mutex<GeoIpReader>,
+    db: &mut Database,
+) {
+    if ips.is_empty() {
+        return;
+    }
+
+    let mut records = Vec::new();
+    for raw_ip in ips {
+        let norm = normalize_ip_str(raw_ip);
+        let Ok(ip) = norm.parse::<IpAddr>() else {
+            continue;
+        };
+
+        let mut domain = None;
+        let mut domain_source = None;
+        let mut ttl = POSITIVE_RDNS_TTL_SECS;
+
+        if let Some(dns_entry) = dns_map.lock().unwrap().lookup(ip, now) {
+            domain = Some(dns_entry.domain.clone());
+            domain_source = Some("dns-query".to_string());
+        } else if reverse_dns_enabled {
+            match rdns.lookup_cached(ip, now) {
+                Some(Some(host)) => {
+                    domain = Some(host);
+                    domain_source = Some("reverse-dns".to_string());
+                }
+                Some(None) => {
+                    ttl = NEGATIVE_RDNS_TTL_SECS;
+                }
+                None => {
+                    rdns.enqueue(ip, now);
+                }
+            }
+        }
+
+        let geo = geoip.lock().unwrap().lookup(ip);
+        records.push(HostRecord {
+            ip: norm,
+            domain,
+            domain_source,
+            country_code: geo.country_code,
+            asn: geo.asn,
+            asn_org: geo.asn_org,
+            resolved_at: now,
+            expires_at: now.saturating_add(ttl),
+        });
+    }
+
+    if let Err(err) = db.upsert_hosts(&records) {
+        tracing::warn!(error = %err, "Failed to upsert enriched host records");
+    }
 }
 
 pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
@@ -64,6 +179,21 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
         ),
     }
 
+    let geo_dir = default_geo_dir();
+    let geoip = Arc::new(Mutex::new(GeoIpReader::open_dir(&geo_dir)));
+    let enrichment_cfg = load_enrichment_config();
+    if enrichment_cfg.geoip_auto_download {
+        let status = geoip.lock().unwrap().status();
+        let now = now_utc_secs();
+        let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64)
+            || status.asn_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
+        if needs_dl {
+            spawn_geoip_download(geo_dir.clone(), Arc::clone(&geoip), now);
+        }
+    }
+
+    let dns_map = Arc::new(Mutex::new(DnsMap::new()));
+    let rdns = Arc::new(ReverseDnsWorker::new());
     let batcher = Arc::new(Mutex::new(EventBatcher::new(AppIdentifier::new())));
     let ring_buffer = Arc::new(Mutex::new(LiveRingBuffer::default()));
     let capture_running = Arc::new(AtomicBool::new(false));
@@ -80,6 +210,9 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
         capture_running: Arc::clone(&capture_running),
         dropped_events: Arc::clone(&dropped_events),
         live_tx: live_tx.clone(),
+        dns_map: Arc::clone(&dns_map),
+        rdns: Arc::clone(&rdns),
+        geoip: Arc::clone(&geoip),
     };
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
@@ -98,23 +231,44 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
 
     let batcher_cb = Arc::clone(&batcher);
     let ring_cb = Arc::clone(&ring_buffer);
+    let dns_for_net = Arc::clone(&dns_map);
+    let dns_for_dns = Arc::clone(&dns_map);
 
-    let capture = EtwCapture::start(capture_cfg.clone(), move |ev| {
-        let tz = local_tz_offset_secs();
-        let (exe_path, name) = if let Ok(mut guard) = batcher_cb.lock() {
-            guard.record(&ev, tz)
-        } else {
-            return;
-        };
+    let capture = EtwCapture::start_with_dns(
+        capture_cfg.clone(),
+        move |ev| {
+            let tz = local_tz_offset_secs();
+            let dns_match = ev.remote_addr.and_then(|ip| {
+                let mut map = dns_for_net.lock().unwrap();
+                map.lookup(ip, ev.timestamp)
+                    .filter(|e| e.pid == ev.pid || e.pid == 0)
+                    .map(|e| e.domain.clone())
+            });
 
-        let (down, up) = match ev.direction {
-            Direction::Download => (ev.bytes, 0),
-            Direction::Upload => (0, ev.bytes),
-        };
-        if let Ok(mut rb) = ring_cb.lock() {
-            rb.record(ev.timestamp, &exe_path, &name, down, up);
-        }
-    })
+            let (exe_path, name) = if let Ok(mut guard) = batcher_cb.lock() {
+                guard.record_with_dns(
+                    &ev,
+                    tz,
+                    dns_match.as_deref().map(|d| (d, "dns-query")),
+                )
+            } else {
+                return;
+            };
+
+            let (down, up) = match ev.direction {
+                Direction::Download => (ev.bytes, 0),
+                Direction::Upload => (0, ev.bytes),
+            };
+            if let Ok(mut rb) = ring_cb.lock() {
+                rb.record(ev.timestamp, &exe_path, &name, down, up);
+            }
+        },
+        move |dns_ev| {
+            if let Ok(mut map) = dns_for_dns.lock() {
+                map.record_answer(&dns_ev);
+            }
+        },
+    )
     .map_err(|e| format!("Failed to start ETW session '{}': {e}", capture_cfg.session_name))?;
 
     capture_running.store(true, Ordering::Relaxed);
@@ -157,6 +311,21 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
                 }
             }
 
+            // Enrich newly seen and uncached/expired IPs from the last 7 days (slow backfill).
+            let now = now_utc_secs();
+            let cfg = load_enrichment_config();
+            if let Ok(ips) = db.read_ips_needing_enrichment(now - 7 * 86_400, now, 32) {
+                enrich_ips(
+                    &ips,
+                    now,
+                    cfg.reverse_dns_enabled,
+                    &dns_map,
+                    &rdns,
+                    &geoip,
+                    &mut db,
+                );
+            }
+
             let lost = capture.lost_events_count();
             dropped_events.store(lost, Ordering::Relaxed);
             if lost > last_lost_count {
@@ -171,13 +340,20 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
 
         if last_maint.elapsed() >= maint_interval {
             last_maint = Instant::now();
-            match db.run_maintenance(
-                now_utc_secs(),
-                local_tz_offset_secs(),
-                &storage_cfg.retention,
-            ) {
+            let now = now_utc_secs();
+            match db.run_maintenance(now, local_tz_offset_secs(), &storage_cfg.retention) {
                 Ok(stats) => tracing::info!(?stats, "Hourly maintenance complete"),
                 Err(err) => tracing::error!(error = %err, "Hourly maintenance failed"),
+            }
+            dns_map.lock().unwrap().prune_expired(now);
+
+            let cfg = load_enrichment_config();
+            if cfg.geoip_auto_download {
+                let status = geoip.lock().unwrap().status();
+                let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
+                if needs_dl {
+                    spawn_geoip_download(geo_dir.clone(), Arc::clone(&geoip), now);
+                }
             }
         }
     }

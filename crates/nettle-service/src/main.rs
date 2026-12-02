@@ -115,8 +115,9 @@ fn print_usage() {
          \x20 uninstall     Uninstall the 'Nettle' Windows service (requires Admin)\n\
          \x20 start         Start the 'Nettle' Windows service (requires Admin)\n\
          \x20 stop          Stop the 'Nettle' Windows service (requires Admin)\n\
-         \x20 run-console   Run in foreground console mode (requires Admin)\n\
-         \x20 --report      Print today's per-app usage report from SQLite\n"
+         \x20 run-console     Run in foreground console mode (requires Admin)\n\
+         \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\
+         \x20 --report        Print today's per-app usage report from SQLite\n"
     );
 }
 
@@ -144,6 +145,12 @@ fn main() {
         "run-console" => {
             run_console();
             Ok(())
+        }
+        "download-geoip" => {
+            let dir = nettle_core::geoip::default_geo_dir();
+            nettle_core::geoip::download_dbip_databases(&dir, now_utc_secs()).map(|()| {
+                println!("Downloaded DB-IP Lite databases to {}", dir.display());
+            })
         }
         "--report" => {
             run_report(&StorageConfig::default());

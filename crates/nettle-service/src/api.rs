@@ -9,16 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use nettle_core::dns::DnsMap;
+use nettle_core::geoip::{GeoIpReader, GeoIpStatus};
+use nettle_core::rdns::ReverseDnsWorker;
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
 use nettle_core::storage::{
-    local_midnight_utc, local_tz_offset_secs, AppUsageSeries, ConnectionRow, Database,
-    UsageQueryError, UsageResolution,
+    local_midnight_utc, local_tz_offset_secs, AppDomainRow, AppUsageSeries, ConnectionRow,
+    Database, GroupBy, GroupRow, UsageQueryError, UsageResolution,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -41,6 +44,9 @@ pub struct ApiState {
     pub capture_running: Arc<AtomicBool>,
     pub dropped_events: Arc<AtomicU64>,
     pub live_tx: broadcast::Sender<LiveTick>,
+    pub dns_map: Arc<Mutex<DnsMap>>,
+    pub rdns: Arc<ReverseDnsWorker>,
+    pub geoip: Arc<Mutex<GeoIpReader>>,
 }
 
 #[derive(Serialize)]
@@ -139,8 +145,11 @@ pub fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/v1/status", get(get_status))
         .route("/v1/apps", get(get_apps))
+        .route("/v1/apps/{id}/domains", get(get_app_domains))
         .route("/v1/usage", get(get_usage))
         .route("/v1/connections", get(get_connections))
+        .route("/v1/groups", get(get_groups))
+        .route("/v1/enrichment/status", get(get_enrichment_status))
         .route("/v1/live", get(ws_live))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -339,6 +348,82 @@ async fn get_connections(
     }
 }
 
+#[derive(Deserialize)]
+struct AppDomainsQuery {
+    day: Option<i64>,
+}
+
+async fn get_app_domains(
+    State(state): State<ApiState>,
+    AxumPath(app_id): AxumPath<i64>,
+    Query(q): Query<AppDomainsQuery>,
+) -> Response {
+    let res = state
+        .read_db
+        .lock()
+        .unwrap()
+        .read_app_domains(app_id, q.day, 200);
+    match res {
+        Ok(rows) => Json::<Vec<AppDomainRow>>(rows).into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GroupsQuery {
+    by: String,
+    from: Option<i64>,
+    to: Option<i64>,
+    app_id: Option<i64>,
+}
+
+async fn get_groups(State(state): State<ApiState>, Query(q): Query<GroupsQuery>) -> Response {
+    let Some(by) = GroupBy::parse(&q.by) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid 'by'; expected host, country, asn, port, or protocol",
+        );
+    };
+    let now = now_utc_secs();
+    let to = q.to.unwrap_or(now);
+    let from = q.from.unwrap_or_else(|| local_midnight_utc(now, local_tz_offset_secs()));
+    if from > to {
+        return json_error(StatusCode::BAD_REQUEST, "'from' must be <= 'to'");
+    }
+
+    let res = state
+        .read_db
+        .lock()
+        .unwrap()
+        .read_groups(by, from, to, q.app_id, 200);
+    match res {
+        Ok(rows) => Json::<Vec<GroupRow>>(rows).into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct EnrichmentStatusResponse {
+    geoip: GeoIpStatus,
+    rdns_queue_depth: usize,
+    rdns_cache_size: usize,
+    dns_cache_size: usize,
+    dropped_lookups: usize,
+}
+
+async fn get_enrichment_status(State(state): State<ApiState>) -> Response {
+    let geoip = state.geoip.lock().unwrap().status();
+    let dns_cache_size = state.dns_map.lock().unwrap().len();
+    Json(EnrichmentStatusResponse {
+        geoip,
+        rdns_queue_depth: state.rdns.queue_depth(),
+        rdns_cache_size: state.rdns.cache_len(),
+        dns_cache_size,
+        dropped_lookups: state.rdns.dropped_lookups(),
+    })
+    .into_response()
+}
+
 async fn ws_live(ws: WebSocketUpgrade, State(state): State<ApiState>) -> Response {
     ws.on_upgrade(move |socket| handle_ws_live(socket, state))
 }
@@ -407,8 +492,21 @@ mod tests {
             capture_running: Arc::new(AtomicBool::new(true)),
             dropped_events: Arc::new(AtomicU64::new(0)),
             live_tx,
+            dns_map: Arc::new(Mutex::new(DnsMap::new())),
+            rdns: Arc::new(ReverseDnsWorker::with_resolver(
+                Arc::new(NoopPtr),
+                16,
+            )),
+            geoip: Arc::new(Mutex::new(GeoIpReader::empty())),
         };
         (state, dir)
+    }
+
+    struct NoopPtr;
+    impl nettle_core::rdns::PtrResolver for NoopPtr {
+        fn resolve_ptr(&self, _ip: std::net::IpAddr) -> Option<String> {
+            None
+        }
     }
 
     #[tokio::test]
@@ -530,6 +628,41 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req_cap).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn enrichment_endpoints_return_expected_shapes() {
+        let (state, dir) = setup_test_state();
+        let app = build_router(state);
+
+        let req_status = Request::builder()
+            .uri("/v1/enrichment/status")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req_status).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let req_groups = Request::builder()
+            .uri("/v1/groups?by=country")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req_groups).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let req_domains = Request::builder()
+            .uri("/v1/apps/1/domains")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req_domains).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
