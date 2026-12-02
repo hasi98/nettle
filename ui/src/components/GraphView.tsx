@@ -9,8 +9,8 @@ import {
   buildTop5PlusOther,
   formatBytes,
   formatRate,
-  formatTimestamp,
   rangeToSeconds,
+  resolutionToSeconds,
   type TimeRangeKey,
 } from "../utils/format";
 import { AppIcon } from "./AppIcon";
@@ -21,6 +21,31 @@ const RANGES: Array<{ key: TimeRangeKey; label: string }> = [
   { key: "24h", label: "24 hours" },
   { key: "7d", label: "7 days" },
 ];
+
+function xAxisIntervalMs(range: TimeRangeKey): number {
+  switch (range) {
+    case "5m":
+      return 60_000; // every 1 min
+    case "1h":
+      return 10 * 60_000; // every 10 min
+    case "24h":
+      return 3 * 3600_000; // every 3 hours
+    case "7d":
+      return 86400_000; // per day
+  }
+}
+
+function formatXAxisTick(ms: number, range: TimeRangeKey): string {
+  const d = new Date(ms);
+  if (range === "7d") {
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+  return d.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
 
 export function GraphView({
   apps,
@@ -38,15 +63,18 @@ export function GraphView({
   const [range, setRange] = useState<TimeRangeKey>("1h");
   const [direction, setDirection] = useState<"down" | "up">("down");
   const [usage, setUsage] = useState<UsageResponse | null>(null);
+  const [windowBounds, setWindowBounds] = useState<{ from: number; to: number }>(() => {
+    const to = Math.floor(Date.now() / 1000);
+    return { from: to - rangeToSeconds("1h"), to };
+  });
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const chartEl = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const liveSeriesRef = useRef<{
-    timestamps: number[];
-    bandValues: Map<string, number[]>;
-  }>({ timestamps: [], bandValues: new Map() });
+    bandPoints: Map<string, Array<[number, number]>>;
+  }>({ bandPoints: new Map() });
 
   const loadUsage = useCallback(async (selectedRange: TimeRangeKey) => {
     const to = Math.floor(Date.now() / 1000);
@@ -58,6 +86,7 @@ export function GraphView({
           ? "1h"
           : "1d";
 
+    setWindowBounds({ from, to });
     setLoading(true);
     setError(null);
     try {
@@ -79,21 +108,29 @@ export function GraphView({
     loadUsage(range);
   }, [loadUsage, range]);
 
+  const bucketSeconds = useMemo(
+    () => resolutionToSeconds(usage?.resolution),
+    [usage?.resolution],
+  );
+
   const stacked = useMemo(
-    () => buildTop5PlusOther(usage?.series ?? [], direction),
-    [usage, direction],
+    () => buildTop5PlusOther(usage?.series ?? [], direction, bucketSeconds),
+    [usage, direction, bucketSeconds],
   );
 
   useEffect(() => {
     if (!chartEl.current) return;
-    if (!chartRef.current) {
-      chartRef.current = echarts.init(chartEl.current);
-    }
-    const onResize = () => chartRef.current?.resize();
-    window.addEventListener("resize", onResize);
+    const chart = echarts.init(chartEl.current);
+    chartRef.current = chart;
+
+    const ro = new ResizeObserver(() => {
+      chart.resize();
+    });
+    ro.observe(chartEl.current);
+
     return () => {
-      window.removeEventListener("resize", onResize);
-      chartRef.current?.dispose();
+      ro.disconnect();
+      chart.dispose();
       chartRef.current = null;
     };
   }, []);
@@ -105,36 +142,48 @@ export function GraphView({
 
     const styles = getComputedStyle(document.documentElement);
     const axisColor = styles.getPropertyValue("--axis-color").trim() || "#879392";
-    const gridColor = styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
+    const gridColor =
+      styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
     const accent = styles.getPropertyValue("--accent").trim() || "#5fa37a";
 
-    const nextMap = new Map<string, number[]>();
+    const nextMap = new Map<string, Array<[number, number]>>();
     for (const band of stacked.bands) {
-      nextMap.set(band.exePath, [...band.values]);
+      nextMap.set(band.exePath, [...band.points]);
     }
-    liveSeriesRef.current = {
-      timestamps: [...stacked.timestamps],
-      bandValues: nextMap,
-    };
+    liveSeriesRef.current = { bandPoints: nextMap };
+
+    const minMs = windowBounds.from * 1000;
+    const maxMs = windowBounds.to * 1000;
+    const intervalMs = xAxisIntervalMs(range);
 
     chart.setOption(
       {
         animation: false,
-        tooltip: { trigger: "axis" },
-        grid: { left: 48, right: 16, top: 18, bottom: 64 },
+        tooltip: {
+          trigger: "axis",
+          valueFormatter: (val: unknown) => formatRate(Number(val ?? 0)),
+        },
+        grid: { left: 64, right: 18, top: 18, bottom: 64 },
         xAxis: {
-          type: "category",
-          boundaryGap: false,
-          data: stacked.timestamps.map((ts) => formatTimestamp(ts, range)),
-          axisLabel: { color: axisColor, fontSize: 11 },
+          type: "time",
+          min: minMs,
+          max: maxMs,
+          minInterval: intervalMs,
+          axisLabel: {
+            color: axisColor,
+            fontSize: 11,
+            hideOverlap: true,
+            formatter: (val: number) => formatXAxisTick(val, range),
+          },
           axisLine: { lineStyle: { color: gridColor } },
         },
         yAxis: {
           type: "value",
+          min: 0,
           axisLabel: {
             color: axisColor,
             fontSize: 11,
-            formatter: (v: number) => formatBytes(v),
+            formatter: (v: number) => formatRate(v),
           },
           splitLine: { lineStyle: { color: gridColor } },
         },
@@ -152,18 +201,19 @@ export function GraphView({
         series: stacked.bands.map((band) => ({
           name: band.name,
           type: "line",
-          smooth: true,
+          smooth: 0.35,
           stack: "total",
           showSymbol: false,
           lineStyle: { width: 1.5, color: band.color },
           itemStyle: { color: band.color },
-          areaStyle: { opacity: 0.42, color: band.color },
-          data: band.values,
+          areaStyle: { opacity: 0.38, color: band.color },
+          emphasis: { focus: "series" },
+          data: band.points,
         })),
       },
       true,
     );
-  }, [stacked, range, themeKey]);
+  }, [stacked, range, themeKey, windowBounds]);
 
   // Append 1 point/sec in live mode without redrawing the whole chart.
   useEffect(() => {
@@ -171,14 +221,9 @@ export function GraphView({
     const chart = chartRef.current;
     if (!chart || stacked.bands.length === 0) return;
 
+    const tsMs = latestTick.ts * 1000;
+    const minMs = (latestTick.ts - rangeToSeconds(range)) * 1000;
     const buf = liveSeriesRef.current;
-    const lastTs = buf.timestamps[buf.timestamps.length - 1];
-    if (lastTs === latestTick.ts) return;
-
-    buf.timestamps.push(latestTick.ts);
-    if (buf.timestamps.length > 360) {
-      buf.timestamps.shift();
-    }
 
     const tickByExe = new Map<string, number>();
     let restSum = 0;
@@ -195,20 +240,23 @@ export function GraphView({
     }
 
     const updatedSeries = stacked.bands.map((band) => {
-      const arr = buf.bandValues.get(band.exePath) ?? [];
+      const arr = buf.bandPoints.get(band.exePath) ?? [];
+      if (arr.length > 0 && arr[arr.length - 1][0] === tsMs) {
+        return { data: arr };
+      }
       const nextVal =
         band.exePath === "__other__" ? restSum : (tickByExe.get(band.exePath) ?? 0);
-      arr.push(nextVal);
-      if (arr.length > 360) arr.shift();
-      buf.bandValues.set(band.exePath, arr);
+      arr.push([tsMs, nextVal]);
+      while (arr.length > 0 && arr[0][0] < minMs) {
+        arr.shift();
+      }
+      buf.bandPoints.set(band.exePath, arr);
       return { data: arr };
     });
 
     chart.setOption({
       animation: false,
-      xAxis: {
-        data: buf.timestamps.map((ts) => formatTimestamp(ts, range)),
-      },
+      xAxis: { min: minMs, max: tsMs },
       series: updatedSeries,
     });
   }, [latestTick, paused, range, direction, stacked.bands]);
@@ -223,8 +271,8 @@ export function GraphView({
       .sort(
         (a, b) =>
           b.down_bps +
-          b.up_bps -
-          (a.down_bps + a.up_bps) ||
+            b.up_bps -
+            (a.down_bps + a.up_bps) ||
           b.today_bytes_down +
             b.today_bytes_up -
             (a.today_bytes_down + a.today_bytes_up),
@@ -238,10 +286,15 @@ export function GraphView({
     return Math.max(1, first.today_bytes_down + first.today_bytes_up);
   }, [sortedApps]);
 
+  const hasSparseLeft =
+    !loading &&
+    (stacked.timestamps.length === 0 ||
+      stacked.timestamps[0] > windowBounds.from + Math.max(120, rangeToSeconds(range) * 0.1));
+
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex-1 flex flex-col gap-5 min-h-0">
       {/* Top 3 Stat Cards */}
-      <section className="grid grid-cols-3 gap-5" aria-label="Live network summary">
+      <section className="grid grid-cols-3 gap-5 shrink-0" aria-label="Live network summary">
         <article className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-2">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
@@ -302,13 +355,16 @@ export function GraphView({
       </section>
 
       {/* Main Chart + Active Apps */}
-      <section className="grid grid-cols-12 gap-5 items-stretch">
-        <article className="col-span-8 glass-card rounded-2xl p-6 flex flex-col gap-4">
-          <header className="flex flex-wrap items-center justify-between gap-3">
+      <section className="flex-1 grid grid-cols-12 gap-5 items-stretch min-h-0">
+        <article className="col-span-8 glass-card rounded-2xl p-6 flex flex-col gap-4 min-h-0">
+          <header className="flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div>
               <h1 className="text-[18px] font-semibold">Network throughput</h1>
               <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                Top 5 applications + Other · {loading ? "Loading..." : `${usage?.resolution ?? "1m"} resolution`}
+                Top 5 applications + Other ·{" "}
+                {loading
+                  ? "Loading..."
+                  : `${usage?.resolution ?? "1m"} resolution${hasSparseLeft ? " · no earlier data yet" : ""}`}
               </p>
             </div>
 
@@ -352,25 +408,25 @@ export function GraphView({
           </header>
 
           {error && (
-            <p className="text-[12px]" style={{ color: "var(--status-err)" }}>
+            <p className="text-[12px] shrink-0" style={{ color: "var(--status-err)" }}>
               {error}
             </p>
           )}
 
           {/* Solid tinted chart surface inside glass card (no backdrop-filter on re-rendered chart) */}
           <div
-            className="rounded-xl p-3"
+            className="flex-1 min-h-[290px] rounded-xl p-3 flex flex-col"
             style={{
               backgroundColor: "var(--chart-surface)",
               border: "1px solid var(--glass-border)",
             }}
           >
-            <div ref={chartEl} style={{ width: "100%", height: "290px" }} />
+            <div ref={chartEl} className="w-full flex-1 min-h-[260px]" />
           </div>
         </article>
 
         <aside className="col-span-4 glass-card rounded-2xl p-6 flex flex-col gap-4">
-          <header className="flex items-center justify-between">
+          <header className="flex items-center justify-between shrink-0">
             <h2 className="text-[16px] font-semibold">Active apps</h2>
             <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
               Click for details

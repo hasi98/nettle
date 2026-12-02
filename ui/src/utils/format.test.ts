@@ -55,14 +55,17 @@ describe("buildTop5PlusOther", () => {
       ],
     }));
 
-    const result = buildTop5PlusOther(series, "down");
+    const result = buildTop5PlusOther(series, "down", 60);
     expect(result.timestamps).toEqual([1000, 1060]);
     expect(result.bands.length).toBe(6);
     expect(result.bands[0].name).toBe("App 1");
     expect(result.bands[4].name).toBe("App 5");
     expect(result.bands[5].name).toBe("Other");
-    // App 6 (200) + App 7 (100) = 300 per timestamp
-    expect(result.bands[5].values).toEqual([300, 300]);
+    // App 6 (200) + App 7 (100) = 300 bytes / 60s = 5 B/s per timestamp
+    expect(result.bands[5].points).toEqual([
+      [1000 * 1000, 5],
+      [1060 * 1000, 5],
+    ]);
     expect(result.bands[5].totalBytes).toBe(600);
   });
 });

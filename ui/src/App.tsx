@@ -205,7 +205,7 @@ function MainApp() {
           demoMode={demoMode}
         />
 
-        <main className="flex-1 p-6 flex flex-col gap-5">
+        <main className="flex-1 p-6 flex flex-col gap-5 min-h-0">
           {!demoMode && connState.kind !== "connected" && (
             <div
               role="status"

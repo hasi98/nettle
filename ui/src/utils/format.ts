@@ -7,13 +7,24 @@ export const MUTED_APP_PALETTE = [
   "#C0835C", // dusty orange
   "#9989B5", // muted purple
   "#6F9E84", // sage green
-  "#8C9196", // cool gray
-  "#A88B73", // warm taupe
-  "#7D93A1", // slate blue
-  "#8E7F9E", // muted plum
+  "#B58E65", // warm ochre
+  "#7B96A8", // slate blue
+  "#A87C8F", // dusty rose
+  "#879E7B", // muted olive
 ] as const;
 
 export const OTHER_SERIES_COLOR = "#8C9196";
+
+export function resolutionToSeconds(resolution: string | undefined): number {
+  switch (resolution) {
+    case "1h":
+      return 3600;
+    case "1d":
+      return 86400;
+    default:
+      return 60;
+  }
+}
 
 export function formatRate(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
@@ -74,7 +85,8 @@ export interface StackedBandSeries {
   exePath: string;
   color: string;
   totalBytes: number;
-  values: number[];
+  /** `[timestamp_ms, rate_bps]` pairs for ECharts time axis. */
+  points: Array<[number, number]>;
 }
 
 export interface Top5PlusOtherResult {
@@ -87,7 +99,9 @@ export interface Top5PlusOtherResult {
 export function buildTop5PlusOther(
   series: AppUsageSeries[],
   direction: "down" | "up",
+  bucketSeconds = 60,
 ): Top5PlusOtherResult {
+  const divisor = Math.max(1, bucketSeconds);
   const tsSet = new Set<number>();
   let totalDown = 0;
   let totalUp = 0;
@@ -100,7 +114,8 @@ export function buildTop5PlusOther(
       tsSet.add(pt.ts);
       appDown += pt.bytes_down;
       appUp += pt.bytes_up;
-      byTs.set(pt.ts, direction === "down" ? pt.bytes_down : pt.bytes_up);
+      const bytes = direction === "down" ? pt.bytes_down : pt.bytes_up;
+      byTs.set(pt.ts, bytes / divisor);
     }
     totalDown += appDown;
     totalUp += appUp;
@@ -124,20 +139,21 @@ export function buildTop5PlusOther(
     exePath: app.exePath,
     color: appColor(app.exePath),
     totalBytes: app.totalDir,
-    values: timestamps.map((ts) => app.byTs.get(ts) ?? 0),
+    points: timestamps.map((ts) => [ts * 1000, app.byTs.get(ts) ?? 0]),
   }));
 
   if (rest.length > 0) {
-    const otherValues = timestamps.map((ts) =>
+    const otherPoints: Array<[number, number]> = timestamps.map((ts) => [
+      ts * 1000,
       rest.reduce((sum, app) => sum + (app.byTs.get(ts) ?? 0), 0),
-    );
+    ]);
     const otherTotal = rest.reduce((sum, app) => sum + app.totalDir, 0);
     bands.push({
       name: "Other",
       exePath: "__other__",
       color: OTHER_SERIES_COLOR,
       totalBytes: otherTotal,
-      values: otherValues,
+      points: otherPoints,
     });
   }
 
