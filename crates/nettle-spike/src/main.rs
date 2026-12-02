@@ -143,19 +143,36 @@ fn truncate_name(name: &str, max_chars: usize) -> String {
     }
 }
 
+fn pause_if_own_console() {
+    use windows::Win32::System::Console::GetConsoleProcessList;
+    let mut pids = [0u32; 4];
+    let count = unsafe { GetConsoleProcessList(&mut pids) };
+    if count == 1 {
+        eprintln!("\nPress Enter to exit...");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+    }
+}
+
+fn exit_with_error(msg: &str) -> ! {
+    eprintln!("{msg}");
+    pause_if_own_console();
+    std::process::exit(1);
+}
+
 fn main() {
     match process::is_elevated() {
         Ok(true) => {}
         Ok(false) => {
-            eprintln!(
+            exit_with_error(
                 "Error: nettle-spike requires Administrator privileges to start a kernel network ETW session.\n\
-                 Please re-run from an elevated (Administrator) terminal."
+                 Right-click nettle-spike.exe and choose 'Run as administrator', or run it from an elevated terminal.",
             );
-            std::process::exit(1);
         }
         Err(err) => {
-            eprintln!("Error: failed to check Administrator privileges: {err}");
-            std::process::exit(1);
+            exit_with_error(&format!(
+                "Error: failed to check Administrator privileges: {err}"
+            ));
         }
     }
 
@@ -166,8 +183,7 @@ fn main() {
     if let Err(err) = ctrlc::set_handler(move || {
         running_ctrlc.store(false, Ordering::SeqCst);
     }) {
-        eprintln!("Error: failed to install Ctrl+C handler: {err}");
-        std::process::exit(1);
+        exit_with_error(&format!("Error: failed to install Ctrl+C handler: {err}"));
     }
 
     let state = Arc::new(Mutex::new(SharedState {
@@ -192,8 +208,9 @@ fn main() {
     {
         Ok(t) => t,
         Err(err) => {
-            eprintln!("Error: failed to start ETW session '{SESSION_NAME}': {err:?}");
-            std::process::exit(1);
+            exit_with_error(&format!(
+                "Error: failed to start ETW session '{SESSION_NAME}': {err:?}"
+            ));
         }
     };
 
