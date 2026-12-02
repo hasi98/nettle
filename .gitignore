@@ -1,0 +1,17 @@
+# Rust / Cargo
+/target/
+ui/src-tauri/target/
+Cargo.lock
+
+# Node / UI
+ui/node_modules/
+ui/dist/
+ui/.vite/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

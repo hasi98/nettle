@@ -1,0 +1,319 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetScope — Firewall</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'chart-teal': '#3E9F9E',
+        'chart-orange': '#C0835C',
+        'chart-purple': '#9989B5',
+        'chart-sage': '#6F9E84',
+        'chart-gray': '#8C9196',
+        'status-protected': '#8CE0BC',
+        'status-warning': '#D4A359',
+        'status-blocked': '#FFC7C2',
+        'glass-white': '#FFFFFF',
+        'glass-dark': '#0F1418',
+        'light-primary': '#006766',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#138281',
+        'light-on-primary-container': '#F3FFFE',
+        'light-secondary': '#86512F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FDB78D',
+        'light-on-secondary-container': '#784625',
+        'light-tertiary': '#63557E',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#7C6E98',
+        'light-on-tertiary-container': '#FFFBFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F6FAFF',
+        'light-on-background': '#171C20',
+        'light-surface': '#F6FAFF',
+        'light-surface-dim': '#D6DAE0',
+        'light-surface-bright': '#F6FAFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F0F4FA',
+        'light-surface-container': '#EAEEF4',
+        'light-surface-container-high': '#E4E8EE',
+        'light-surface-container-highest': '#DFE3E8',
+        'light-on-surface': '#171C20',
+        'light-surface-variant': '#D9E5E4',
+        'light-on-surface-variant': '#3E4948',
+        'light-outline': '#6E7979',
+        'light-outline-variant': '#BDC9C8',
+        'light-inverse-surface': '#2C3135',
+        'light-inverse-on-surface': '#EDF1F7',
+        'light-inverse-primary': '#79D5D4',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#79D5D4',
+        'dark-on-primary': '#003736',
+        'dark-primary-container': '#3E9F9E',
+        'dark-on-primary-container': '#002C2B',
+        'dark-secondary': '#FDB78D',
+        'dark-on-secondary': '#4F2506',
+        'dark-secondary-container': '#6D3D1C',
+        'dark-on-secondary-container': '#EDA980',
+        'dark-tertiary': '#D0BFEE',
+        'dark-on-tertiary': '#362A4F',
+        'dark-tertiary-container': '#9989B5',
+        'dark-on-tertiary-container': '#2C2044',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#0F1418',
+        'dark-on-background': '#DFE3E8',
+        'dark-surface': '#0F1418',
+        'dark-surface-dim': '#0F1418',
+        'dark-surface-bright': '#353A3E',
+        'dark-surface-container-lowest': '#0A0F13',
+        'dark-surface-container-low': '#171C20',
+        'dark-surface-container': '#1B2024',
+        'dark-surface-container-high': '#262B2F',
+        'dark-surface-container-highest': '#30353A',
+        'dark-on-surface': '#DFE3E8',
+        'dark-surface-variant': '#3E4948',
+        'dark-on-surface-variant': '#BDC9C8',
+        'dark-outline': '#879392',
+        'dark-outline-variant': '#3E4948',
+        'dark-inverse-surface': '#DFE3E8',
+        'dark-inverse-on-surface': '#2C3135',
+        'dark-inverse-primary': '#006A69',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background: linear-gradient(135deg, #0E1317 0%, #101B20 55%, #122328 100%);
+      color: #DFE3E8;
+    }
+    .glass-strip {
+      background: rgba(255, 255, 255, 0.07);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.11);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+    .glass-card {
+      background: rgba(255, 255, 255, 0.09);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.25);
+    }
+  </style>
+</head>
+<body class="min-h-[1024px] relative overflow-x-hidden antialiased" data-stitch-vh="min-h-[1024px]===min-h-screen">
+  <div class="fixed inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+    <div class="absolute -top-32 -left-24 w-[520px] h-[520px] rounded-full bg-chart-teal opacity-[0.14] blur-[120px]"></div>
+    <div class="absolute top-1/3 right-[-120px] w-[480px] h-[480px] rounded-full bg-chart-purple opacity-[0.11] blur-[130px]"></div>
+    <div class="absolute -bottom-32 left-1/3 w-[440px] h-[440px] rounded-full bg-chart-orange opacity-[0.09] blur-[120px]"></div>
+  </div>
+
+  <div class="relative z-10 min-h-[1024px] flex flex-col max-w-[1280px] mx-auto" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Slim Glass Top Bar -->
+    <header class="glass-strip h-14 px-page-margin flex items-center justify-between sticky top-0 z-20">
+      <div class="flex items-center gap-gutter-sm">
+        <div class="w-7 h-7 rounded bg-dark-primary-container/25 border border-dark-primary/30 flex items-center justify-center text-dark-primary">
+          <span class="material-symbols-outlined text-base" aria-hidden="true">radar</span>
+        </div>
+        <span class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">NetScope</span>
+      </div>
+
+      <nav aria-label="Primary navigation" class="flex items-center gap-gutter-xs p-gutter-xs rounded-md bg-glass-white/5 border border-glass-white/10">
+        <a href="../graph-main/GraphMain.html" class="px-gutter-md py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change" data-design-text-token="label-lg">Graph</a>
+        <a href="../apps-list/Apps.html" class="px-gutter-md py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change" data-design-text-token="label-lg">Apps</a>
+        <a href="../firewall/Firewall.html" aria-current="page" class="px-gutter-md py-gutter-xs rounded-sm bg-dark-primary-container text-dark-on-primary-container font-label text-label-lg" data-design-text-token="label-lg">Firewall</a>
+        <a href="../usage/Usage.html" class="px-gutter-md py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change" data-design-text-token="label-lg">Usage</a>
+        <a href="../alerts/Alerts.html" class="px-gutter-md py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change" data-design-text-token="label-lg">Alerts</a>
+      </nav>
+
+      <div class="flex items-center gap-gutter-md">
+        <div class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded-full bg-status-protected/15 border border-status-protected/30">
+          <span class="w-2 h-2 rounded-full bg-status-protected"></span>
+          <span class="font-label text-label-md text-status-protected" data-design-text-token="label-md">Protected</span>
+        </div>
+        <a href="../settings/Settings.html" aria-label="Settings" class="inline-flex items-center justify-center w-9 h-9 rounded-full bg-glass-white/10 border border-glass-white/15 text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-glass-white/15 transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-lg" aria-hidden="true">settings</span>
+        </a>
+      </div>
+    </header>
+
+    <main class="flex-1 p-page-margin flex flex-col gap-gutter-lg">
+      <!-- Prominent Lockdown Mode Card + Profile Switcher -->
+      <section class="grid grid-cols-12 gap-gutter-lg items-stretch">
+        <article class="col-span-5 glass-card rounded-lg p-gutter-lg flex items-center justify-between gap-gutter-md">
+          <div class="flex items-center gap-gutter-md">
+            <div class="w-11 h-11 rounded-md bg-status-warning/15 border border-status-warning/30 flex items-center justify-center text-status-warning shrink-0">
+              <span class="material-symbols-outlined text-xl" aria-hidden="true">lock</span>
+            </div>
+            <div class="flex flex-col gap-gutter-xs">
+              <h1 class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Lockdown Mode</h1>
+              <p class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">Block all non-essential outbound connections</p>
+            </div>
+          </div>
+          <button data-component-id="toggle-standard-off" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="false" aria-label="Lockdown Mode" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-glass-white/15 border border-glass-white/15 p-0.5">
+            <span class="translate-x-0 inline-block h-5 w-5 rounded-full bg-dark-on-surface-variant shadow"></span>
+          </button>
+        </article>
+
+        <article class="col-span-7 glass-card rounded-lg p-gutter-lg flex items-center justify-between gap-gutter-md">
+          <div class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-dark-on-surface-variant" data-design-text-token="label-md">Active network profile</span>
+            <div class="flex items-center gap-gutter-sm" role="group" aria-label="Firewall profiles">
+              <button type="button" class="px-gutter-md py-gutter-xs rounded-full bg-dark-primary-container text-dark-on-primary-container font-label text-label-lg" data-design-text-token="label-lg">Home</button>
+              <button type="button" class="px-gutter-md py-gutter-xs rounded-full bg-glass-white/10 border border-glass-white/10 text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg" data-design-text-token="label-lg">Work</button>
+              <button type="button" class="px-gutter-md py-gutter-xs rounded-full bg-glass-white/10 border border-glass-white/10 text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg" data-design-text-token="label-lg">Public Wi-Fi</button>
+              <button type="button" class="px-gutter-md py-gutter-xs rounded-full bg-glass-white/10 border border-glass-white/10 text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg" data-design-text-token="label-lg">Gaming</button>
+            </div>
+          </div>
+          <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-dark-primary-container text-dark-on-primary-container font-label text-label-lg hover:bg-dark-primary hover:text-dark-on-primary transition-colors duration-state-change shrink-0">
+            <span class="material-symbols-outlined text-base" aria-hidden="true">add</span>
+            <span data-design-text-token="label-lg">Add rule</span>
+          </button>
+        </article>
+      </section>
+
+      <!-- Firewall Sub-Tabs -->
+      <section data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="flex flex-col gap-gutter-md">
+        <div role="tablist" aria-label="Firewall sections" class="inline-flex self-start items-center gap-gutter-xs p-gutter-xs rounded-md bg-glass-white/10 border border-glass-white/10">
+          <button role="tab" id="tab-rules" aria-selected="true" aria-controls="panel-rules" tabindex="0" class="px-gutter-md py-gutter-xs rounded-sm bg-dark-primary-container text-dark-on-primary-container font-label text-label-lg" data-design-text-token="label-lg">Rules</button>
+          <button role="tab" id="tab-profiles" aria-selected="false" aria-controls="panel-profiles" tabindex="-1" class="px-gutter-md py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg" data-design-text-token="label-lg">Profiles</button>
+          <button role="tab" id="tab-blocklists" aria-selected="false" aria-controls="panel-blocklists" tabindex="-1" class="px-gutter-md py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg" data-design-text-token="label-lg">Blocklists</button>
+        </div>
+
+        <!-- Rules Table -->
+        <div role="tabpanel" id="panel-rules" aria-labelledby="tab-rules" tabindex="0" class="glass-card rounded-lg overflow-hidden w-full">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-glass-white/10">
+                <th scope="col" class="px-gutter-lg py-gutter-md font-label text-label-md text-dark-on-surface-variant" data-design-text-token="label-md">Application</th>
+                <th scope="col" class="px-gutter-lg py-gutter-md font-label text-label-md text-dark-on-surface-variant" data-design-text-token="label-md">Direction</th>
+                <th scope="col" class="px-gutter-lg py-gutter-md font-label text-label-md text-dark-on-surface-variant" data-design-text-token="label-md">Action</th>
+                <th scope="col" class="px-gutter-lg py-gutter-md font-label text-label-md text-dark-on-surface-variant" data-design-text-token="label-md">Target</th>
+                <th scope="col" class="px-gutter-lg py-gutter-md font-label text-label-md text-dark-on-surface-variant text-right" data-design-text-token="label-md">Enabled</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-glass-white/10">
+              <tr class="hover:bg-glass-white/5 transition-colors duration-state-change">
+                <td class="px-gutter-lg py-gutter-md font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Spotify</td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Outbound</td>
+                <td class="px-gutter-lg py-gutter-md"><span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-status-protected/15 text-status-protected font-label text-label-md" data-design-text-token="label-md">Allow</span></td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface" data-design-text-token="body-md">*.scdn.co · Port 443</td>
+                <td class="px-gutter-lg py-gutter-md text-right">
+                  <button type="button" role="switch" aria-checked="true" aria-label="Toggle Spotify rule" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-dark-primary-container p-0.5"><span class="translate-x-5 inline-block h-5 w-5 rounded-full bg-glass-white shadow"></span></button>
+                </td>
+              </tr>
+              <tr class="hover:bg-glass-white/5 transition-colors duration-state-change">
+                <td class="px-gutter-lg py-gutter-md font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Adobe Telemetry Helper</td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Outbound</td>
+                <td class="px-gutter-lg py-gutter-md"><span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-status-blocked/15 text-status-blocked font-label text-label-md" data-design-text-token="label-md">Block</span></td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface" data-design-text-token="body-md">cc-api-data.adobe.io</td>
+                <td class="px-gutter-lg py-gutter-md text-right">
+                  <button type="button" role="switch" aria-checked="true" aria-label="Toggle Adobe rule" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-dark-primary-container p-0.5"><span class="translate-x-5 inline-block h-5 w-5 rounded-full bg-glass-white shadow"></span></button>
+                </td>
+              </tr>
+              <tr class="hover:bg-glass-white/5 transition-colors duration-state-change">
+                <td class="px-gutter-lg py-gutter-md font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Docker Desktop</td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Inbound</td>
+                <td class="px-gutter-lg py-gutter-md"><span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-status-protected/15 text-status-protected font-label text-label-md" data-design-text-token="label-md">Allow</span></td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface" data-design-text-token="body-md">127.0.0.1 · Ports 80, 5432</td>
+                <td class="px-gutter-lg py-gutter-md text-right">
+                  <button type="button" role="switch" aria-checked="true" aria-label="Toggle Docker rule" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-dark-primary-container p-0.5"><span class="translate-x-5 inline-block h-5 w-5 rounded-full bg-glass-white shadow"></span></button>
+                </td>
+              </tr>
+              <tr class="hover:bg-glass-white/5 transition-colors duration-state-change">
+                <td class="px-gutter-lg py-gutter-md font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">All Applications</td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Inbound</td>
+                <td class="px-gutter-lg py-gutter-md"><span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-status-blocked/15 text-status-blocked font-label text-label-md" data-design-text-token="label-md">Block</span></td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface" data-design-text-token="body-md">185.220.101.0/24 · All ports</td>
+                <td class="px-gutter-lg py-gutter-md text-right">
+                  <button type="button" role="switch" aria-checked="true" aria-label="Toggle Tor exit block rule" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-dark-primary-container p-0.5"><span class="translate-x-5 inline-block h-5 w-5 rounded-full bg-glass-white shadow"></span></button>
+                </td>
+              </tr>
+              <tr class="hover:bg-glass-white/5 transition-colors duration-state-change">
+                <td class="px-gutter-lg py-gutter-md font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Mozilla Firefox</td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Outbound</td>
+                <td class="px-gutter-lg py-gutter-md"><span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-status-protected/15 text-status-protected font-label text-label-md" data-design-text-token="label-md">Allow</span></td>
+                <td class="px-gutter-lg py-gutter-md font-body text-body-md text-dark-on-surface" data-design-text-token="body-md">Port 443 (HTTPS)</td>
+                <td class="px-gutter-lg py-gutter-md text-right">
+                  <button type="button" role="switch" aria-checked="true" aria-label="Toggle Firefox rule" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-dark-primary-container p-0.5"><span class="translate-x-5 inline-block h-5 w-5 rounded-full bg-glass-white shadow"></span></button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+
+</body></html>

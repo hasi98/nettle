@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nettle-core",
+    "crates/nettle-service",
+    "crates/nettle-spike",
+]
+exclude = [
+    "ui/src-tauri",
+]

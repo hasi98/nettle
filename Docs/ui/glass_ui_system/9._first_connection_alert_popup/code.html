@@ -1,0 +1,198 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetScope — First Connection Alert</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'chart-teal': '#3E9F9E',
+        'chart-orange': '#C0835C',
+        'chart-purple': '#9989B5',
+        'chart-sage': '#6F9E84',
+        'chart-gray': '#8C9196',
+        'status-protected': '#8CE0BC',
+        'status-warning': '#D4A359',
+        'status-blocked': '#FFC7C2',
+        'glass-white': '#FFFFFF',
+        'glass-dark': '#0F1418',
+        'light-primary': '#006766',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#138281',
+        'light-on-primary-container': '#F3FFFE',
+        'light-secondary': '#86512F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FDB78D',
+        'light-on-secondary-container': '#784625',
+        'light-tertiary': '#63557E',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#7C6E98',
+        'light-on-tertiary-container': '#FFFBFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F6FAFF',
+        'light-on-background': '#171C20',
+        'light-surface': '#F6FAFF',
+        'light-surface-dim': '#D6DAE0',
+        'light-surface-bright': '#F6FAFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F0F4FA',
+        'light-surface-container': '#EAEEF4',
+        'light-surface-container-high': '#E4E8EE',
+        'light-surface-container-highest': '#DFE3E8',
+        'light-on-surface': '#171C20',
+        'light-surface-variant': '#D9E5E4',
+        'light-on-surface-variant': '#3E4948',
+        'light-outline': '#6E7979',
+        'light-outline-variant': '#BDC9C8',
+        'light-inverse-surface': '#2C3135',
+        'light-inverse-on-surface': '#EDF1F7',
+        'light-inverse-primary': '#79D5D4',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#79D5D4',
+        'dark-on-primary': '#003736',
+        'dark-primary-container': '#3E9F9E',
+        'dark-on-primary-container': '#002C2B',
+        'dark-secondary': '#FDB78D',
+        'dark-on-secondary': '#4F2506',
+        'dark-secondary-container': '#6D3D1C',
+        'dark-on-secondary-container': '#EDA980',
+        'dark-tertiary': '#D0BFEE',
+        'dark-on-tertiary': '#362A4F',
+        'dark-tertiary-container': '#9989B5',
+        'dark-on-tertiary-container': '#2C2044',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#0F1418',
+        'dark-on-background': '#DFE3E8',
+        'dark-surface': '#0F1418',
+        'dark-surface-dim': '#0F1418',
+        'dark-surface-bright': '#353A3E',
+        'dark-surface-container-lowest': '#0A0F13',
+        'dark-surface-container-low': '#171C20',
+        'dark-surface-container': '#1B2024',
+        'dark-surface-container-high': '#262B2F',
+        'dark-surface-container-highest': '#30353A',
+        'dark-on-surface': '#DFE3E8',
+        'dark-surface-variant': '#3E4948',
+        'dark-on-surface-variant': '#BDC9C8',
+        'dark-outline': '#879392',
+        'dark-outline-variant': '#3E4948',
+        'dark-inverse-surface': '#DFE3E8',
+        'dark-inverse-on-surface': '#2C3135',
+        'dark-inverse-primary': '#006A69',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background: linear-gradient(135deg, #10181D 0%, #132429 100%);
+      color: #DFE3E8;
+    }
+    .glass-popup {
+      background: rgba(255, 255, 255, 0.11);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 18px 40px rgba(0, 0, 0, 0.38);
+    }
+  </style>
+</head>
+<body class="p-gutter-md antialiased">
+  <article class="glass-popup rounded-lg p-gutter-xl flex flex-col gap-gutter-md max-w-[420px]">
+    <header class="flex items-center justify-between">
+      <div class="flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-base text-dark-primary" aria-hidden="true">radar</span>
+        <span class="font-label text-label-md text-dark-on-surface-variant" data-design-text-token="label-md">NetScope Firewall</span>
+      </div>
+      <span class="font-label text-label-sm text-dark-on-surface-variant" data-design-text-token="label-sm">First connection</span>
+    </header>
+
+    <div class="flex items-start gap-gutter-md">
+      <div class="w-11 h-11 rounded-md bg-chart-orange/20 border border-chart-orange/30 flex items-center justify-center text-chart-orange shrink-0">
+        <span class="material-symbols-outlined text-2xl" aria-hidden="true">music_note</span>
+      </div>
+      <div class="flex flex-col gap-gutter-xs">
+        <h1 class="font-title text-title-md text-dark-on-surface text-balance" data-design-text-token="title-md">Spotify wants to connect to 35.186.224.25, Germany</h1>
+        <div class="flex items-center gap-gutter-sm">
+          <svg class="w-4 h-3 rounded-sm shrink-0" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="4" fill="#1D1F21"></rect><rect y="4" width="16" height="4" fill="#C94A4A"></rect><rect y="8" width="16" height="4" fill="#D4A359"></rect></svg>
+          <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">TCP Port 4070 · Spotify.exe (Verified)</span>
+        </div>
+      </div>
+    </div>
+
+    <footer class="grid grid-cols-3 gap-gutter-sm pt-gutter-xs">
+      <button type="button" class="px-gutter-md py-gutter-sm rounded bg-dark-primary-container text-dark-on-primary-container font-label text-label-lg hover:bg-dark-primary hover:text-dark-on-primary transition-colors duration-state-change" data-design-text-token="label-lg">Allow</button>
+      <button type="button" class="px-gutter-md py-gutter-sm rounded bg-glass-white/10 border border-glass-white/15 text-dark-on-surface font-label text-label-lg hover:bg-glass-white/15 transition-colors duration-state-change" data-design-text-token="label-lg">Allow once</button>
+      <button type="button" class="px-gutter-md py-gutter-sm rounded bg-status-blocked/20 border border-status-blocked/35 text-status-blocked font-label text-label-lg hover:bg-status-blocked/30 transition-colors duration-state-change" data-design-text-token="label-lg">Block</button>
+    </footer>
+  </article>
+
+
+</body></html>
