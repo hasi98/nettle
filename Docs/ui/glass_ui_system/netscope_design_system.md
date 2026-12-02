@@ -1,37 +1,37 @@
 ---
-name: "NetScope Frosted Glass"
-description: "A calm, translucent frosted-glass design system for NetScope, a Windows desktop network monitor and firewall."
+name: "Nettle Frosted Glass"
+description: "A calm, translucent frosted-glass design system for Nettle, a Windows desktop network monitor and firewall."
 ---
 
 ## Overview
 
-NetScope is a calm, observational desktop network monitor and firewall for Windows (1280×800). Its interface pairs a quiet, low-contrast dark-teal atmospheric backdrop with tactile frosted-glass surfaces, crisp Inter typography, and muted per-application data colors. Nothing shouts: there are no neon glows, no harsh borders, and no monospace clutter—only clear hierarchy, generous breathing room, and legible telemetry.
+Nettle is a calm, observational desktop network monitor and firewall for Windows (1280×800). Its interface pairs a quiet, low-contrast deep-green and charcoal atmospheric backdrop with tactile frosted-glass surfaces, crisp Inter typography, and muted per-application data colors. Nothing shouts: there are no neon glows, no harsh borders, and no monospace clutter—only clear hierarchy, generous breathing room, and legible telemetry.
 
 ## Colors
 
-The palette anchors on a muted teal accent (`#3E9F9E` / `#79D5D4` in dark mode, `#006766` in light mode) over deep charcoal-teal dark surfaces and soft cool-slate light surfaces. Per-app chart bands and status indicators use muted, desaturated hues (teal, dusty orange, muted purple, sage green, and cool gray) so multi-series charts stay calm and readable.
+The palette anchors on a muted nettle green accent (`#5FA37A` / `#6EB38A` in dark mode, `#3F8A5E` in light mode) over deep charcoal-green dark surfaces and soft cool-slate light surfaces. Per-app chart bands and status indicators use muted, desaturated hues (soft blue-gray, dusty orange, muted purple, sage green, and cool gray) so multi-series charts stay calm and readable.
 
-- **Primary:** Muted teal used for the active navigation tab, primary action buttons, and active toggle switches.
-- **Secondary / Tertiary / Chart Series:** Dusty orange (`#C0835C`), muted purple (`#9989B5`), sage green (`#6F9E84`), and cool gray (`#8C9196`) for per-application traffic bands and breakdown bars.
-- **Semantic Status:** Protected/Allow (`#5FA889`), Warning (`#D4A359`), and Blocked/Alert (`#D67373`).
+- **Primary:** Muted nettle green used for the active navigation tab, primary action buttons, active toggle switches, Protected status dot, and timeline scrubber selection.
+- **Secondary / Tertiary / Chart Series:** Soft blue-gray (`#6C8799`), dusty orange (`#C0835C`), muted purple (`#9989B5`), sage green (`#6F9E84` — one band at most), and cool gray (`#8C9196`) for per-application traffic bands and breakdown bars.
+- **Semantic Status:** Protected/Allow (`#5FA37A`), Warning (`#D4A359`), and Blocked/Alert (`#FFC7C2` / `#D67373`).
 
 ```yaml
 colors:
-  chart-teal: "#3E9F9E"
+  chart-slate: "#6C8799"
   chart-orange: "#C0835C"
   chart-purple: "#9989B5"
   chart-sage: "#6F9E84"
   chart-gray: "#8C9196"
-  status-protected: "#8CE0BC"
+  status-protected: "#5FA37A"
   status-warning: "#D4A359"
   status-blocked: "#FFC7C2"
   glass-white: "#FFFFFF"
   glass-dark: "#0F1418"
   light:
-    primary: "#006766"
+    primary: "#3F8A5E"
     on-primary: "#FFFFFF"
-    primary-container: "#138281"
-    on-primary-container: "#F3FFFE"
+    primary-container: "#4E996D"
+    on-primary-container: "#F4FBF7"
     secondary: "#86512F"
     on-secondary: "#FFFFFF"
     secondary-container: "#FDB78D"
@@ -61,14 +61,14 @@ colors:
     outline-variant: "#BDC9C8"
     inverse-surface: "#2C3135"
     inverse-on-surface: "#EDF1F7"
-    inverse-primary: "#79D5D4"
+    inverse-primary: "#5FA37A"
     shadow: "#000000"
     scrim: "#000000"
   dark:
-    primary: "#79D5D4"
-    on-primary: "#003736"
-    primary-container: "#3E9F9E"
-    on-primary-container: "#002C2B"
+    primary: "#6EB38A"
+    on-primary: "#0B1F14"
+    primary-container: "#5FA37A"
+    on-primary-container: "#0B1F14"
     secondary: "#FDB78D"
     on-secondary: "#4F2506"
     secondary-container: "#6D3D1C"
@@ -98,7 +98,7 @@ colors:
     outline-variant: "#3E4948"
     inverse-surface: "#DFE3E8"
     inverse-on-surface: "#2C3135"
-    inverse-primary: "#006A69"
+    inverse-primary: "#3F8A5E"
     shadow: "#000000"
     scrim: "#000000"
 ```
@@ -188,7 +188,7 @@ spacing:
 
 ## Elevation & Depth
 
-Hierarchy is achieved through **Frosted Glassmorphism** layered over a soft, dark charcoal-to-muted-teal-blue gradient backdrop containing three large, low-opacity blurry ambient color blobs (teal, dusty purple, dusty orange).
+Hierarchy is achieved through **Frosted Glassmorphism** layered over a soft, dark charcoal-to-deep-green gradient backdrop containing three large, low-opacity blurry ambient color blobs (deep nettle green and charcoal-green tones).
 - **Glass Cards & Panels:** Translucent fill (`rgba(255, 255, 255, 0.08)` to `0.11` in dark mode; `rgba(255, 255, 255, 0.65)` in light mode), `backdrop-filter: blur(18px)`, a crisp `1px solid rgba(255, 255, 255, 0.12)` border, a subtle `inset 0 1px 0 rgba(255, 255, 255, 0.14)` top highlight, and a soft diffused drop shadow (`0 12px 32px rgba(0, 0, 0, 0.28)`).
 - **Charts:** Sit inside glass cards, while the chart geometry itself remains clean, flat, and layered with smooth translucent area fills—no neon strokes or glow filters.
 

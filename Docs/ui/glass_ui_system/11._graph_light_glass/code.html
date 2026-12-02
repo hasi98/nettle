@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="en"><head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NetScope — Graph (Light Glass)</title>
+  <title>Nettle — Graph (Light Glass)</title>
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
   <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
 globalThis.tailwind = globalThis.tailwind || {};
@@ -10,20 +10,20 @@ globalThis.tailwind.config = {
   theme: {
     extend: {
       colors: {
-        'chart-teal': '#3E9F9E',
+        'chart-slate': '#6C8799',
         'chart-orange': '#C0835C',
         'chart-purple': '#9989B5',
         'chart-sage': '#6F9E84',
         'chart-gray': '#8C9196',
-        'status-protected': '#8CE0BC',
+        'status-protected': '#5FA37A',
         'status-warning': '#D4A359',
         'status-blocked': '#FFC7C2',
         'glass-white': '#FFFFFF',
         'glass-dark': '#0F1418',
-        'light-primary': '#006766',
+        'light-primary': '#3F8A5E',
         'light-on-primary': '#FFFFFF',
-        'light-primary-container': '#138281',
-        'light-on-primary-container': '#F3FFFE',
+        'light-primary-container': '#4E996D',
+        'light-on-primary-container': '#F4FBF7',
         'light-secondary': '#86512F',
         'light-on-secondary': '#FFFFFF',
         'light-secondary-container': '#FDB78D',
@@ -53,13 +53,13 @@ globalThis.tailwind.config = {
         'light-outline-variant': '#BDC9C8',
         'light-inverse-surface': '#2C3135',
         'light-inverse-on-surface': '#EDF1F7',
-        'light-inverse-primary': '#79D5D4',
+        'light-inverse-primary': '#5FA37A',
         'light-shadow': '#000000',
         'light-scrim': '#000000',
-        'dark-primary': '#79D5D4',
-        'dark-on-primary': '#003736',
-        'dark-primary-container': '#3E9F9E',
-        'dark-on-primary-container': '#002C2B',
+        'dark-primary': '#6EB38A',
+        'dark-on-primary': '#0B1F14',
+        'dark-primary-container': '#5FA37A',
+        'dark-on-primary-container': '#0B1F14',
         'dark-secondary': '#FDB78D',
         'dark-on-secondary': '#4F2506',
         'dark-secondary-container': '#6D3D1C',
@@ -89,7 +89,7 @@ globalThis.tailwind.config = {
         'dark-outline-variant': '#3E4948',
         'dark-inverse-surface': '#DFE3E8',
         'dark-inverse-on-surface': '#2C3135',
-        'dark-inverse-primary': '#006A69',
+        'dark-inverse-primary': '#3F8A5E',
         'dark-shadow': '#000000',
         'dark-scrim': '#000000',
       },
@@ -152,7 +152,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
   <style>
     body {
       font-family: 'Inter', sans-serif;
-      background: linear-gradient(135deg, #EEF5F6 0%, #E8F0F4 55%, #F2EEF4 100%);
+      background: linear-gradient(135deg, #EFF5F1 0%, #E9F0EC 55%, #F0F3F1 100%);
       color: #171C20;
     }
     .glass-strip-light {
@@ -178,7 +178,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
 <body class="min-h-[1024px] relative overflow-x-hidden antialiased" data-stitch-vh="min-h-[1024px]===min-h-screen">
   <!-- Soft pastel ambient blobs -->
   <div class="fixed inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
-    <div class="absolute -top-32 -left-24 w-[520px] h-[520px] rounded-full bg-chart-teal opacity-[0.18] blur-[120px]"></div>
+    <div class="absolute -top-32 -left-24 w-[520px] h-[520px] rounded-full bg-[#5FA37A] opacity-[0.15] blur-[120px]"></div>
     <div class="absolute top-1/3 right-[-120px] w-[480px] h-[480px] rounded-full bg-chart-purple opacity-[0.16] blur-[130px]"></div>
     <div class="absolute -bottom-32 left-1/3 w-[440px] h-[440px] rounded-full bg-chart-orange opacity-[0.14] blur-[120px]"></div>
   </div>
@@ -188,9 +188,9 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
     <header class="glass-strip-light h-14 px-page-margin flex items-center justify-between sticky top-0 z-20">
       <div class="flex items-center gap-gutter-sm">
         <div class="w-7 h-7 rounded bg-light-primary/15 border border-light-primary/25 flex items-center justify-center text-light-primary">
-          <span class="material-symbols-outlined text-base" aria-hidden="true">radar</span>
+          <svg viewBox="0 0 24 24" class="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M12 2.5c1.1 1.7 2.4 2.7 4 3.2-.5 1.3-.3 2.3.5 3.3-1.4.4-2.1 1.2-2.2 2.4 1.3-.2 2.3.2 3.1 1.1-1.3.7-2 1.7-2 3 1.1-.1 2 .3 2.7 1.1-1.6 1.5-3.6 2.4-5.4 2.6V21.5h-1.4v-2.3c-1.8-.2-3.8-1.1-5.4-2.6.7-.8 1.6-1.2 2.7-1.1 0-1.3-.7-2.3-2-3 .8-.9 1.8-1.3 3.1-1.1-.1-1.2-.8-2-2.2-2.4.8-1 1-2 .5-3.3 1.6-.5 2.9-1.5 4-3.2Z"/></svg>
         </div>
-        <span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">NetScope</span>
+        <span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">Nettle</span>
       </div>
 
       <nav aria-label="Primary navigation" class="flex items-center gap-gutter-xs p-gutter-xs rounded-md bg-light-surface-container-low/70 border border-glass-white">
@@ -282,8 +282,8 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
               <path d="M40,170 C120,168 180,166 250,169 C320,172 390,165 460,167 C530,169 600,164 670,166 L750,168 L750,150 L670,148 C600,146 530,152 460,149 C390,146 320,154 250,151 C180,149 120,152 40,154 Z" fill="rgba(111, 158, 132, 0.30)"></path>
               <path d="M40,154 C120,152 180,149 250,151 C320,154 390,146 460,149 C530,152 600,146 670,148 L750,150 L750,124 L670,118 C600,115 530,128 460,122 C390,116 320,132 250,125 C180,119 120,128 40,132 Z" fill="rgba(153, 137, 181, 0.34)"></path>
               <path d="M40,132 C120,128 180,119 250,125 C320,132 390,116 460,122 C530,128 600,115 670,118 L750,124 L750,96 L670,88 C600,82 530,98 460,90 C390,82 320,104 250,96 C180,88 120,102 40,108 Z" fill="rgba(192, 131, 92, 0.36)"></path>
-              <path d="M40,108 C120,102 180,88 250,96 C320,104 390,82 460,90 C530,98 600,82 670,88 L750,96 L750,52 L670,46 C600,38 530,64 460,50 C390,36 320,68 250,56 C180,44 120,66 40,74 Z" fill="rgba(0, 103, 102, 0.32)"></path>
-              <path d="M40,74 C120,66 180,44 250,56 C320,68 390,36 460,50 C530,64 600,38 670,46 L750,52" fill="none" stroke="#006766" stroke-width="1.75"></path>
+              <path d="M40,108 C120,102 180,88 250,96 C320,104 390,82 460,90 C530,98 600,82 670,88 L750,96 L750,52 L670,46 C600,38 530,64 460,50 C390,36 320,68 250,56 C180,44 120,66 40,74 Z" fill="rgba(108, 135, 153, 0.32)"></path>
+              <path d="M40,74 C120,66 180,44 250,56 C320,68 390,36 460,50 C530,64 600,38 670,46 L750,52" fill="none" stroke="#4E6B7D" stroke-width="1.75"></path>
 
               <text x="40" y="208" fill="#6E7979" font-size="11" font-family="Inter, sans-serif">18:20</text>
               <text x="182" y="208" fill="#6E7979" font-size="11" font-family="Inter, sans-serif">18:32</text>
@@ -318,12 +318,12 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <li class="flex flex-col gap-gutter-xs">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-gutter-sm">
-                  <span class="w-2.5 h-2.5 rounded-full bg-chart-teal"></span>
+                  <span class="w-2.5 h-2.5 rounded-full bg-chart-slate"></span>
                   <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">Mozilla Firefox</span>
                 </div>
                 <span class="font-label text-label-lg text-light-on-surface tabular-nums" data-design-text-token="label-lg">24.6 MB/s</span>
               </div>
-              <div class="w-full h-1.5 rounded-full bg-light-outline-variant/40 overflow-hidden"><div class="h-full rounded-full bg-chart-teal w-[76%]"></div></div>
+              <div class="w-full h-1.5 rounded-full bg-light-outline-variant/40 overflow-hidden"><div class="h-full rounded-full bg-chart-slate w-[76%]"></div></div>
             </li>
             <li class="flex flex-col gap-gutter-xs">
               <div class="flex items-center justify-between">
