@@ -6,6 +6,8 @@ pub mod batcher;
 pub mod capture;
 pub mod config;
 pub mod dns;
+pub mod geoip;
+pub mod ports;
 pub mod rdns;
 pub mod ring_buffer;
 pub mod storage;

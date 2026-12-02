@@ -7,6 +7,9 @@ license = "GPL-3.0-or-later"
 [dependencies]
 dns-lookup = "4.0"
 ferrisetw = "1.2"
+flate2 = "1.1"
+maxminddb = "0.33"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
