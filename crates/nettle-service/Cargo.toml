@@ -3,3 +3,9 @@ name = "nettle-service"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
+
+[dependencies]
+ctrlc = "3.5"
+nettle-core = { path = "../nettle-core" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
