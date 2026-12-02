@@ -35,6 +35,7 @@ use windows::Win32::System::Diagnostics::Etw::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::config::CaptureConfig;
+use crate::dns::{DnsAnswerEvent, DNS_CLIENT_GUID, DNS_EVENT_QUERY_COMPLETED};
 
 const KERNEL_NETWORK_GUID: &str = "7dd42a49-5329-4832-8dfd-43d979153a88";
 const KEYWORD_IPV4: u64 = 0x10;
@@ -109,11 +110,23 @@ impl EtwCapture {
     where
         F: Fn(CaptureEvent) + Send + Sync + 'static,
     {
+        Self::start_with_dns(config, on_event, |_| {})
+    }
+
+    pub fn start_with_dns<F, D>(
+        config: CaptureConfig,
+        on_event: F,
+        on_dns: D,
+    ) -> Result<Self, CaptureError>
+    where
+        F: Fn(CaptureEvent) + Send + Sync + 'static,
+        D: Fn(DnsAnswerEvent) + Send + Sync + 'static,
+    {
         let parse_errors = Arc::new(AtomicU64::new(0));
         let parse_errors_cb = Arc::clone(&parse_errors);
         let exclude_loopback = config.exclude_loopback;
 
-        let provider = Provider::by_guid(KERNEL_NETWORK_GUID)
+        let network_provider = Provider::by_guid(KERNEL_NETWORK_GUID)
             .any(KEYWORD_IPV4 | KEYWORD_IPV6)
             .level(LEVEL_INFORMATIONAL)
             .add_filter(EventFilter::ByEventIds(NETWORK_DATA_EVENT_IDS.to_vec()))
@@ -126,9 +139,20 @@ impl EtwCapture {
             })
             .build();
 
+        let dns_provider = Provider::by_guid(DNS_CLIENT_GUID)
+            .level(LEVEL_INFORMATIONAL)
+            .add_filter(EventFilter::ByEventIds(vec![DNS_EVENT_QUERY_COMPLETED]))
+            .add_callback(move |record, schema_locator| {
+                if let Some(ev) = parse_dns_record(record, schema_locator) {
+                    on_dns(ev);
+                }
+            })
+            .build();
+
         let trace = UserTrace::new()
             .named(config.session_name.clone())
-            .enable(provider)
+            .enable(network_provider)
+            .enable(dns_provider)
             .start_and_process()?;
 
         Ok(Self {
@@ -271,6 +295,28 @@ fn parse_etw_record(
 
 pub fn is_loopback_pair(local_addr: Option<IpAddr>, remote_addr: Option<IpAddr>) -> bool {
     local_addr.is_some_and(|a| a.is_loopback()) || remote_addr.is_some_and(|a| a.is_loopback())
+}
+
+fn parse_dns_record(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<DnsAnswerEvent> {
+    if record.event_id() != DNS_EVENT_QUERY_COMPLETED {
+        return None;
+    }
+    let schema = schema_locator.event_schema(record).ok()?;
+    let parser = Parser::create(record, &schema);
+    let query_name = parser.try_parse::<String>("QueryName").ok()?;
+    let query_results = parser.try_parse::<String>("QueryResults").ok()?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    Some(DnsAnswerEvent {
+        pid: record.process_id(),
+        query_name,
+        query_results,
+        timestamp,
+        ttl_secs: None,
+    })
 }
 
 fn query_etw_lost_events(session_name: &str) -> u64 {

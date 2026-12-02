@@ -5,5 +5,6 @@ pub mod app_id;
 pub mod batcher;
 pub mod capture;
 pub mod config;
+pub mod dns;
 pub mod ring_buffer;
 pub mod storage;
