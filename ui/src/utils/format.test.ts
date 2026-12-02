@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it } from "vitest";
+import {
+  appColor,
+  buildTop5PlusOther,
+  formatBytes,
+  formatRate,
+  MUTED_APP_PALETTE,
+  rangeToSeconds,
+} from "./format";
+import type { AppUsageSeries } from "../types";
+
+describe("formatters", () => {
+  it("formats byte rates", () => {
+    expect(formatRate(0)).toBe("0 B/s");
+    expect(formatRate(512)).toBe("512 B/s");
+    expect(formatRate(2048)).toBe("2.0 KB/s");
+    expect(formatRate(5 * 1024 * 1024)).toBe("5.00 MB/s");
+  });
+
+  it("formats byte totals", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(10 * 1024 * 1024)).toBe("10.00 MB");
+    expect(formatBytes(2 * 1024 * 1024 * 1024)).toBe("2.00 GB");
+  });
+
+  it("maps time ranges to seconds", () => {
+    expect(rangeToSeconds("5m")).toBe(300);
+    expect(rangeToSeconds("1h")).toBe(3600);
+    expect(rangeToSeconds("24h")).toBe(86400);
+    expect(rangeToSeconds("7d")).toBe(604800);
+  });
+});
+
+describe("appColor", () => {
+  it("returns deterministic muted colors for exe paths", () => {
+    const c1 = appColor("C:\\Program Files\\Firefox\\firefox.exe");
+    const c2 = appColor("C:\\Program Files\\Firefox\\firefox.exe");
+    expect(c1).toBe(c2);
+    expect(MUTED_APP_PALETTE).toContain(c1);
+  });
+});
+
+describe("buildTop5PlusOther", () => {
+  it("keeps top 5 apps and merges remaining apps into Other", () => {
+    const series: AppUsageSeries[] = Array.from({ length: 7 }, (_, i) => ({
+      app_id: i + 1,
+      name: `App ${i + 1}`,
+      exe_path: `C:\\app${i + 1}.exe`,
+      points: [
+        { ts: 1000, bytes_down: (7 - i) * 100, bytes_up: 10 },
+        { ts: 1060, bytes_down: (7 - i) * 100, bytes_up: 10 },
+      ],
+    }));
+
+    const result = buildTop5PlusOther(series, "down");
+    expect(result.timestamps).toEqual([1000, 1060]);
+    expect(result.bands.length).toBe(6);
+    expect(result.bands[0].name).toBe("App 1");
+    expect(result.bands[4].name).toBe("App 5");
+    expect(result.bands[5].name).toBe("Other");
+    // App 6 (200) + App 7 (100) = 300 per timestamp
+    expect(result.bands[5].values).toEqual([300, 300]);
+    expect(result.bands[5].totalBytes).toBe(600);
+  });
+});

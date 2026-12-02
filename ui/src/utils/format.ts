@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import type { AppUsageSeries } from "../types";
+
+export const MUTED_APP_PALETTE = [
+  "#6C8799", // soft blue-gray
+  "#C0835C", // dusty orange
+  "#9989B5", // muted purple
+  "#6F9E84", // sage green
+  "#8C9196", // cool gray
+  "#A88B73", // warm taupe
+  "#7D93A1", // slate blue
+  "#8E7F9E", // muted plum
+] as const;
+
+export const OTHER_SERIES_COLOR = "#8C9196";
+
+export function formatRate(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
+  if (bps < 1024) return `${Math.round(bps)} B/s`;
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
+  if (bps < 1024 * 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
+  return `${(bps / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export type TimeRangeKey = "5m" | "1h" | "24h" | "7d";
+
+export function rangeToSeconds(range: TimeRangeKey): number {
+  switch (range) {
+    case "5m":
+      return 5 * 60;
+    case "1h":
+      return 60 * 60;
+    case "24h":
+      return 24 * 60 * 60;
+    case "7d":
+      return 7 * 24 * 60 * 60;
+  }
+}
+
+export function formatTimestamp(ts: number, range: TimeRangeKey): string {
+  const d = new Date(ts * 1000);
+  if (range === "7d") {
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+export function formatDateTime(ts: number): string {
+  return new Date(ts * 1000).toLocaleString();
+}
+
+export function appColor(exePath: string): string {
+  // FNV-1a 32-bit hash for stable per-app color across sessions.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < exePath.length; i += 1) {
+    hash ^= exePath.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const idx = (hash >>> 0) % MUTED_APP_PALETTE.length;
+  return MUTED_APP_PALETTE[idx];
+}
+
+export interface StackedBandSeries {
+  name: string;
+  exePath: string;
+  color: string;
+  totalBytes: number;
+  values: number[];
+}
+
+export interface Top5PlusOtherResult {
+  timestamps: number[];
+  bands: StackedBandSeries[];
+  totalDown: number;
+  totalUp: number;
+}
+
+export function buildTop5PlusOther(
+  series: AppUsageSeries[],
+  direction: "down" | "up",
+): Top5PlusOtherResult {
+  const tsSet = new Set<number>();
+  let totalDown = 0;
+  let totalUp = 0;
+
+  const withTotals = series.map((s) => {
+    let appDown = 0;
+    let appUp = 0;
+    const byTs = new Map<number, number>();
+    for (const pt of s.points) {
+      tsSet.add(pt.ts);
+      appDown += pt.bytes_down;
+      appUp += pt.bytes_up;
+      byTs.set(pt.ts, direction === "down" ? pt.bytes_down : pt.bytes_up);
+    }
+    totalDown += appDown;
+    totalUp += appUp;
+    return {
+      name: s.name,
+      exePath: s.exe_path,
+      totalDir: direction === "down" ? appDown : appUp,
+      totalCombined: appDown + appUp,
+      byTs,
+    };
+  });
+
+  const timestamps = Array.from(tsSet).sort((a, b) => a - b);
+  withTotals.sort((a, b) => b.totalCombined - a.totalCombined);
+
+  const top5 = withTotals.slice(0, 5);
+  const rest = withTotals.slice(5);
+
+  const bands: StackedBandSeries[] = top5.map((app) => ({
+    name: app.name,
+    exePath: app.exePath,
+    color: appColor(app.exePath),
+    totalBytes: app.totalDir,
+    values: timestamps.map((ts) => app.byTs.get(ts) ?? 0),
+  }));
+
+  if (rest.length > 0) {
+    const otherValues = timestamps.map((ts) =>
+      rest.reduce((sum, app) => sum + (app.byTs.get(ts) ?? 0), 0),
+    );
+    const otherTotal = rest.reduce((sum, app) => sum + app.totalDir, 0);
+    bands.push({
+      name: "Other",
+      exePath: "__other__",
+      color: OTHER_SERIES_COLOR,
+      totalBytes: otherTotal,
+      values: otherValues,
+    });
+  }
+
+  return { timestamps, bands, totalDown, totalUp };
+}

@@ -57,3 +57,25 @@ export interface LiveTick {
   dropped_events: number;
   apps: LiveAppRate[];
 }
+
+export interface ConnectionRow {
+  id: number;
+  app_id: number;
+  day_ts: number;
+  direction: string;
+  proto: string;
+  remote_addr: string;
+  remote_port: number;
+  first_seen: number;
+  last_seen: number;
+  bytes_down: number;
+  bytes_up: number;
+}
+
+export type ThemeMode = "dark" | "light" | "system";
+
+export interface UiSettings {
+  theme: ThemeMode;
+  reduce_transparency: boolean;
+  window_vibrancy: boolean;
+}
