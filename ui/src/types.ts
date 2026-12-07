@@ -193,3 +193,49 @@ export interface AwaySummary {
   alerts_warning: number;
   alerts_high: number;
 }
+
+export interface DriftRule {
+  win_rule_name: string;
+  app_path: string;
+  direction: string;
+  action: string;
+  profiles: number;
+}
+
+export interface FirewallStatus {
+  backend_ok: boolean;
+  active_profile_enabled: boolean;
+  domain_enabled: boolean;
+  private_enabled: boolean;
+  public_enabled: boolean;
+  gp_override: boolean;
+  third_party_firewalls: string[];
+  drift: DriftRule[];
+  last_error: string | null;
+  lockdown_active: boolean;
+}
+
+export interface FwRuleRow {
+  id: number;
+  app_id: number;
+  app_name: string;
+  exe_path: string;
+  direction: "in" | "out";
+  action: "block" | "allow";
+  profiles: number;
+  created_at: number;
+  expires_at: number | null;
+  source: string;
+  win_rule_name: string;
+  enabled: boolean;
+  exe_missing: boolean;
+}
+
+export interface FwLogRow {
+  id: number;
+  ts: number;
+  action: string;
+  rule_id: number | null;
+  detail: string;
+  actor: string;
+}

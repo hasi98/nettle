@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ConnectionStateEvent, ServiceStatus } from "../types";
+import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
 import { NettleLogo } from "./NettleLogo";
 
 export type NavTab =
@@ -26,6 +26,7 @@ export function TopBar({
   onSelectTab,
   connState,
   status,
+  fwStatus,
   demoMode,
   unreadAlerts = 0,
 }: {
@@ -33,19 +34,47 @@ export function TopBar({
   onSelectTab: (tab: NavTab) => void;
   connState: ConnectionStateEvent;
   status: ServiceStatus | null;
+  fwStatus?: FirewallStatus | null;
   demoMode: boolean;
   unreadAlerts?: number;
 }) {
   const isConnected = connState.kind === "connected";
+  const fwHasWarning =
+    fwStatus != null &&
+    (!fwStatus.backend_ok ||
+      !fwStatus.active_profile_enabled ||
+      fwStatus.third_party_firewalls.length > 0 ||
+      fwStatus.gp_override ||
+      fwStatus.drift.length > 0);
+  const fwHealthy =
+    fwStatus != null &&
+    fwStatus.backend_ok &&
+    fwStatus.active_profile_enabled &&
+    fwStatus.third_party_firewalls.length === 0 &&
+    !fwStatus.gp_override &&
+    fwStatus.drift.length === 0;
+
   const statusLabel = demoMode
     ? "Demo mode"
-    : isConnected
-      ? status?.capture_running
-        ? "Monitoring"
-        : "Connected (idle)"
-      : "Service not running";
+    : !isConnected
+      ? "Service not running"
+      : !status?.capture_running
+        ? "Connected (idle)"
+        : fwStatus && !fwStatus.active_profile_enabled
+          ? "Firewall off"
+          : fwHasWarning
+            ? "Firewall warning"
+            : fwHealthy
+              ? "Protected"
+              : "Monitoring";
 
-  const statusColor = demoMode || isConnected ? "var(--status-ok)" : "var(--status-err)";
+  const statusColor = demoMode
+    ? "var(--status-ok)"
+    : !isConnected
+      ? "var(--status-err)"
+      : fwHasWarning
+        ? "var(--status-warn)"
+        : "var(--status-ok)";
 
   return (
     <header className="glass-strip h-14 px-6 flex items-center justify-between sticky top-0 z-20">

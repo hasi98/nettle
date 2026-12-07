@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use service_client::{
     spawn_alerts_ws_loop, spawn_live_ws_loop, AlertSettings, AlertsResponse, AppAlertPrefRow,
-    AppDomainRow, AppSummary, AwaySummary, ConnectionRow, EnrichmentStatus, GroupRow, NettleClient,
-    ServiceStatus, UsageResponse,
+    AppDomainRow, AppSummary, AwaySummary, ConnectionRow, EnrichmentStatus, FirewallStatus,
+    FwLogRow, FwRuleRow, GroupRow, NettleClient, ServiceStatus, UsageResponse,
 };
 use settings::{
     apply_window_vibrancy, detect_os_reduce_transparency, load_settings, save_settings, ThemeMode,
@@ -158,6 +158,76 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 }
 
 #[tauri::command]
+async fn get_firewall_status(client: State<'_, NettleClient>) -> Result<FirewallStatus, String> {
+    client.get_firewall_status().await
+}
+
+#[tauri::command]
+async fn get_firewall_rules(client: State<'_, NettleClient>) -> Result<Vec<FwRuleRow>, String> {
+    client.get_firewall_rules().await
+}
+
+#[tauri::command]
+async fn create_firewall_rule(
+    client: State<'_, NettleClient>,
+    app_id: i64,
+    direction: String,
+    action: String,
+    duration: serde_json::Value,
+    source: Option<String>,
+) -> Result<FwRuleRow, String> {
+    client
+        .create_firewall_rule(
+            app_id,
+            &direction,
+            &action,
+            duration,
+            source.as_deref().unwrap_or("user"),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn set_firewall_rule_enabled(
+    client: State<'_, NettleClient>,
+    id: i64,
+    enabled: bool,
+) -> Result<FwRuleRow, String> {
+    client.set_firewall_rule_enabled(id, enabled).await
+}
+
+#[tauri::command]
+async fn delete_firewall_rule(client: State<'_, NettleClient>, id: i64) -> Result<(), String> {
+    client.delete_firewall_rule(id).await
+}
+
+#[tauri::command]
+async fn adopt_drift_rule(
+    client: State<'_, NettleClient>,
+    win_rule_name: String,
+) -> Result<(), String> {
+    client.adopt_drift_rule(&win_rule_name).await
+}
+
+#[tauri::command]
+async fn remove_drift_rule(
+    client: State<'_, NettleClient>,
+    win_rule_name: String,
+) -> Result<(), String> {
+    client.remove_drift_rule(&win_rule_name).await
+}
+
+#[tauri::command]
+async fn panic_firewall(client: State<'_, NettleClient>) -> Result<usize, String> {
+    client.panic_firewall().await
+}
+
+#[tauri::command]
+async fn get_firewall_log(client: State<'_, NettleClient>) -> Result<Vec<FwLogRow>, String> {
+    client.get_firewall_log().await
+}
+
+#[tauri::command]
 async fn get_app_icon(exe_path: String) -> Option<String> {
     tokio::task::spawn_blocking(move || icons::get_app_icon_data_uri(&exe_path))
         .await
@@ -299,6 +369,15 @@ pub fn run() {
             record_ui_seen,
             get_autostart_enabled,
             set_autostart_enabled,
+            get_firewall_status,
+            get_firewall_rules,
+            create_firewall_rule,
+            set_firewall_rule_enabled,
+            delete_firewall_rule,
+            adopt_drift_rule,
+            remove_drift_rule,
+            panic_firewall,
+            get_firewall_log,
             get_app_icon,
             get_ui_settings,
             save_ui_settings,

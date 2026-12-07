@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::service_client::{
     AlertRow, AlertSettings, AlertsResponse, AppAlertPrefRow, AppDomainRow, AppSummary,
-    AppUsageSeries, AwaySummary, AwayTopApp, ConnectionRow, EnrichmentStatus, GeoIpStatus,
-    GroupRow, LiveAppRate, LiveTick, ServiceStatus, UsagePoint, UsageResponse,
+    AppUsageSeries, AwaySummary, AwayTopApp, ConnectionRow, EnrichmentStatus, FirewallStatus,
+    FwLogRow, FwRuleRow, GeoIpStatus, GroupRow, LiveAppRate, LiveTick, ServiceStatus, UsagePoint,
+    UsageResponse,
 };
 
 pub fn is_demo_mode() -> bool {
@@ -530,6 +531,116 @@ pub fn demo_away_summary() -> AwaySummary {
         alerts_warning: 1,
         alerts_high: 1,
     }
+}
+
+fn demo_fw_rules_store() -> &'static Mutex<Vec<FwRuleRow>> {
+    static RULES: OnceLock<Mutex<Vec<FwRuleRow>>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let now = now_secs();
+        Mutex::new(vec![FwRuleRow {
+            id: 1,
+            app_id: 4,
+            app_name: "Slack".to_string(),
+            exe_path: r"C:\Users\Demo\AppData\Local\slack\slack.exe".to_string(),
+            direction: "out".to_string(),
+            action: "block".to_string(),
+            profiles: 2_147_483_647,
+            created_at: now - 1800,
+            expires_at: Some(now + 1800),
+            source: "user".to_string(),
+            win_rule_name: "Nettle: Slack out block #1".to_string(),
+            enabled: true,
+            exe_missing: false,
+        }])
+    })
+}
+
+pub fn demo_firewall_status() -> FirewallStatus {
+    FirewallStatus {
+        backend_ok: true,
+        active_profile_enabled: true,
+        domain_enabled: true,
+        private_enabled: true,
+        public_enabled: true,
+        gp_override: false,
+        third_party_firewalls: Vec::new(),
+        drift: Vec::new(),
+        last_error: None,
+        lockdown_active: false,
+    }
+}
+
+pub fn demo_firewall_rules() -> Vec<FwRuleRow> {
+    demo_fw_rules_store().lock().unwrap().clone()
+}
+
+pub fn demo_create_firewall_rule(app_id: i64, direction: &str, action: &str) -> FwRuleRow {
+    let now = now_secs();
+    let app = DEMO_APPS.iter().find(|a| a.id == app_id);
+    let name = app.map(|a| a.name).unwrap_or("App").to_string();
+    let exe_path = app
+        .map(|a| a.exe_path)
+        .unwrap_or(r"C:\Program Files\App\app.exe")
+        .to_string();
+    let mut store = demo_fw_rules_store().lock().unwrap();
+    if let Some(existing) = store
+        .iter_mut()
+        .find(|r| r.app_id == app_id && r.direction == direction && r.action == action)
+    {
+        existing.enabled = true;
+        return existing.clone();
+    }
+    let id = store.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+    let row = FwRuleRow {
+        id,
+        app_id,
+        app_name: name.clone(),
+        exe_path,
+        direction: direction.to_string(),
+        action: action.to_string(),
+        profiles: 2_147_483_647,
+        created_at: now,
+        expires_at: None,
+        source: "user".to_string(),
+        win_rule_name: format!("Nettle: {name} {direction} {action} #{id}"),
+        enabled: true,
+        exe_missing: false,
+    };
+    store.push(row.clone());
+    row
+}
+
+pub fn demo_set_rule_enabled(id: i64, enabled: bool) -> FwRuleRow {
+    let mut store = demo_fw_rules_store().lock().unwrap();
+    if let Some(r) = store.iter_mut().find(|r| r.id == id) {
+        r.enabled = enabled;
+        return r.clone();
+    }
+    store[0].clone()
+}
+
+pub fn demo_delete_rule(id: i64) {
+    demo_fw_rules_store().lock().unwrap().retain(|r| r.id != id);
+}
+
+pub fn demo_panic_firewall() -> usize {
+    let mut store = demo_fw_rules_store().lock().unwrap();
+    let n = store.len();
+    store.clear();
+    n
+}
+
+pub fn demo_firewall_log() -> Vec<FwLogRow> {
+    let now = now_secs();
+    vec![FwLogRow {
+        id: 1,
+        ts: now - 1800,
+        action: "create".to_string(),
+        rule_id: Some(1),
+        detail: r"Slack (C:\Users\Demo\AppData\Local\slack\slack.exe) created out block rule"
+            .to_string(),
+        actor: "ui".to_string(),
+    }]
 }
 
 #[cfg(test)]

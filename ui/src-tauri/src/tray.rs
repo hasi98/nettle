@@ -23,9 +23,16 @@ pub fn setup_tray(
         false,
         None::<&str>,
     )?;
+    let panic_item = MenuItem::with_id(
+        app,
+        "panic",
+        "Panic: Remove all Nettle rules",
+        true,
+        None::<&str>,
+    )?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit UI", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&open_item, &pause_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&open_item, &pause_item, &panic_item, &quit_item])?;
 
     let pause_menu_clone = pause_item.clone();
     let paused_for_menu = Arc::clone(&paused_live);
@@ -56,6 +63,15 @@ pub fn setup_tray(
                 paused_for_menu.store(next, Ordering::SeqCst);
                 let _ = pause_menu_clone.set_checked(next);
                 let _ = app.emit("nettle:live-paused", next);
+            }
+            "panic" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let client = handle.state::<crate::service_client::NettleClient>();
+                    if client.panic_firewall().await.is_ok() {
+                        let _ = handle.emit("nettle:firewall-changed", ());
+                    }
+                });
             }
             "quit" => {
                 app.exit(0);

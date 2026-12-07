@@ -8,10 +8,13 @@ import type {
   AlertsResponse,
   AppSummary,
   AwaySummary,
+  FwRuleRow,
   UsageResponse,
 } from "../types";
+import { getBlockRefusal } from "../utils/firewall";
 import { formatBytes } from "../utils/format";
 import { AppIcon } from "./AppIcon";
+import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import { CountryFlag } from "./CountryFlag";
 
 type FilterChip = "all" | "unread" | "first-app" | "spike" | "new-hosts";
@@ -167,24 +170,34 @@ function SpikeMiniChart({ appId, centerTs }: { appId: number | null; centerTs: n
 export function AlertsView({
   alertsResp,
   apps,
+  fwRules,
   awaySummary,
   onDismissAway,
   onRefreshAlerts,
+  onFirewallChanged,
   onOpenAppDetail,
   selectedAlertId,
   onSelectAlertId,
 }: {
   alertsResp: AlertsResponse | null;
   apps: AppSummary[];
+  fwRules: FwRuleRow[];
   awaySummary: AwaySummary | null;
   onDismissAway: () => void;
   onRefreshAlerts: () => void;
+  onFirewallChanged: () => void;
   onOpenAppDetail: (app: AppSummary) => void;
   selectedAlertId: number | null;
   onSelectAlertId: (id: number | null) => void;
 }) {
   const [filter, setFilter] = useState<FilterChip>("all");
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [blockPrompt, setBlockPrompt] = useState<{
+    appId: number;
+    appName: string;
+    exePath: string;
+    direction: BlockDirectionChoice;
+  } | null>(null);
 
   const nowSecs = Math.floor(Date.now() / 1000);
   const learningActive = Boolean(alertsResp && nowSecs < alertsResp.baseline_ends_at);
@@ -558,6 +571,75 @@ export function AlertsView({
                     >
                       Open app detail
                     </button>
+                    {selectedAlert.kind === "first-app" &&
+                      (() => {
+                        const appBlocks = fwRules.filter(
+                          (r) =>
+                            r.app_id === selectedAlert.app_id &&
+                            r.enabled &&
+                            r.action === "block",
+                        );
+                        if (appBlocks.length > 0) {
+                          return (
+                            <span
+                              className="px-2.5 py-1 rounded-full text-[11px] font-medium"
+                              style={{
+                                backgroundColor:
+                                  "color-mix(in srgb, var(--status-err) 18%, transparent)",
+                                color: "var(--status-err)",
+                              }}
+                            >
+                              Blocked ({appBlocks.map((r) => r.direction).join("/")})
+                            </span>
+                          );
+                        }
+                        const exe = selectedAlert.exe_path ?? selectedData.exe_path ?? "";
+                        const refusal = getBlockRefusal(exe);
+                        if (refusal) {
+                          return (
+                            <span
+                              title={refusal}
+                              className="px-2.5 py-1 rounded-lg text-[11px] opacity-60 glass-subtle"
+                            >
+                              Protected
+                            </span>
+                          );
+                        }
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBlockPrompt({
+                                  appId: selectedAlert.app_id!,
+                                  appName: selectedAlert.app_name ?? "App",
+                                  exePath: exe,
+                                  direction: "out",
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
+                              style={{ backgroundColor: "var(--status-err)", color: "#fff" }}
+                            >
+                              Block outbound
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBlockPrompt({
+                                  appId: selectedAlert.app_id!,
+                                  appName: selectedAlert.app_name ?? "App",
+                                  exePath: exe,
+                                  direction: "both",
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
+                              style={{ color: "var(--status-err)" }}
+                            >
+                              Block both
+                            </button>
+                          </>
+                        );
+                      })()}
                   </>
                 )}
               </div>
@@ -565,6 +647,37 @@ export function AlertsView({
           )}
         </div>
       </div>
+
+      {blockPrompt && (
+        <BlockConfirmModal
+          appName={blockPrompt.appName}
+          exePath={blockPrompt.exePath}
+          initialDirection={blockPrompt.direction}
+          onCancel={() => setBlockPrompt(null)}
+          onConfirm={async (direction, duration) => {
+            if (direction === "out" || direction === "both") {
+              await invoke("create_firewall_rule", {
+                appId: blockPrompt.appId,
+                direction: "out",
+                action: "block",
+                duration,
+                source: "alert",
+              });
+            }
+            if (direction === "in" || direction === "both") {
+              await invoke("create_firewall_rule", {
+                appId: blockPrompt.appId,
+                direction: "in",
+                action: "block",
+                duration,
+                source: "alert",
+              });
+            }
+            setBlockPrompt(null);
+            onFirewallChanged();
+          }}
+        />
+      )}
     </div>
   );
 }

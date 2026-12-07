@@ -8,6 +8,9 @@ import type {
   AppSummary,
   AwaySummary,
   ConnectionStateEvent,
+  FirewallStatus,
+  FwLogRow,
+  FwRuleRow,
   LiveTick,
   ServiceStatus,
   UiSettings,
@@ -18,8 +21,8 @@ import { AppsView } from "./components/AppsView";
 import { AppDetailView } from "./components/AppDetailView";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { UsageView } from "./components/UsageView";
+import { FirewallView } from "./components/FirewallView";
 import { AlertsView } from "./components/AlertsView";
-import { ComingSoonView } from "./components/ComingSoonView";
 import { SettingsView } from "./components/SettingsView";
 import { TrayPopupView } from "./components/TrayPopupView";
 
@@ -69,6 +72,9 @@ function MainApp() {
   const [awaySummary, setAwaySummary] = useState<AwaySummary | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<number | null>(null);
   const [showAutostartPrompt, setShowAutostartPrompt] = useState(false);
+  const [fwStatus, setFwStatus] = useState<FirewallStatus | null>(null);
+  const [fwRules, setFwRules] = useState<FwRuleRow[]>([]);
+  const [fwLogs, setFwLogs] = useState<FwLogRow[]>([]);
 
   const isDark = resolveIsDark(settings.theme);
   const themeKey = isDark ? "dark" : "light";
@@ -105,6 +111,21 @@ function MainApp() {
       .catch(() => {});
   }, []);
 
+  const refreshFirewall = useCallback(async () => {
+    try {
+      const [fst, fr, fl] = await Promise.all([
+        invoke<FirewallStatus>("get_firewall_status"),
+        invoke<FwRuleRow[]>("get_firewall_rules"),
+        invoke<FwLogRow[]>("get_firewall_log"),
+      ]);
+      setFwStatus(fst);
+      setFwRules(fr);
+      setFwLogs(fl);
+    } catch {
+      // ignore if service not running
+    }
+  }, []);
+
   const refreshSnapshots = useCallback(async () => {
     try {
       const [s, a, al] = await Promise.all([
@@ -115,10 +136,11 @@ function MainApp() {
       setStatus(s);
       setApps(a);
       setAlertsResp(al);
+      void refreshFirewall();
     } catch {
       // Connection-state listener updates the banner.
     }
-  }, []);
+  }, [refreshFirewall]);
 
   useEffect(() => {
     refreshSnapshots();
@@ -182,6 +204,9 @@ function MainApp() {
       setSelectedAlertId(ev.payload);
       setActiveTab("alerts");
     });
+    const unlistenFw = listen("nettle:firewall-changed", () => {
+      void refreshFirewall();
+    });
 
     const interval = setInterval(() => {
       if (!paused) {
@@ -198,8 +223,9 @@ function MainApp() {
       unlistenAlert.then((fn) => fn());
       unlistenAway.then((fn) => fn());
       unlistenToastAlert.then((fn) => fn());
+      unlistenFw.then((fn) => fn());
     };
-  }, [paused, refreshSnapshots]);
+  }, [paused, refreshSnapshots, refreshFirewall]);
 
   const handleUpdateSettings = (next: UiSettings) => {
     setSettings(next);
@@ -241,6 +267,7 @@ function MainApp() {
           }}
           connState={connState}
           status={status}
+          fwStatus={fwStatus}
           demoMode={demoMode}
           unreadAlerts={alertsResp?.unread_count ?? 0}
         />
@@ -336,7 +363,12 @@ function MainApp() {
                 onBack={() => setSelectedApp(null)}
               />
             ) : (
-              <AppsView apps={apps} onSelectApp={setSelectedApp} />
+              <AppsView
+                apps={apps}
+                rules={fwRules}
+                onSelectApp={setSelectedApp}
+                onFirewallChanged={refreshFirewall}
+              />
             ))}
 
           {activeTab === "connections" && <ConnectionsView apps={apps} />}
@@ -344,9 +376,11 @@ function MainApp() {
           {activeTab === "usage" && <UsageView themeKey={themeKey} />}
 
           {activeTab === "firewall" && (
-            <ComingSoonView
-              title="Firewall"
-              description="Per-application allow/block rules and Windows Filtering Platform (WFP) enforcement will be added in a future layer."
+            <FirewallView
+              fwStatus={fwStatus}
+              rules={fwRules}
+              logs={fwLogs}
+              onRefresh={refreshFirewall}
             />
           )}
 
@@ -354,6 +388,7 @@ function MainApp() {
             <AlertsView
               alertsResp={alertsResp}
               apps={apps}
+              fwRules={fwRules}
               awaySummary={awaySummary}
               onDismissAway={() => setAwaySummary(null)}
               onRefreshAlerts={() => {
@@ -361,6 +396,7 @@ function MainApp() {
                   .then(setAlertsResp)
                   .catch(() => {});
               }}
+              onFirewallChanged={refreshFirewall}
               onOpenAppDetail={handleSelectApp}
               selectedAlertId={selectedAlertId}
               onSelectAlertId={setSelectedAlertId}

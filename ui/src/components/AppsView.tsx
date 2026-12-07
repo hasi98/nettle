@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { invoke } from "@tauri-apps/api/core";
 import { useMemo, useState } from "react";
-import type { AppSummary } from "../types";
+import type { AppSummary, FwRuleRow } from "../types";
+import { getBlockRefusal } from "../utils/firewall";
 import { formatBytes, formatRate } from "../utils/format";
 import { AppIcon } from "./AppIcon";
+import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 
 type SortKey = "name" | "down" | "up" | "today";
 type FilterChip = "all" | "active";
 
 export function AppsView({
   apps,
+  rules,
   onSelectApp,
+  onFirewallChanged,
 }: {
   apps: AppSummary[];
+  rules: FwRuleRow[];
   onSelectApp: (app: AppSummary) => void;
+  onFirewallChanged: () => void;
 }) {
   const [filter, setFilter] = useState<FilterChip>("all");
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("down");
   const [sortAsc, setSortAsc] = useState(false);
+  const [modalApp, setModalApp] = useState<{
+    app: AppSummary;
+    direction: BlockDirectionChoice;
+  } | null>(null);
+  const [menuAppId, setMenuAppId] = useState<number | null>(null);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -143,49 +155,197 @@ export function AppsView({
                   Today total{sortIndicator("today")}
                 </button>
               </th>
+              <th className="px-5 py-3.5 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+                Firewall
+              </th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-5 py-8 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                <td colSpan={5} className="px-5 py-8 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
                   No applications match the current filter.
                 </td>
               </tr>
             ) : (
-              filtered.map((app) => (
-                <tr
-                  key={app.exe_path}
-                  onClick={() => onSelectApp(app)}
-                  className="border-b cursor-pointer hover:bg-white/5 transition-colors"
-                  style={{ borderColor: "var(--glass-border)" }}
-                >
-                  <td className="px-5 py-3.5">
-                    <div className="flex items-center gap-3">
-                      <AppIcon exePath={app.exe_path} name={app.name} size={34} />
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-medium truncate">{app.name}</div>
-                        <div className="text-[12px] truncate max-w-[420px]" style={{ color: "var(--text-secondary)" }}>
-                          {app.exe_path}
+              filtered.map((app) => {
+                const refusal = getBlockRefusal(app.exe_path);
+                const appBlocks = rules.filter(
+                  (r) => r.app_id === app.app_id && r.enabled && r.action === "block",
+                );
+                const hasOut = appBlocks.some((r) => r.direction === "out");
+                const hasIn = appBlocks.some((r) => r.direction === "in");
+                const stateLabel =
+                  hasOut && hasIn
+                    ? "Blocked both"
+                    : hasOut
+                      ? "Blocked out"
+                      : hasIn
+                        ? "Blocked in"
+                        : "Allowed";
+                const isBlocked = hasOut || hasIn;
+
+                return (
+                  <tr
+                    key={app.exe_path}
+                    onClick={() => onSelectApp(app)}
+                    className="border-b cursor-pointer hover:bg-white/5 transition-colors"
+                    style={{ borderColor: "var(--glass-border)" }}
+                  >
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <AppIcon exePath={app.exe_path} name={app.name} size={34} />
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-medium truncate">{app.name}</div>
+                          <div className="text-[12px] truncate max-w-[380px]" style={{ color: "var(--text-secondary)" }}>
+                            {app.exe_path}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </td>
-                  <td className="px-5 py-3.5 text-[13px] tabular-nums">
-                    {formatRate(app.down_bps)}
-                  </td>
-                  <td className="px-5 py-3.5 text-[13px] tabular-nums">
-                    {formatRate(app.up_bps)}
-                  </td>
-                  <td className="px-5 py-3.5 text-[13px] tabular-nums text-right">
-                    {formatBytes(app.today_bytes_down + app.today_bytes_up)}
-                  </td>
-                </tr>
-              ))
+                    </td>
+                    <td className="px-5 py-3.5 text-[13px] tabular-nums">
+                      {formatRate(app.down_bps)}
+                    </td>
+                    <td className="px-5 py-3.5 text-[13px] tabular-nums">
+                      {formatRate(app.up_bps)}
+                    </td>
+                    <td className="px-5 py-3.5 text-[13px] tabular-nums text-right">
+                      {formatBytes(app.today_bytes_down + app.today_bytes_up)}
+                    </td>
+                    <td
+                      className="px-5 py-3.5 text-right relative"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {refusal ? (
+                        <span
+                          title={refusal}
+                          className="inline-block px-2.5 py-1 rounded-full text-[11px] opacity-60 cursor-not-allowed glass-subtle"
+                        >
+                          Protected
+                        </span>
+                      ) : app.app_id <= 0 ? (
+                        <span
+                          title="Waiting for app to flush to database"
+                          className="inline-block px-2.5 py-1 rounded-full text-[11px] opacity-60 glass-subtle"
+                        >
+                          Pending
+                        </span>
+                      ) : (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMenuAppId(menuAppId === app.app_id ? null : app.app_id)
+                            }
+                            className="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer"
+                            style={
+                              isBlocked
+                                ? {
+                                    backgroundColor:
+                                      "color-mix(in srgb, var(--status-err) 18%, transparent)",
+                                    color: "var(--status-err)",
+                                  }
+                                : {
+                                    backgroundColor:
+                                      "color-mix(in srgb, var(--accent) 18%, transparent)",
+                                    color: "var(--accent-text)",
+                                  }
+                            }
+                          >
+                            {stateLabel} ▾
+                          </button>
+
+                          {menuAppId === app.app_id && (
+                            <div className="absolute right-5 top-11 z-30 glass-card rounded-xl p-1.5 min-w-[140px] flex flex-col gap-0.5 text-left text-[12px] shadow-lg">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMenuAppId(null);
+                                  setModalApp({ app, direction: "out" });
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-left cursor-pointer"
+                              >
+                                Block outbound
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMenuAppId(null);
+                                  setModalApp({ app, direction: "in" });
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-left cursor-pointer"
+                              >
+                                Block inbound
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMenuAppId(null);
+                                  setModalApp({ app, direction: "both" });
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-left cursor-pointer"
+                              >
+                                Block both
+                              </button>
+                              {isBlocked && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setMenuAppId(null);
+                                    for (const r of appBlocks) {
+                                      await invoke("delete_firewall_rule", { id: r.id });
+                                    }
+                                    onFirewallChanged();
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-left cursor-pointer"
+                                  style={{ color: "var(--accent-text)" }}
+                                >
+                                  Allow (unblock)
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </section>
+
+      {modalApp && (
+        <BlockConfirmModal
+          appName={modalApp.app.name}
+          exePath={modalApp.app.exe_path}
+          initialDirection={modalApp.direction}
+          onCancel={() => setModalApp(null)}
+          onConfirm={async (direction, duration) => {
+            if (direction === "out" || direction === "both") {
+              await invoke("create_firewall_rule", {
+                appId: modalApp.app.app_id,
+                direction: "out",
+                action: "block",
+                duration,
+                source: "user",
+              });
+            }
+            if (direction === "in" || direction === "both") {
+              await invoke("create_firewall_rule", {
+                appId: modalApp.app.app_id,
+                direction: "in",
+                action: "block",
+                duration,
+                source: "user",
+              });
+            }
+            setModalApp(null);
+            onFirewallChanged();
+          }}
+        />
+      )}
     </div>
   );
 }

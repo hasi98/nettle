@@ -507,6 +507,197 @@ impl NettleClient {
             .await?;
         Ok(r.away_summary)
     }
+
+    pub async fn get_firewall_status(&self) -> Result<FirewallStatus, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_firewall_status());
+        }
+        self.get_json("/v1/firewall/status").await
+    }
+
+    pub async fn get_firewall_rules(&self) -> Result<Vec<FwRuleRow>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_firewall_rules());
+        }
+        #[derive(Deserialize)]
+        struct RulesResp {
+            rules: Vec<FwRuleRow>,
+        }
+        let r: RulesResp = self.get_json("/v1/firewall/rules").await?;
+        Ok(r.rules)
+    }
+
+    pub async fn create_firewall_rule(
+        &self,
+        app_id: i64,
+        direction: &str,
+        action: &str,
+        duration: serde_json::Value,
+        source: &str,
+    ) -> Result<FwRuleRow, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_create_firewall_rule(app_id, direction, action));
+        }
+        #[derive(Deserialize)]
+        struct RuleResp {
+            rule: FwRuleRow,
+        }
+        let body = serde_json::json!({
+            "app_id": app_id,
+            "direction": direction,
+            "action": action,
+            "duration": duration,
+            "source": source,
+        });
+        let r: RuleResp = self
+            .send_json(reqwest::Method::POST, "/v1/firewall/rules", Some(&body))
+            .await?;
+        Ok(r.rule)
+    }
+
+    pub async fn set_firewall_rule_enabled(
+        &self,
+        id: i64,
+        enabled: bool,
+    ) -> Result<FwRuleRow, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_set_rule_enabled(id, enabled));
+        }
+        #[derive(Deserialize)]
+        struct RuleResp {
+            rule: FwRuleRow,
+        }
+        let body = serde_json::json!({ "enabled": enabled });
+        let r: RuleResp = self
+            .send_json(
+                reqwest::Method::PATCH,
+                &format!("/v1/firewall/rules/{id}"),
+                Some(&body),
+            )
+            .await?;
+        Ok(r.rule)
+    }
+
+    pub async fn delete_firewall_rule(&self, id: i64) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            demo::demo_delete_rule(id);
+            return Ok(());
+        }
+        let _: serde_json::Value = self
+            .send_json::<serde_json::Value, _>(
+                reqwest::Method::DELETE,
+                &format!("/v1/firewall/rules/{id}"),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn adopt_drift_rule(&self, win_rule_name: &str) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            return Ok(());
+        }
+        let body = serde_json::json!({ "win_rule_name": win_rule_name });
+        let _: serde_json::Value = self
+            .send_json(
+                reqwest::Method::POST,
+                "/v1/firewall/drift/adopt",
+                Some(&body),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_drift_rule(&self, win_rule_name: &str) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            return Ok(());
+        }
+        let body = serde_json::json!({ "win_rule_name": win_rule_name });
+        let _: serde_json::Value = self
+            .send_json(
+                reqwest::Method::POST,
+                "/v1/firewall/drift/remove",
+                Some(&body),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn panic_firewall(&self) -> Result<usize, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_panic_firewall());
+        }
+        #[derive(Deserialize)]
+        struct PanicResp {
+            removed: usize,
+        }
+        let r: PanicResp = self
+            .send_json::<serde_json::Value, _>(reqwest::Method::POST, "/v1/firewall/panic", None)
+            .await?;
+        Ok(r.removed)
+    }
+
+    pub async fn get_firewall_log(&self) -> Result<Vec<FwLogRow>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_firewall_log());
+        }
+        #[derive(Deserialize)]
+        struct LogResp {
+            logs: Vec<FwLogRow>,
+        }
+        let r: LogResp = self.get_json("/v1/firewall/log").await?;
+        Ok(r.logs)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftRule {
+    pub win_rule_name: String,
+    pub app_path: String,
+    pub direction: String,
+    pub action: String,
+    pub profiles: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirewallStatus {
+    pub backend_ok: bool,
+    pub active_profile_enabled: bool,
+    pub domain_enabled: bool,
+    pub private_enabled: bool,
+    pub public_enabled: bool,
+    pub gp_override: bool,
+    pub third_party_firewalls: Vec<String>,
+    pub drift: Vec<DriftRule>,
+    pub last_error: Option<String>,
+    pub lockdown_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FwRuleRow {
+    pub id: i64,
+    pub app_id: i64,
+    pub app_name: String,
+    pub exe_path: String,
+    pub direction: String,
+    pub action: String,
+    pub profiles: i32,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub source: String,
+    pub win_rule_name: String,
+    pub enabled: bool,
+    pub exe_missing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FwLogRow {
+    pub id: i64,
+    pub ts: i64,
+    pub action: String,
+    pub rule_id: Option<i64>,
+    pub detail: String,
+    pub actor: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -820,16 +1011,16 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                                     if let Ok(alert) = serde_json::from_str::<AlertRow>(&text) {
                                         let _ = app.emit("nettle:alert-created", &alert);
                                         let settings = client.get_alert_settings().await.unwrap_or_default();
-                                        if should_toast(&alert.kind, &settings) {
-                                            if limiter.record_or_fold(Instant::now()) {
-                                                let _ = app
-                                                    .notification()
-                                                    .builder()
-                                                    .title(&alert.title)
-                                                    .body(&alert.body)
-                                                    .show();
-                                                let _ = app.emit("nettle:toast-alert-id", alert.id);
-                                            }
+                                        if should_toast(&alert.kind, &settings)
+                                            && limiter.record_or_fold(Instant::now())
+                                        {
+                                            let _ = app
+                                                .notification()
+                                                .builder()
+                                                .title(&alert.title)
+                                                .body(&alert.body)
+                                                .show();
+                                            let _ = app.emit("nettle:toast-alert-id", alert.id);
                                         }
                                     }
                                 }
