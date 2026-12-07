@@ -115,6 +115,7 @@ fn print_usage() {
          \x20 uninstall     Uninstall the 'Nettle' Windows service (requires Admin)\n\
          \x20 start         Start the 'Nettle' Windows service (requires Admin)\n\
          \x20 stop          Stop the 'Nettle' Windows service (requires Admin)\n\
+         \x20 wait-ready    Wait up to 15s for /v1/status to respond\n\
          \x20 run-console     Run in foreground console mode (requires Admin)\n\
          \x20 panic           Remove all Nettle firewall rules (requires Admin, no DB/API needed)\n\
          \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\
@@ -143,6 +144,7 @@ fn main() {
         "uninstall" => service_scm::uninstall_service(),
         "start" => service_scm::start_service_cmd(),
         "stop" => service_scm::stop_service_cmd(),
+        "wait-ready" => wait_for_service_ready(15),
         "run-console" => {
             run_console();
             Ok(())
@@ -183,4 +185,55 @@ fn run_panic() -> Result<(), String> {
     let removed = backend.panic_remove_all().map_err(|e| e.0)?;
     println!("Panic complete: removed {removed} rule(s) in Windows Firewall group 'Nettle'.");
     Ok(())
+}
+
+fn wait_for_service_ready(timeout_secs: u64) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    let token_path = api::default_token_path();
+    let port = nettle_core::config::ApiConfig::default().port;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut last_err = String::from("service did not respond");
+
+    while Instant::now() < deadline {
+        match std::fs::read_to_string(&token_path) {
+            Ok(raw) => {
+                let token = raw.trim();
+                if !token.is_empty() {
+                    let addr = format!("127.0.0.1:{port}");
+                    match TcpStream::connect_timeout(
+                        &addr.parse().unwrap(),
+                        Duration::from_secs(2),
+                    ) {
+                        Ok(mut stream) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let req = format!(
+                                "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                            );
+                            if stream.write_all(req.as_bytes()).is_ok() {
+                                let mut buf = [0u8; 512];
+                                if let Ok(n) = stream.read(&mut buf) {
+                                    let head = String::from_utf8_lossy(&buf[..n]);
+                                    if head.starts_with("HTTP/1.1 200") {
+                                        println!("Nettle service is ready on {addr}.");
+                                        return Ok(());
+                                    }
+                                    last_err = format!("unexpected HTTP response: {}", head.lines().next().unwrap_or(""));
+                                }
+                            }
+                        }
+                        Err(e) => last_err = format!("connect failed: {e}"),
+                    }
+                }
+            }
+            Err(e) => last_err = format!("waiting for {}: {e}", token_path.display()),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    Err(format!(
+        "Nettle service did not respond on /v1/status within {timeout_secs} seconds ({last_err})."
+    ))
 }

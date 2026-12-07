@@ -79,11 +79,11 @@ FunctionEnd
     !insertmacro NettleRollbackAndAbort "nettle-service start failed (exit $0): $1"
   ${EndIf}
 
-  nsExec::ExecToStack 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$tokPath = Join-Path $$env:ProgramData ''Nettle\api.token''; for ($$i=0; $$i -lt 30; $$i++) { if (Test-Path $$tokPath) { $$tok = (Get-Content $$tokPath -Raw).Trim(); try { $$r = Invoke-RestMethod -Uri ''http://127.0.0.1:47821/v1/status'' -Headers @{ Authorization = ''Bearer '' + $$tok } -TimeoutSec 2; if ($$r.version) { exit 0 } } catch {} } Start-Sleep -Milliseconds 500 }; exit 1"'
+  nsExec::ExecToStack '"$INSTDIR\nettle-service.exe" wait-ready'
   Pop $0
   Pop $1
   ${If} $0 != 0
-    !insertmacro NettleRollbackAndAbort "Nettle service did not respond on /v1/status within 15 seconds."
+    !insertmacro NettleRollbackAndAbort "$1"
   ${EndIf}
 
   ; 4. Ensure Start Menu shortcut exists and has AppUserModelID = com.nettle.desktop
@@ -120,7 +120,7 @@ FunctionEnd
       Pop $5
       Pop $6
     ${If} $5 != "0"
-      nsExec::ExecToStack 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-NetFirewallRule -Group ''Nettle'' -ErrorAction SilentlyContinue"'
+      nsExec::ExecToStack 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-NetFirewallRule -Group Nettle -ErrorAction SilentlyContinue"'
       Pop $0
       Pop $1
     ${EndIf}
