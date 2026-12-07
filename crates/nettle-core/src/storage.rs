@@ -145,6 +145,37 @@ INSERT OR IGNORE INTO meta (key, value, updated_at)
 VALUES ('baseline_started_at', CAST(unixepoch('now') AS TEXT), unixepoch('now'));
 "#;
 
+const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE fw_rules (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_id        INTEGER NOT NULL REFERENCES apps(id) ON DELETE RESTRICT,
+    direction     TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    action        TEXT NOT NULL CHECK (action IN ('block', 'allow')),
+    profiles      INTEGER NOT NULL DEFAULT 2147483647,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER,
+    source        TEXT NOT NULL CHECK (source IN ('user', 'alert', 'panic-restore')),
+    win_rule_name TEXT NOT NULL UNIQUE,
+    enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    UNIQUE (app_id, direction, action)
+);
+CREATE INDEX idx_fw_rules_app_id ON fw_rules(app_id);
+CREATE INDEX idx_fw_rules_expires_at ON fw_rules(expires_at);
+
+CREATE TABLE fw_log (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      INTEGER NOT NULL,
+    action  TEXT NOT NULL CHECK (action IN (
+                'create', 'enable', 'disable', 'delete', 'expire',
+                'panic', 'reconcile', 'lockdown_on', 'lockdown_off'
+            )),
+    rule_id INTEGER REFERENCES fw_rules(id) ON DELETE SET NULL,
+    detail  TEXT NOT NULL DEFAULT '',
+    actor   TEXT NOT NULL CHECK (actor IN ('ui', 'cli', 'service'))
+);
+CREATE INDEX idx_fw_log_ts ON fw_log(ts);
+"#;
+
 pub fn normalize_ip(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => v4.to_string(),
@@ -279,6 +310,7 @@ pub struct MaintenanceStats {
     pub pruned_app_domains: usize,
     pub pruned_hosts: usize,
     pub pruned_alerts: usize,
+    pub pruned_fw_log: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -551,6 +583,40 @@ pub struct SpikeCandidate {
     pub up_10m: u64,
     pub p95_down_10m: Option<u64>,
     pub p95_up_10m: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppInfoRow {
+    pub id: i64,
+    pub exe_path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FwRuleRow {
+    pub id: i64,
+    pub app_id: i64,
+    pub app_name: String,
+    pub exe_path: String,
+    pub direction: String,
+    pub action: String,
+    pub profiles: i32,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub source: String,
+    pub win_rule_name: String,
+    pub enabled: bool,
+    pub exe_missing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FwLogRow {
+    pub id: i64,
+    pub ts: i64,
+    pub action: String,
+    pub rule_id: Option<i64>,
+    pub detail: String,
+    pub actor: String,
 }
 
 #[derive(Debug)]
@@ -1048,6 +1114,11 @@ impl Database {
             "DELETE FROM alerts WHERE created_at < ?1",
             params![cutoff_alerts],
         )?;
+        let cutoff_fw_log = now_utc - retention.fw_log_days * 86400;
+        let pruned_fw_log = tx.execute(
+            "DELETE FROM fw_log WHERE ts < ?1",
+            params![cutoff_fw_log],
+        )?;
 
         tx.commit()?;
 
@@ -1060,6 +1131,7 @@ impl Database {
             pruned_app_domains,
             pruned_hosts,
             pruned_alerts,
+            pruned_fw_log,
         })
     }
 
@@ -2162,6 +2234,320 @@ impl Database {
 
         Ok(out)
     }
+
+    pub fn read_app_by_id(&self, app_id: i64) -> Result<Option<AppInfoRow>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, exe_path, name FROM apps WHERE id = ?1",
+                params![app_id],
+                |r| {
+                    Ok(AppInfoRow {
+                        id: r.get(0)?,
+                        exe_path: r.get(1)?,
+                        name: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn find_app_by_exe_path(&self, exe_path: &str) -> Result<Option<AppInfoRow>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, exe_path, name FROM apps WHERE lower(exe_path) = lower(?1) LIMIT 1",
+                params![exe_path],
+                |r| {
+                    Ok(AppInfoRow {
+                        id: r.get(0)?,
+                        exe_path: r.get(1)?,
+                        name: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn upsert_fw_rule(
+        &mut self,
+        app_id: i64,
+        direction: &str,
+        action: &str,
+        profiles: i32,
+        now_utc: i64,
+        expires_at: Option<i64>,
+        source: &str,
+        actor: &str,
+    ) -> Result<(FwRuleRow, bool), StorageError> {
+        let app = self
+            .read_app_by_id(app_id)?
+            .ok_or(StorageError::Sqlite(rusqlite::Error::QueryReturnedNoRows))?;
+
+        let tx = self.conn.transaction()?;
+        let existing_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM fw_rules WHERE app_id = ?1 AND direction = ?2 AND action = ?3",
+                params![app_id, direction, action],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let (rule_id, created) = if let Some(id) = existing_id {
+            let win_name = format!("Nettle: {} {} {} #{}", app.name, direction, action, id);
+            tx.execute(
+                "UPDATE fw_rules
+                 SET expires_at = ?1, source = ?2, enabled = 1, profiles = ?3, win_rule_name = ?4
+                 WHERE id = ?5",
+                params![expires_at, source, profiles, win_name, id],
+            )?;
+            let detail = format!(
+                "{} ({}) updated {} {} rule (expires_at={:?})",
+                app.name, app.exe_path, direction, action, expires_at
+            );
+            tx.execute(
+                "INSERT INTO fw_log (ts, action, rule_id, detail, actor) VALUES (?1, 'enable', ?2, ?3, ?4)",
+                params![now_utc, id, detail, actor],
+            )?;
+            (id, false)
+        } else {
+            let pending = format!("Nettle: __pending_{}_{}_{}", app_id, direction, action);
+            tx.execute(
+                "INSERT INTO fw_rules (app_id, direction, action, profiles, created_at, expires_at, source, win_rule_name, enabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+                params![app_id, direction, action, profiles, now_utc, expires_at, source, pending],
+            )?;
+            let id = tx.last_insert_rowid();
+            let win_name = format!("Nettle: {} {} {} #{}", app.name, direction, action, id);
+            tx.execute(
+                "UPDATE fw_rules SET win_rule_name = ?1 WHERE id = ?2",
+                params![win_name, id],
+            )?;
+            let detail = format!(
+                "{} ({}) created {} {} rule (expires_at={:?})",
+                app.name, app.exe_path, direction, action, expires_at
+            );
+            tx.execute(
+                "INSERT INTO fw_log (ts, action, rule_id, detail, actor) VALUES (?1, 'create', ?2, ?3, ?4)",
+                params![now_utc, id, detail, actor],
+            )?;
+            (id, true)
+        };
+        tx.commit()?;
+
+        let row = self
+            .read_fw_rule_by_id(rule_id)?
+            .ok_or(StorageError::Sqlite(rusqlite::Error::QueryReturnedNoRows))?;
+        Ok((row, created))
+    }
+
+    pub fn adopt_fw_rule(
+        &mut self,
+        app_id: i64,
+        direction: &str,
+        action: &str,
+        profiles: i32,
+        now_utc: i64,
+        win_rule_name: &str,
+        actor: &str,
+    ) -> Result<FwRuleRow, StorageError> {
+        let app = self
+            .read_app_by_id(app_id)?
+            .ok_or(StorageError::Sqlite(rusqlite::Error::QueryReturnedNoRows))?;
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO fw_rules (app_id, direction, action, profiles, created_at, expires_at, source, win_rule_name, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'user', ?6, 1)
+             ON CONFLICT(app_id, direction, action) DO UPDATE SET
+                 win_rule_name = excluded.win_rule_name,
+                 enabled = 1",
+            params![app_id, direction, action, profiles, now_utc, win_rule_name],
+        )?;
+        let id: i64 = tx.query_row(
+            "SELECT id FROM fw_rules WHERE app_id = ?1 AND direction = ?2 AND action = ?3",
+            params![app_id, direction, action],
+            |r| r.get(0),
+        )?;
+        let detail = format!(
+            "{} ({}) adopted existing Windows rule '{}'",
+            app.name, app.exe_path, win_rule_name
+        );
+        tx.execute(
+            "INSERT INTO fw_log (ts, action, rule_id, detail, actor) VALUES (?1, 'reconcile', ?2, ?3, ?4)",
+            params![now_utc, id, detail, actor],
+        )?;
+        tx.commit()?;
+        self.read_fw_rule_by_id(id)?
+            .ok_or(StorageError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    pub fn read_fw_rule_by_id(&self, id: i64) -> Result<Option<FwRuleRow>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT r.id, r.app_id, a.name, a.exe_path, r.direction, r.action, r.profiles,
+                        r.created_at, r.expires_at, r.source, r.win_rule_name, r.enabled
+                 FROM fw_rules r
+                 JOIN apps a ON a.id = r.app_id
+                 WHERE r.id = ?1",
+                params![id],
+                |r| {
+                    let exe_path: String = r.get(3)?;
+                    let exe_missing = !exe_path.starts_with("unknown:") && !Path::new(&exe_path).exists();
+                    Ok(FwRuleRow {
+                        id: r.get(0)?,
+                        app_id: r.get(1)?,
+                        app_name: r.get(2)?,
+                        exe_path,
+                        direction: r.get(4)?,
+                        action: r.get(5)?,
+                        profiles: r.get(6)?,
+                        created_at: r.get(7)?,
+                        expires_at: r.get(8)?,
+                        source: r.get(9)?,
+                        win_rule_name: r.get(10)?,
+                        enabled: r.get::<_, i64>(11)? != 0,
+                        exe_missing,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn read_fw_rules(&self) -> Result<Vec<FwRuleRow>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.app_id, a.name, a.exe_path, r.direction, r.action, r.profiles,
+                    r.created_at, r.expires_at, r.source, r.win_rule_name, r.enabled
+             FROM fw_rules r
+             JOIN apps a ON a.id = r.app_id
+             ORDER BY r.created_at DESC, r.id DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let exe_path: String = r.get(3)?;
+                let exe_missing = !exe_path.starts_with("unknown:") && !Path::new(&exe_path).exists();
+                Ok(FwRuleRow {
+                    id: r.get(0)?,
+                    app_id: r.get(1)?,
+                    app_name: r.get(2)?,
+                    exe_path,
+                    direction: r.get(4)?,
+                    action: r.get(5)?,
+                    profiles: r.get(6)?,
+                    created_at: r.get(7)?,
+                    expires_at: r.get(8)?,
+                    source: r.get(9)?,
+                    win_rule_name: r.get(10)?,
+                    enabled: r.get::<_, i64>(11)? != 0,
+                    exe_missing,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_fw_rule_enabled(
+        &mut self,
+        id: i64,
+        enabled: bool,
+        now_utc: i64,
+        actor: &str,
+    ) -> Result<Option<FwRuleRow>, StorageError> {
+        let Some(rule) = self.read_fw_rule_by_id(id)? else {
+            return Ok(None);
+        };
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE fw_rules SET enabled = ?1 WHERE id = ?2",
+            params![if enabled { 1i64 } else { 0i64 }, id],
+        )?;
+        let action_str = if enabled { "enable" } else { "disable" };
+        let detail = format!(
+            "{} ({}) {}d {} {} rule",
+            rule.app_name, rule.exe_path, action_str, rule.direction, rule.action
+        );
+        tx.execute(
+            "INSERT INTO fw_log (ts, action, rule_id, detail, actor) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now_utc, action_str, id, detail, actor],
+        )?;
+        tx.commit()?;
+        self.read_fw_rule_by_id(id)
+    }
+
+    pub fn delete_fw_rule(
+        &mut self,
+        id: i64,
+        now_utc: i64,
+        log_action: &str,
+        actor: &str,
+    ) -> Result<Option<FwRuleRow>, StorageError> {
+        let Some(rule) = self.read_fw_rule_by_id(id)? else {
+            return Ok(None);
+        };
+        let tx = self.conn.transaction()?;
+        let detail = format!(
+            "{} ({}) {} {} {} rule",
+            rule.app_name, rule.exe_path, log_action, rule.direction, rule.action
+        );
+        tx.execute(
+            "INSERT INTO fw_log (ts, action, rule_id, detail, actor) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now_utc, log_action, id, detail, actor],
+        )?;
+        tx.execute("DELETE FROM fw_rules WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(Some(rule))
+    }
+
+    pub fn delete_all_fw_rules_on_panic(&mut self, now_utc: i64, actor: &str) -> Result<usize, StorageError> {
+        let tx = self.conn.transaction()?;
+        let count = tx.execute("DELETE FROM fw_rules", [])?;
+        tx.execute(
+            "INSERT INTO fw_log (ts, action, rule_id, detail, actor)
+             VALUES (?1, 'panic', NULL, 'Panic: removed all Nettle firewall rules', ?2)",
+            params![now_utc, actor],
+        )?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn append_fw_log(
+        &self,
+        now_utc: i64,
+        action: &str,
+        rule_id: Option<i64>,
+        detail: &str,
+        actor: &str,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO fw_log (ts, action, rule_id, detail, actor) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now_utc, action, rule_id, detail, actor],
+        )?;
+        Ok(())
+    }
+
+    pub fn read_fw_log(&self, limit: usize) -> Result<Vec<FwLogRow>, StorageError> {
+        let lim = if limit == 0 { 100 } else { limit.min(500) } as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, ts, action, rule_id, detail, actor
+             FROM fw_log
+             ORDER BY ts DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![lim], |r| {
+                Ok(FwLogRow {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    action: r.get(2)?,
+                    rule_id: r.get(3)?,
+                    detail: r.get(4)?,
+                    actor: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 }
 
 fn percentile_95(values: &mut [u64]) -> Option<u64> {
@@ -2202,6 +2588,13 @@ fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V3_SQL)?;
         tx.pragma_update(None, "user_version", 3i64)?;
+        tx.commit()?;
+    }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < 4 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V4_SQL)?;
+        tx.pragma_update(None, "user_version", 4i64)?;
         tx.commit()?;
     }
     Ok(())
@@ -2725,7 +3118,7 @@ mod tests {
         let ver: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 3);
+        assert!(ver >= 3);
 
         let known_since: Option<i64> = conn
             .query_row(
@@ -2801,5 +3194,67 @@ mod tests {
         let alerts = db.read_alerts(&AlertQuery::default()).unwrap();
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].dedupe_key, "spike:total:up:100");
+    }
+
+    #[test]
+    fn migrate_v3_to_v4_preserves_data_and_enforces_restrict_and_upsert() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure_connection(&conn, false).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(MIGRATION_V1_SQL).unwrap();
+            tx.execute_batch(MIGRATION_V2_SQL).unwrap();
+            tx.execute_batch(MIGRATION_V3_SQL).unwrap();
+            tx.execute(
+                "INSERT INTO apps (exe_path, name, first_seen, last_seen)
+                 VALUES ('C:\\keep.exe', 'keep.exe', 1000, 2000)",
+                [],
+            )
+            .unwrap();
+            tx.pragma_update(None, "user_version", 3i64).unwrap();
+            tx.commit().unwrap();
+        }
+        migrate(&mut conn).unwrap();
+        let ver: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 4);
+
+        let mut db = Database { conn };
+        let app_id: i64 = db
+            .connection()
+            .query_row("SELECT id FROM apps WHERE exe_path = 'C:\\keep.exe'", [], |r| r.get(0))
+            .unwrap();
+
+        let (r1, created1) = db
+            .upsert_fw_rule(app_id, "out", "block", 0x7fff_ffff, 100, Some(500), "user", "ui")
+            .unwrap();
+        assert!(created1);
+        assert_eq!(
+            r1.win_rule_name,
+            format!("Nettle: keep.exe out block #{}", r1.id)
+        );
+
+        // Conflict updates expires_at (temp -> forever) instead of erroring.
+        let (r2, created2) = db
+            .upsert_fw_rule(app_id, "out", "block", 0x7fff_ffff, 200, None, "user", "ui")
+            .unwrap();
+        assert!(!created2);
+        assert_eq!(r2.id, r1.id);
+        assert_eq!(r2.expires_at, None);
+
+        // ON DELETE RESTRICT prevents deleting app while rule exists.
+        assert!(db
+            .connection()
+            .execute("DELETE FROM apps WHERE id = ?1", params![app_id])
+            .is_err());
+
+        // fw_log pruning after 180 days.
+        db.append_fw_log(100, "create", Some(r1.id), "keep.exe (C:\\keep.exe) old", "ui")
+            .unwrap();
+        let stats = db
+            .run_maintenance(100 + 200 * 86400, 0, &RetentionConfig::default())
+            .unwrap();
+        assert!(stats.pruned_fw_log >= 1);
     }
 }

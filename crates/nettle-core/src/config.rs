@@ -24,6 +24,7 @@ pub struct RetentionConfig {
     pub usage_1h_days: i64,
     pub connections_days: i64,
     pub alerts_days: i64,
+    pub fw_log_days: i64,
 }
 
 impl Default for RetentionConfig {
@@ -33,6 +34,7 @@ impl Default for RetentionConfig {
             usage_1h_days: 365,
             connections_days: 30,
             alerts_days: 90,
+            fw_log_days: 180,
         }
     }
 }

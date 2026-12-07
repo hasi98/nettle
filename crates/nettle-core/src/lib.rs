@@ -7,6 +7,7 @@ pub mod batcher;
 pub mod capture;
 pub mod config;
 pub mod dns;
+pub mod firewall;
 pub mod geoip;
 pub mod ports;
 pub mod rdns;

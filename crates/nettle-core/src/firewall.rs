@@ -1,0 +1,1019 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Windows Firewall COM backend (dedicated STA/MTA thread), safety guards, reconciliation, and panic.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::ThreadId;
+
+use serde::{Deserialize, Serialize};
+use windows::core::{BSTR, Interface, VARIANT};
+use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::NetworkManagement::WindowsFirewall::{
+    INetFwPolicy2, INetFwProducts, INetFwRule, INetFwRules, NetFwPolicy2, NetFwProducts, NetFwRule,
+    NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY,
+    NET_FW_MODIFY_STATE_GP_OVERRIDE, NET_FW_MODIFY_STATE_INBOUND_BLOCKED,
+    NET_FW_PROFILE2_ALL, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
+    NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Ole::IEnumVARIANT;
+
+use crate::storage::{Database, FwRuleRow};
+
+pub const NETTLE_RULE_GROUP: &str = "Nettle";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum BlockRefusal {
+    ProtectedProcess { reason: String },
+    SvchostUnsupported { reason: String },
+    UnknownPath { reason: String },
+    StoreAppUnsupported { reason: String },
+}
+
+impl BlockRefusal {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ProtectedProcess { .. } => "protected_process",
+            Self::SvchostUnsupported { .. } => "svchost_unsupported",
+            Self::UnknownPath { .. } => "unknown_path",
+            Self::StoreAppUnsupported { .. } => "unsupported_uwp",
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::ProtectedProcess { reason }
+            | Self::SvchostUnsupported { reason }
+            | Self::UnknownPath { reason }
+            | Self::StoreAppUnsupported { reason } => reason,
+        }
+    }
+}
+
+impl fmt::Display for BlockRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// Single authoritative check for whether an executable path can have firewall rules applied.
+pub fn validate_blockable_app(exe_path: &str, install_dir: Option<&Path>) -> Result<(), BlockRefusal> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() || trimmed.starts_with("unknown:") {
+        return Err(BlockRefusal::UnknownPath {
+            reason: "Cannot create a firewall rule for an app with an unknown executable path."
+                .to_string(),
+        });
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("\\windowsapps\\") || lower.contains("/windowsapps/") {
+        return Err(BlockRefusal::StoreAppUnsupported {
+            reason: "Microsoft Store (UWP) apps are not supported in this layer.".to_string(),
+        });
+    }
+
+    if let Some(dir) = install_dir {
+        let dir_str = dir.to_string_lossy().to_ascii_lowercase();
+        let dir_norm = dir_str.trim_end_matches(['\\', '/']);
+        if !dir_norm.is_empty() && lower.starts_with(dir_norm) {
+            return Err(BlockRefusal::ProtectedProcess {
+                reason: "Nettle's own install directory is protected and cannot be blocked."
+                    .to_string(),
+            });
+        }
+    }
+
+    let file_name = Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+
+    if file_name == "svchost.exe" {
+        return Err(BlockRefusal::SvchostUnsupported {
+            reason: "svchost.exe is shared by multiple Windows services; per-service control is a later layer."
+                .to_string(),
+        });
+    }
+
+    const PROTECTED_NAMES: &[&str] = &[
+        "nettle-service.exe",
+        "nettle-ui.exe",
+        "ui.exe",
+        "nettle-spike.exe",
+        "system",
+        "ntoskrnl.exe",
+        "lsass.exe",
+        "services.exe",
+        "wininit.exe",
+        "csrss.exe",
+        "dnscache",
+        "dhcp",
+    ];
+
+    if PROTECTED_NAMES.contains(&file_name.as_str()) {
+        return Err(BlockRefusal::ProtectedProcess {
+            reason: format!("{file_name} is a protected system/Nettle process and cannot be blocked."),
+        });
+    }
+
+    Ok(())
+}
+
+pub fn current_install_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+pub fn testing_rule_ttl_secs() -> Option<i64> {
+    std::env::var("NETTLE_RULE_TTL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&s| s > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FwRuleSpec {
+    pub win_rule_name: String,
+    pub exe_path: String,
+    pub app_name: String,
+    pub direction: String,
+    pub action: String,
+    pub profiles: i32,
+    pub enabled: bool,
+    pub group: String,
+}
+
+impl FwRuleSpec {
+    pub fn from_row(row: &FwRuleRow) -> Self {
+        Self {
+            win_rule_name: row.win_rule_name.clone(),
+            exe_path: row.exe_path.clone(),
+            app_name: row.app_name.clone(),
+            direction: row.direction.clone(),
+            action: row.action.clone(),
+            profiles: row.profiles,
+            enabled: row.enabled,
+            group: NETTLE_RULE_GROUP.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WinFwRule {
+    pub name: String,
+    pub app_path: String,
+    pub direction: String,
+    pub action: String,
+    pub enabled: bool,
+    pub profiles: i32,
+    pub group: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WinFwStatus {
+    pub domain_enabled: bool,
+    pub private_enabled: bool,
+    pub public_enabled: bool,
+    pub current_profiles: i32,
+    pub gp_override: bool,
+    pub inbound_blocked_all: bool,
+    pub third_party_firewalls: Vec<String>,
+}
+
+impl WinFwStatus {
+    pub fn active_profile_enabled(&self) -> bool {
+        let mut any_checked = false;
+        if (self.current_profiles & NET_FW_PROFILE2_DOMAIN.0) != 0 {
+            any_checked = true;
+            if !self.domain_enabled {
+                return false;
+            }
+        }
+        if (self.current_profiles & NET_FW_PROFILE2_PRIVATE.0) != 0 {
+            any_checked = true;
+            if !self.private_enabled {
+                return false;
+            }
+        }
+        if (self.current_profiles & NET_FW_PROFILE2_PUBLIC.0) != 0 {
+            any_checked = true;
+            if !self.public_enabled {
+                return false;
+            }
+        }
+        if any_checked {
+            true
+        } else {
+            self.domain_enabled || self.private_enabled || self.public_enabled
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FwError(pub String);
+
+impl fmt::Display for FwError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FwError {}
+
+pub trait FirewallBackend: Send + Sync {
+    fn apply(&self, rule: &FwRuleSpec) -> Result<(), FwError>;
+    fn remove(&self, win_rule_name: &str) -> Result<(), FwError>;
+    fn list_nettle_rules(&self) -> Result<Vec<WinFwRule>, FwError>;
+    fn exists(&self, win_rule_name: &str) -> Result<bool, FwError>;
+    fn status(&self) -> Result<WinFwStatus, FwError>;
+    fn panic_remove_all(&self) -> Result<usize, FwError>;
+}
+
+enum ComCmd {
+    Apply(FwRuleSpec, mpsc::Sender<Result<(), FwError>>),
+    Remove(String, mpsc::Sender<Result<(), FwError>>),
+    List(mpsc::Sender<Result<Vec<WinFwRule>, FwError>>),
+    Exists(String, mpsc::Sender<Result<bool, FwError>>),
+    Status(mpsc::Sender<Result<WinFwStatus, FwError>>),
+    Panic(mpsc::Sender<Result<usize, FwError>>),
+    GetThreadId(mpsc::Sender<ThreadId>),
+}
+
+/// Real Windows Firewall COM backend executing all COM calls on ONE dedicated thread.
+pub struct WindowsFirewallBackend {
+    tx: mpsc::SyncSender<ComCmd>,
+    group: String,
+}
+
+impl WindowsFirewallBackend {
+    pub fn new() -> Result<Self, FwError> {
+        Self::with_group(NETTLE_RULE_GROUP)
+    }
+
+    pub fn with_group(group: &str) -> Result<Self, FwError> {
+        let (tx, rx) = mpsc::sync_channel::<ComCmd>(64);
+        let group_owned = group.to_string();
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), FwError>>();
+
+        std::thread::Builder::new()
+            .name("nettle-fw-com".to_string())
+            .spawn(move || unsafe {
+                let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+                if hr.is_err() {
+                    let _ = init_tx.send(Err(FwError(format!("CoInitializeEx failed: {hr:?}"))));
+                    return;
+                }
+                let _ = init_tx.send(Ok(()));
+
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        ComCmd::Apply(spec, reply) => {
+                            let _ = reply.send(com_apply_rule(&spec));
+                        }
+                        ComCmd::Remove(name, reply) => {
+                            let _ = reply.send(com_remove_rule(&name));
+                        }
+                        ComCmd::List(reply) => {
+                            let _ = reply.send(com_list_group_rules(&group_owned));
+                        }
+                        ComCmd::Exists(name, reply) => {
+                            let _ = reply.send(com_rule_exists(&name));
+                        }
+                        ComCmd::Status(reply) => {
+                            let _ = reply.send(com_fw_status());
+                        }
+                        ComCmd::Panic(reply) => {
+                            let _ = reply.send(com_panic_remove_group(&group_owned));
+                        }
+                        ComCmd::GetThreadId(reply) => {
+                            let _ = reply.send(std::thread::current().id());
+                        }
+                    }
+                }
+
+                CoUninitialize();
+            })
+            .map_err(|e| FwError(format!("Failed to spawn firewall COM thread: {e}")))?;
+
+        init_rx
+            .recv()
+            .map_err(|e| FwError(format!("COM thread init channel closed: {e}")))??;
+
+        Ok(Self {
+            tx,
+            group: group.to_string(),
+        })
+    }
+
+    pub fn com_thread_id(&self) -> Result<ThreadId, FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::GetThreadId(rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))
+    }
+
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+}
+
+impl FirewallBackend for WindowsFirewallBackend {
+    fn apply(&self, rule: &FwRuleSpec) -> Result<(), FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::Apply(rule.clone(), rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
+
+    fn remove(&self, win_rule_name: &str) -> Result<(), FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::Remove(win_rule_name.to_string(), rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
+
+    fn list_nettle_rules(&self) -> Result<Vec<WinFwRule>, FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::List(rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
+
+    fn exists(&self, win_rule_name: &str) -> Result<bool, FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::Exists(win_rule_name.to_string(), rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
+
+    fn status(&self) -> Result<WinFwStatus, FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::Status(rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
+
+    fn panic_remove_all(&self) -> Result<usize, FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::Panic(rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
+}
+
+unsafe fn com_policy2() -> Result<INetFwPolicy2, FwError> {
+    CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)
+        .map_err(|e| FwError(format!("CoCreateInstance(NetFwPolicy2) failed: {e}")))
+}
+
+unsafe fn com_apply_rule(spec: &FwRuleSpec) -> Result<(), FwError> {
+    let policy = com_policy2()?;
+    let rules: INetFwRules = policy
+        .Rules()
+        .map_err(|e| FwError(format!("INetFwPolicy2::Rules failed: {e}")))?;
+
+    // Remove existing rule with same unique name if present, then add cleanly.
+    let name_bstr = BSTR::from(spec.win_rule_name.as_str());
+    if rules.Item(&name_bstr).is_ok() {
+        let _ = rules.Remove(&name_bstr);
+    }
+
+    let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)
+        .map_err(|e| FwError(format!("CoCreateInstance(NetFwRule) failed: {e}")))?;
+
+    rule.SetName(&name_bstr)
+        .map_err(|e| FwError(format!("SetName failed: {e}")))?;
+    rule.SetDescription(&BSTR::from(format!(
+        "Nettle firewall rule for {} ({})",
+        spec.app_name, spec.exe_path
+    )))
+    .map_err(|e| FwError(format!("SetDescription failed: {e}")))?;
+    rule.SetApplicationName(&BSTR::from(spec.exe_path.as_str()))
+        .map_err(|e| FwError(format!("SetApplicationName failed: {e}")))?;
+    rule.SetProtocol(NET_FW_IP_PROTOCOL_ANY.0)
+        .map_err(|e| FwError(format!("SetProtocol failed: {e}")))?;
+    rule.SetDirection(if spec.direction == "in" {
+        NET_FW_RULE_DIR_IN
+    } else {
+        NET_FW_RULE_DIR_OUT
+    })
+    .map_err(|e| FwError(format!("SetDirection failed: {e}")))?;
+    rule.SetAction(if spec.action == "allow" {
+        NET_FW_ACTION_ALLOW
+    } else {
+        NET_FW_ACTION_BLOCK
+    })
+    .map_err(|e| FwError(format!("SetAction failed: {e}")))?;
+    rule.SetGrouping(&BSTR::from(spec.group.as_str()))
+        .map_err(|e| FwError(format!("SetGrouping failed: {e}")))?;
+    rule.SetProfiles(if spec.profiles == 0 {
+        NET_FW_PROFILE2_ALL.0
+    } else {
+        spec.profiles
+    })
+    .map_err(|e| FwError(format!("SetProfiles failed: {e}")))?;
+    rule.SetEnabled(if spec.enabled {
+        VARIANT_TRUE
+    } else {
+        VARIANT_FALSE
+    })
+    .map_err(|e| FwError(format!("SetEnabled failed: {e}")))?;
+
+    rules
+        .Add(&rule)
+        .map_err(|e| FwError(format!("INetFwRules::Add failed: {e}")))?;
+    Ok(())
+}
+
+unsafe fn com_remove_rule(win_rule_name: &str) -> Result<(), FwError> {
+    let policy = com_policy2()?;
+    let rules = policy
+        .Rules()
+        .map_err(|e| FwError(format!("INetFwPolicy2::Rules failed: {e}")))?;
+    let name_bstr = BSTR::from(win_rule_name);
+    if rules.Item(&name_bstr).is_ok() {
+        rules
+            .Remove(&name_bstr)
+            .map_err(|e| FwError(format!("INetFwRules::Remove failed: {e}")))?;
+    }
+    Ok(())
+}
+
+unsafe fn com_rule_exists(win_rule_name: &str) -> Result<bool, FwError> {
+    let policy = com_policy2()?;
+    let rules = policy
+        .Rules()
+        .map_err(|e| FwError(format!("INetFwPolicy2::Rules failed: {e}")))?;
+    Ok(rules.Item(&BSTR::from(win_rule_name)).is_ok())
+}
+
+unsafe fn com_list_group_rules(group: &str) -> Result<Vec<WinFwRule>, FwError> {
+    let policy = com_policy2()?;
+    let rules = policy
+        .Rules()
+        .map_err(|e| FwError(format!("INetFwPolicy2::Rules failed: {e}")))?;
+    let enum_unk = rules
+        ._NewEnum()
+        .map_err(|e| FwError(format!("INetFwRules::_NewEnum failed: {e}")))?;
+    let enum_var: IEnumVARIANT = enum_unk
+        .cast()
+        .map_err(|e| FwError(format!("cast to IEnumVARIANT failed: {e}")))?;
+
+    let mut out = Vec::new();
+    let mut batch = [VARIANT::new()];
+    loop {
+        let mut fetched = 0u32;
+        let hr = enum_var.Next(&mut batch, &mut fetched);
+        if hr.is_err() || fetched == 0 {
+            break;
+        }
+        let var = &batch[0];
+        if let Ok(disp) = windows::Win32::System::Com::IDispatch::try_from(var) {
+            if let Ok(rule) = disp.cast::<INetFwRule>() {
+                let grp = rule.Grouping().map(|b| b.to_string()).unwrap_or_default();
+                if grp == group {
+                    let name = rule.Name().map(|b| b.to_string()).unwrap_or_default();
+                    let app_path = rule
+                        .ApplicationName()
+                        .map(|b| b.to_string())
+                        .unwrap_or_default();
+                    let dir = match rule.Direction() {
+                        Ok(d) if d == NET_FW_RULE_DIR_IN => "in".to_string(),
+                        _ => "out".to_string(),
+                    };
+                    let act = match rule.Action() {
+                        Ok(a) if a == NET_FW_ACTION_ALLOW => "allow".to_string(),
+                        _ => "block".to_string(),
+                    };
+                    let enabled = rule
+                        .Enabled()
+                        .map(|v| v == VARIANT_TRUE)
+                        .unwrap_or(false);
+                    let profiles = rule.Profiles().unwrap_or(NET_FW_PROFILE2_ALL.0);
+                    out.push(WinFwRule {
+                        name,
+                        app_path,
+                        direction: dir,
+                        action: act,
+                        enabled,
+                        profiles,
+                        group: grp,
+                    });
+                }
+            }
+        }
+        batch[0] = VARIANT::new();
+    }
+    Ok(out)
+}
+
+unsafe fn com_panic_remove_group(group: &str) -> Result<usize, FwError> {
+    let policy = com_policy2()?;
+    let rules = policy
+        .Rules()
+        .map_err(|e| FwError(format!("INetFwPolicy2::Rules failed: {e}")))?;
+    let mut removed = 0usize;
+    // INetFwRules::Remove(name) removes one matching rule per call; looping ensures duplicates are cleared too.
+    loop {
+        let current = com_list_group_rules(group)?;
+        if current.is_empty() {
+            break;
+        }
+        let mut removed_this_pass = 0usize;
+        for r in current {
+            if rules.Remove(&BSTR::from(r.name.as_str())).is_ok() {
+                removed += 1;
+                removed_this_pass += 1;
+            }
+        }
+        if removed_this_pass == 0 {
+            break;
+        }
+    }
+    Ok(removed)
+}
+
+unsafe fn com_fw_status() -> Result<WinFwStatus, FwError> {
+    let policy = com_policy2()?;
+    let domain_enabled = policy
+        .get_FirewallEnabled(NET_FW_PROFILE2_DOMAIN)
+        .map(|v| v == VARIANT_TRUE)
+        .unwrap_or(false);
+    let private_enabled = policy
+        .get_FirewallEnabled(NET_FW_PROFILE2_PRIVATE)
+        .map(|v| v == VARIANT_TRUE)
+        .unwrap_or(false);
+    let public_enabled = policy
+        .get_FirewallEnabled(NET_FW_PROFILE2_PUBLIC)
+        .map(|v| v == VARIANT_TRUE)
+        .unwrap_or(false);
+    let current_profiles = policy.CurrentProfileTypes().unwrap_or(0);
+    let mod_state = policy.LocalPolicyModifyState().ok();
+    let gp_override = mod_state == Some(NET_FW_MODIFY_STATE_GP_OVERRIDE);
+    let inbound_blocked_all = mod_state == Some(NET_FW_MODIFY_STATE_INBOUND_BLOCKED);
+
+    let mut third_party_firewalls = Vec::new();
+    if let Ok(products) = CoCreateInstance::<_, INetFwProducts>(&NetFwProducts, None, CLSCTX_INPROC_SERVER) {
+        let count = products.Count().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(prod) = products.Item(i) {
+                if let Ok(name) = prod.DisplayName() {
+                    let s = name.to_string();
+                    if !s.is_empty() {
+                        third_party_firewalls.push(s);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(WinFwStatus {
+        domain_enabled,
+        private_enabled,
+        public_enabled,
+        current_profiles,
+        gp_override,
+        inbound_blocked_all,
+        third_party_firewalls,
+    })
+}
+
+/// In-memory fake backend for unit tests.
+#[derive(Default)]
+pub struct FakeFirewallBackend {
+    pub rules: Mutex<HashMap<String, WinFwRule>>,
+    pub status_override: Mutex<WinFwStatus>,
+    pub fail_next_apply: Mutex<Option<String>>,
+}
+
+impl FakeFirewallBackend {
+    pub fn new_healthy() -> Self {
+        Self {
+            rules: Mutex::new(HashMap::new()),
+            status_override: Mutex::new(WinFwStatus {
+                domain_enabled: true,
+                private_enabled: true,
+                public_enabled: true,
+                current_profiles: NET_FW_PROFILE2_PRIVATE.0,
+                gp_override: false,
+                inbound_blocked_all: false,
+                third_party_firewalls: Vec::new(),
+            }),
+            fail_next_apply: Mutex::new(None),
+        }
+    }
+}
+
+impl FirewallBackend for FakeFirewallBackend {
+    fn apply(&self, rule: &FwRuleSpec) -> Result<(), FwError> {
+        if let Some(err) = self.fail_next_apply.lock().unwrap().take() {
+            return Err(FwError(err));
+        }
+        self.rules.lock().unwrap().insert(
+            rule.win_rule_name.clone(),
+            WinFwRule {
+                name: rule.win_rule_name.clone(),
+                app_path: rule.exe_path.clone(),
+                direction: rule.direction.clone(),
+                action: rule.action.clone(),
+                enabled: rule.enabled,
+                profiles: rule.profiles,
+                group: rule.group.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    fn remove(&self, win_rule_name: &str) -> Result<(), FwError> {
+        self.rules.lock().unwrap().remove(win_rule_name);
+        Ok(())
+    }
+
+    fn list_nettle_rules(&self) -> Result<Vec<WinFwRule>, FwError> {
+        Ok(self
+            .rules
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| r.group == NETTLE_RULE_GROUP)
+            .cloned()
+            .collect())
+    }
+
+    fn exists(&self, win_rule_name: &str) -> Result<bool, FwError> {
+        Ok(self.rules.lock().unwrap().contains_key(win_rule_name))
+    }
+
+    fn status(&self) -> Result<WinFwStatus, FwError> {
+        Ok(self.status_override.lock().unwrap().clone())
+    }
+
+    fn panic_remove_all(&self) -> Result<usize, FwError> {
+        let mut map = self.rules.lock().unwrap();
+        let to_remove: Vec<String> = map
+            .iter()
+            .filter(|(_, r)| r.group == NETTLE_RULE_GROUP)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let n = to_remove.len();
+        for k in to_remove {
+            map.remove(&k);
+        }
+        Ok(n)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftRule {
+    pub win_rule_name: String,
+    pub app_path: String,
+    pub direction: String,
+    pub action: String,
+    pub profiles: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReconcileReport {
+    pub recreated: usize,
+    pub removed_disabled: usize,
+    pub drift: Vec<DriftRule>,
+    pub expired: usize,
+    pub last_error: Option<String>,
+}
+
+pub struct FirewallManager {
+    pub backend: Arc<dyn FirewallBackend>,
+    pub install_dir: Option<PathBuf>,
+    pub last_report: Mutex<ReconcileReport>,
+    logged_drift: Mutex<HashSet<String>>,
+}
+
+impl FirewallManager {
+    pub fn new(backend: Arc<dyn FirewallBackend>, install_dir: Option<PathBuf>) -> Self {
+        Self {
+            backend,
+            install_dir,
+            last_report: Mutex::new(ReconcileReport::default()),
+            logged_drift: Mutex::new(HashSet::new()),
+        }
+    }
+
+    pub fn reconcile_and_expire(
+        &self,
+        db: &mut Database,
+        now_utc: i64,
+    ) -> ReconcileReport {
+        let mut report = ReconcileReport::default();
+
+        // 1. Expire temporary rules first.
+        if let Ok(db_rules) = db.read_fw_rules() {
+            for rule in db_rules {
+                if let Some(exp) = rule.expires_at {
+                    if exp <= now_utc {
+                        if let Err(err) = self.backend.remove(&rule.win_rule_name) {
+                            tracing::error!(error = %err, rule = %rule.win_rule_name, "Failed to remove expired Windows rule");
+                            report.last_error = Some(err.0);
+                            continue;
+                        }
+                        if db
+                            .delete_fw_rule(rule.id, now_utc, "expire", "service")
+                            .is_ok()
+                        {
+                            report.expired += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Reconcile DB intent vs Windows "Nettle" group rules.
+        let win_rules = match self.backend.list_nettle_rules() {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to list Windows Firewall rules for reconciliation");
+                report.last_error = Some(err.0);
+                *self.last_report.lock().unwrap() = report.clone();
+                return report;
+            }
+        };
+
+        let db_rules = match db.read_fw_rules() {
+            Ok(list) => list,
+            Err(err) => {
+                report.last_error = Some(err.to_string());
+                *self.last_report.lock().unwrap() = report.clone();
+                return report;
+            }
+        };
+
+        let win_by_name: HashMap<String, WinFwRule> =
+            win_rules.into_iter().map(|r| (r.name.clone(), r)).collect();
+        let mut db_names = HashSet::new();
+
+        for rule in &db_rules {
+            db_names.insert(rule.win_rule_name.clone());
+            let in_win = win_by_name.contains_key(&rule.win_rule_name);
+            if rule.enabled && !in_win {
+                let spec = FwRuleSpec::from_row(rule);
+                match self.backend.apply(&spec) {
+                    Ok(()) => {
+                        report.recreated += 1;
+                        let detail = format!(
+                            "{} ({}) recreated missing Windows rule '{}'",
+                            rule.app_name, rule.exe_path, rule.win_rule_name
+                        );
+                        let _ = db.append_fw_log(
+                            now_utc,
+                            "reconcile",
+                            Some(rule.id),
+                            &detail,
+                            "service",
+                        );
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, rule = %rule.win_rule_name, "Failed to recreate missing rule");
+                        report.last_error = Some(err.0);
+                    }
+                }
+            } else if !rule.enabled && in_win {
+                match self.backend.remove(&rule.win_rule_name) {
+                    Ok(()) => {
+                        report.removed_disabled += 1;
+                        let detail = format!(
+                            "{} ({}) removed disabled rule '{}' from Windows Firewall",
+                            rule.app_name, rule.exe_path, rule.win_rule_name
+                        );
+                        let _ = db.append_fw_log(
+                            now_utc,
+                            "reconcile",
+                            Some(rule.id),
+                            &detail,
+                            "service",
+                        );
+                    }
+                    Err(err) => {
+                        report.last_error = Some(err.0);
+                    }
+                }
+            }
+        }
+
+        for (name, w) in win_by_name {
+            if !db_names.contains(&name) {
+                if self.logged_drift.lock().unwrap().insert(name.clone()) {
+                    let detail = format!(
+                        "{} ({}) drift detected: Windows rule '{}' not in DB",
+                        Path::new(&w.app_path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("unknown"),
+                        w.app_path,
+                        name
+                    );
+                    let _ = db.append_fw_log(now_utc, "reconcile", None, &detail, "service");
+                }
+                report.drift.push(DriftRule {
+                    win_rule_name: name,
+                    app_path: w.app_path,
+                    direction: w.direction,
+                    action: w.action,
+                    profiles: w.profiles,
+                });
+            }
+        }
+
+        *self.last_report.lock().unwrap() = report.clone();
+        report
+    }
+
+    pub fn panic_all(&self, db: Option<&mut Database>, now_utc: i64, actor: &str) -> Result<usize, FwError> {
+        let removed = self.backend.panic_remove_all()?;
+        if let Some(d) = db {
+            let _ = d.delete_all_fw_rules_on_panic(now_utc, actor);
+        }
+        self.last_report.lock().unwrap().drift.clear();
+        Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{AppBatchEntry, FlushBatch};
+
+    #[test]
+    fn protected_processes_and_unsupported_types_are_refused() {
+        let install_dir = Path::new(r"C:\Program Files\Nettle");
+
+        assert_eq!(
+            validate_blockable_app(r"C:\Program Files\Nettle\nettle-service.exe", Some(install_dir))
+                .unwrap_err()
+                .code(),
+            "protected_process"
+        );
+        assert_eq!(
+            validate_blockable_app(r"C:\Program Files\Nettle\helper.exe", Some(install_dir))
+                .unwrap_err()
+                .code(),
+            "protected_process"
+        );
+        assert_eq!(
+            validate_blockable_app(r"C:\Windows\System32\svchost.exe", Some(install_dir))
+                .unwrap_err()
+                .code(),
+            "svchost_unsupported"
+        );
+        assert_eq!(
+            validate_blockable_app("System", Some(install_dir))
+                .unwrap_err()
+                .code(),
+            "protected_process"
+        );
+        assert_eq!(
+            validate_blockable_app(r"C:\Windows\System32\lsass.exe", Some(install_dir))
+                .unwrap_err()
+                .code(),
+            "protected_process"
+        );
+        assert_eq!(
+            validate_blockable_app("unknown:pid-999", Some(install_dir))
+                .unwrap_err()
+                .code(),
+            "unknown_path"
+        );
+        assert_eq!(
+            validate_blockable_app(
+                r"C:\Program Files\WindowsApps\Microsoft.Foo_1.0\foo.exe",
+                Some(install_dir)
+            )
+            .unwrap_err()
+            .code(),
+            "unsupported_uwp"
+        );
+        assert!(
+            validate_blockable_app(r"C:\Program Files\Mozilla Firefox\firefox.exe", Some(install_dir))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn engine_create_reconcile_drift_expire_and_panic() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        let mut b = FlushBatch::default();
+        b.apps.insert(
+            r"C:\Tools\curl.exe".to_string(),
+            AppBatchEntry {
+                name: "curl.exe".to_string(),
+                sha256: None,
+                first_seen: now,
+                last_seen: now,
+            },
+        );
+        db.flush_batch(&b, 500).unwrap();
+        let app_id: i64 = db
+            .connection()
+            .query_row("SELECT id FROM apps WHERE exe_path = 'C:\\Tools\\curl.exe'", [], |r| r.get(0))
+            .unwrap();
+
+        let fake = Arc::new(FakeFirewallBackend::new_healthy());
+        // Add a foreign rule outside "Nettle" group -> must never be touched.
+        fake.rules.lock().unwrap().insert(
+            "ForeignRule".to_string(),
+            WinFwRule {
+                name: "ForeignRule".to_string(),
+                app_path: r"C:\Other\app.exe".to_string(),
+                direction: "out".to_string(),
+                action: "block".to_string(),
+                enabled: true,
+                profiles: NET_FW_PROFILE2_ALL.0,
+                group: "OtherGroup".to_string(),
+            },
+        );
+
+        let mgr = FirewallManager::new(fake.clone(), None);
+        let (rule, _) = db
+            .upsert_fw_rule(app_id, "out", "block", NET_FW_PROFILE2_ALL.0, now, Some(now + 60), "user", "ui")
+            .unwrap();
+
+        // Missing in fake -> reconcile recreates it.
+        let rep = mgr.reconcile_and_expire(&mut db, now);
+        assert_eq!(rep.recreated, 1);
+        assert!(fake.exists(&rule.win_rule_name).unwrap());
+
+        // Add an extra rule inside "Nettle" group not in DB -> reported as drift, NOT deleted.
+        fake.rules.lock().unwrap().insert(
+            "Nettle: manual drift".to_string(),
+            WinFwRule {
+                name: "Nettle: manual drift".to_string(),
+                app_path: r"C:\Tools\other.exe".to_string(),
+                direction: "out".to_string(),
+                action: "block".to_string(),
+                enabled: true,
+                profiles: NET_FW_PROFILE2_ALL.0,
+                group: NETTLE_RULE_GROUP.to_string(),
+            },
+        );
+        let rep2 = mgr.reconcile_and_expire(&mut db, now + 10);
+        assert_eq!(rep2.drift.len(), 1);
+        assert!(fake.exists("Nettle: manual drift").unwrap());
+
+        // Expire past now + 60 -> removed from fake & DB.
+        let rep3 = mgr.reconcile_and_expire(&mut db, now + 120);
+        assert_eq!(rep3.expired, 1);
+        assert!(!fake.exists(&rule.win_rule_name).unwrap());
+
+        // Panic works even with db = None and leaves ForeignRule untouched.
+        let removed = mgr.panic_all(None, now + 130, "cli").unwrap();
+        assert_eq!(removed, 1); // only "Nettle: manual drift"
+        assert!(fake.exists("ForeignRule").unwrap());
+    }
+
+    #[test]
+    fn windows_com_backend_runs_all_calls_on_single_dedicated_thread() {
+        let backend = WindowsFirewallBackend::with_group("NettleTest").unwrap();
+        let tid1 = backend.com_thread_id().unwrap();
+        let tid2 = std::thread::spawn(move || {
+            let tid_from_other = backend.com_thread_id().unwrap();
+            let _ = backend.status();
+            tid_from_other
+        })
+        .join()
+        .unwrap();
+        assert_eq!(tid1, tid2);
+        assert_ne!(tid1, std::thread::current().id());
+    }
+
+    #[test]
+    #[ignore = "Requires Administrator privileges and modifies real Windows Firewall"]
+    fn real_windows_firewall_integration_create_and_remove() {
+        let backend = WindowsFirewallBackend::with_group("NettleTest").unwrap();
+        let spec = FwRuleSpec {
+            win_rule_name: "Nettle: IntegrationTest out block #999999".to_string(),
+            exe_path: r"C:\Windows\notepad.exe".to_string(),
+            app_name: "notepad.exe".to_string(),
+            direction: "out".to_string(),
+            action: "block".to_string(),
+            profiles: NET_FW_PROFILE2_ALL.0,
+            enabled: true,
+            group: "NettleTest".to_string(),
+        };
+        backend.apply(&spec).unwrap();
+        assert!(backend.exists(&spec.win_rule_name).unwrap());
+        backend.remove(&spec.win_rule_name).unwrap();
+        assert!(!backend.exists(&spec.win_rule_name).unwrap());
+    }
+}
