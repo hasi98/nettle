@@ -1,7 +1,7 @@
 # Rust / Cargo
 /target/
 ui/src-tauri/target/
-Cargo.lock
+ui/src-tauri/binaries/*.exe
 
 # Node / UI
 ui/node_modules/

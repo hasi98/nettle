@@ -1,8 +1,8 @@
 [package]
 name = "nettle-core"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
-license = "GPL-3.0-or-later"
+license.workspace = true
 
 [dependencies]
 dns-lookup = "4.0"

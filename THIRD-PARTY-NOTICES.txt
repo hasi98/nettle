@@ -1,0 +1,65 @@
+THIRD-PARTY NOTICES FOR NETTLE
+================================
+
+Nettle itself is licensed under the GNU General Public License v3.0 or later
+(GPL-3.0-or-later). See the LICENSE file for the full license text.
+
+This distribution incorporates or depends on the following third-party
+software and data:
+
+1. Data & Assets
+----------------
+- DB-IP Lite (dbip-city-lite, dbip-asn-lite)
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+  Source: https://db-ip.com
+  Attribution: IP Geolocation and ASN data by DB-IP.com (CC BY 4.0).
+
+- @fontsource/inter (5.3.0)
+  License: OFL-1.1 (SIL Open Font License 1.1)
+
+- flag-icons (7.6.0)
+  License: MIT
+
+2. Rust Crates (Service & Core)
+-------------------------------
+- axum (0.8.9) — MIT
+- ctrlc (3.5.3) — MIT/Apache-2.0
+- dns-lookup (4.0.2) — MIT OR Apache-2.0
+- ferrisetw (1.2.0) — MIT OR Apache-2.0
+- flate2 (1.1.11) — MIT OR Apache-2.0
+- maxminddb (0.33.0) — ISC
+- psl (2.1.273) — MIT/Apache-2.0
+- rand (0.8.8) — MIT OR Apache-2.0
+- reqwest (0.12.28) — MIT OR Apache-2.0
+- rusqlite (0.32.1) — MIT
+- serde (1.0.229) — MIT OR Apache-2.0
+- serde_json (1.0.154) — MIT OR Apache-2.0
+- sha2 (0.10.9) — MIT OR Apache-2.0
+- subtle (2.6.1) — BSD-3-Clause
+- tokio (1.54.1) — MIT
+- tracing (0.1.44) — MIT
+- tracing-appender (0.2.5) — MIT
+- tracing-subscriber (0.3.23) — MIT
+- windows (0.57.0) — MIT OR Apache-2.0
+- windows-service (0.8.1) — MIT OR Apache-2.0
+
+3. Rust Crates (Desktop UI / Tauri)
+-----------------------------------
+- base64 (0.22.1) — MIT OR Apache-2.0
+- png (0.18.1) — MIT OR Apache-2.0
+- tauri (2.13.0) — Apache-2.0 OR MIT
+- tauri-plugin-autostart (2.7.0) — Apache-2.0 OR MIT
+- tauri-plugin-notification (2.8.1) — Apache-2.0 OR MIT
+- tauri-plugin-opener (2.7.3) — Apache-2.0 OR MIT
+- tokio-tungstenite (0.29.0) — MIT
+- window-vibrancy (0.8.1) — Apache-2.0 OR MIT
+
+4. JavaScript / npm Packages (UI)
+---------------------------------
+- @tauri-apps/api (2.13.0) — Apache-2.0 OR MIT
+- @tauri-apps/plugin-autostart (2.7.0) — MIT OR Apache-2.0
+- @tauri-apps/plugin-notification (2.8.1) — MIT OR Apache-2.0
+- @tauri-apps/plugin-opener (2.7.3) — MIT OR Apache-2.0
+- echarts (6.1.0) — Apache-2.0
+- react (19.3.1) — MIT
+- react-dom (19.3.1) — MIT

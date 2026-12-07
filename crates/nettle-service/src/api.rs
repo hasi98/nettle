@@ -55,19 +55,57 @@ impl ClientProcessVerifier for WindowsClientProcessVerifier {
         let pid = lookup_loopback_peer_pid(peer_addr, api_port)
             .ok_or_else(|| "Could not identify client PID via GetExtendedTcpTable".to_string())?;
         let exe_path = AppIdentifier::new().resolve(pid).exe_path;
-        let file_name = Path::new(&exe_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let allowed = file_name == "nettle-ui.exe" || file_name == "ui.exe";
-        if !allowed {
+        let install_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let dev_override = std::env::var("NETTLE_DEV_ALLOW_UI_PATH").ok();
+
+        if !is_allowed_ui_exe(&exe_path, install_dir.as_deref(), dev_override.as_deref()) {
+            let expected_dir = install_dir
+                .as_deref()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| r"C:\Program Files\Nettle".to_string());
             return Err(format!(
-                "Firewall write rejected: client process '{}' (PID {}) is not the Nettle UI binary",
-                exe_path, pid
+                "Firewall change refused: caller '{}' (PID {}) is not the installed Nettle UI in '{}'.",
+                exe_path, pid, expected_dir
             ));
         }
         Ok(exe_path)
+    }
+}
+
+pub fn is_allowed_ui_exe(
+    caller_exe: &str,
+    service_install_dir: Option<&Path>,
+    dev_override: Option<&str>,
+) -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(override_path) = dev_override.map(str::trim).filter(|s| !s.is_empty()) {
+        if caller_exe.eq_ignore_ascii_case(override_path) {
+            return true;
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = dev_override;
+
+    let caller = Path::new(caller_exe);
+    let file_name = caller
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let valid_name = matches!(file_name.as_str(), "nettle.exe" | "nettle-ui.exe" | "ui.exe");
+    if !valid_name {
+        return false;
+    }
+
+    match (caller.parent(), service_install_dir) {
+        (Some(parent), Some(dir)) => {
+            let p_str = parent.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            let d_str = dir.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            !d_str.is_empty() && p_str == d_str
+        }
+        _ => false,
     }
 }
 
@@ -1576,5 +1614,31 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installed_ui_path_check_enforces_install_dir_and_debug_override() {
+        let dir = Path::new(r"C:\Program Files\Nettle");
+        assert!(is_allowed_ui_exe(
+            r"C:\Program Files\Nettle\Nettle.exe",
+            Some(dir),
+            None
+        ));
+        assert!(!is_allowed_ui_exe(
+            r"C:\Temp\Nettle.exe",
+            Some(dir),
+            None
+        ));
+        assert!(!is_allowed_ui_exe(
+            r"C:\Program Files\Nettle\evil.exe",
+            Some(dir),
+            None
+        ));
+        let dev_res = is_allowed_ui_exe(
+            r"D:\Projects\Nettle\ui\src-tauri\target\debug\ui.exe",
+            Some(dir),
+            Some(r"D:\Projects\Nettle\ui\src-tauri\target\debug\ui.exe"),
+        );
+        assert_eq!(dev_res, cfg!(debug_assertions));
     }
 }

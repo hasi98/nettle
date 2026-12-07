@@ -363,6 +363,11 @@ impl NettleClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Some(msg) = v.get("error").and_then(|e| e.as_str())
+            {
+                return Err(msg.to_string());
+            }
             return Err(format!("Service returned {status}: {text}"));
         }
         resp.json::<T>()
