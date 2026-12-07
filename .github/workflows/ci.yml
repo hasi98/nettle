@@ -41,6 +41,10 @@ jobs:
           npm test
           npm run build
 
+      - name: Stage debug nettle-service sidecar for Tauri build script
+        shell: pwsh
+        run: ./scripts/stage-sidecar.ps1 -Debug
+
       - name: Run Tauri tests and clippy
         working-directory: ui/src-tauri
         run: |
