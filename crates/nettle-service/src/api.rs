@@ -2,27 +2,33 @@
 
 //! Local-only HTTP + WebSocket API (`127.0.0.1`) with bearer token, Host, and Origin guards.
 
-use std::net::SocketAddr;
+use std::collections::VecDeque;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use nettle_core::app_id::AppIdentifier;
 use nettle_core::dns::DnsMap;
+use nettle_core::firewall::{
+    testing_rule_ttl_secs, validate_blockable_app, FirewallManager, FwRuleSpec,
+    NETTLE_RULE_GROUP,
+};
 use nettle_core::geoip::{GeoIpReader, GeoIpStatus};
 use nettle_core::rdns::ReverseDnsWorker;
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
 use nettle_core::storage::{
     local_midnight_utc, local_tz_offset_secs, AlertQuery, AlertRow, AlertSettings, AppDomainRow,
-    AppUsageSeries, AwaySummary, ConnectionRow, Database, GroupBy, GroupRow, UsageQueryError,
-    UsageResolution,
+    AppUsageSeries, AwaySummary, ConnectionRow, Database, FwRuleRow, GroupBy, GroupRow,
+    UsageQueryError, UsageResolution,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -33,6 +39,96 @@ use crate::runner::now_utc_secs;
 use crate::service_scm::grant_interactive_read_acl;
 
 pub const MAX_USAGE_POINTS: usize = 5000;
+pub const FW_WRITE_RATE_LIMIT_PER_MIN: usize = 20;
+
+pub trait ClientProcessVerifier: Send + Sync {
+    fn verify_peer(&self, peer: Option<SocketAddr>, api_port: u16) -> Result<String, String>;
+}
+
+pub struct WindowsClientProcessVerifier;
+
+impl ClientProcessVerifier for WindowsClientProcessVerifier {
+    fn verify_peer(&self, peer: Option<SocketAddr>, api_port: u16) -> Result<String, String> {
+        let Some(peer_addr) = peer else {
+            return Err("Missing TCP peer address for firewall write request".to_string());
+        };
+        let pid = lookup_loopback_peer_pid(peer_addr, api_port)
+            .ok_or_else(|| "Could not identify client PID via GetExtendedTcpTable".to_string())?;
+        let exe_path = AppIdentifier::new().resolve(pid).exe_path;
+        let file_name = Path::new(&exe_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let allowed = file_name == "nettle-ui.exe" || file_name == "ui.exe";
+        if !allowed {
+            return Err(format!(
+                "Firewall write rejected: client process '{}' (PID {}) is not the Nettle UI binary",
+                exe_path, pid
+            ));
+        }
+        Ok(exe_path)
+    }
+}
+
+fn lookup_loopback_peer_pid(peer: SocketAddr, api_port: u16) -> Option<u32> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+    };
+    use windows::Win32::Networking::WinSock::AF_INET;
+
+    let SocketAddr::V4(v4) = peer else {
+        return None;
+    };
+    let peer_port_net = v4.port().to_be() as u32;
+    let api_port_net = api_port.to_be() as u32;
+    let loopback_net = u32::from(Ipv4Addr::LOCALHOST).to_be();
+
+    let mut size = 0u32;
+    let res = unsafe {
+        GetExtendedTcpTable(
+            None,
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if res != ERROR_INSUFFICIENT_BUFFER.0 && res != 0 {
+        return None;
+    }
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let res2 = unsafe {
+        GetExtendedTcpTable(
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if res2 != 0 {
+        return None;
+    }
+    let table = unsafe { &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID) };
+    let num = table.dwNumEntries as usize;
+    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), num) };
+    for row in rows {
+        if row.dwLocalAddr == loopback_net
+            && (row.dwLocalPort & 0xFFFF) == peer_port_net
+            && (row.dwRemotePort & 0xFFFF) == api_port_net
+        {
+            return Some(row.dwOwningPid);
+        }
+    }
+    None
+}
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -50,6 +146,9 @@ pub struct ApiState {
     pub dns_map: Arc<Mutex<DnsMap>>,
     pub rdns: Arc<ReverseDnsWorker>,
     pub geoip: Arc<Mutex<GeoIpReader>>,
+    pub fw: Arc<FirewallManager>,
+    pub client_verifier: Arc<dyn ClientProcessVerifier>,
+    pub fw_rate_limiter: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 #[derive(Serialize)]
@@ -166,6 +265,19 @@ pub fn build_router(state: ApiState) -> Router {
         )
         .route("/v1/alerts/learning/reset", post(post_reset_learning))
         .route("/v1/ui/seen", post(post_ui_seen))
+        .route("/v1/firewall/status", get(get_firewall_status))
+        .route(
+            "/v1/firewall/rules",
+            get(get_firewall_rules).post(post_firewall_rule),
+        )
+        .route(
+            "/v1/firewall/rules/{id}",
+            patch(patch_firewall_rule).delete(delete_firewall_rule),
+        )
+        .route("/v1/firewall/drift/adopt", post(post_firewall_drift_adopt))
+        .route("/v1/firewall/drift/remove", post(post_firewall_drift_remove))
+        .route("/v1/firewall/panic", post(post_firewall_panic))
+        .route("/v1/firewall/log", get(get_firewall_log))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_middleware,
@@ -185,14 +297,17 @@ pub async fn serve_api(
     tracing::info!(%addr, "Local HTTP/WS API listening");
 
     let router = build_router(state);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            while !shutdown.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .map_err(|e| format!("API server error: {e}"))
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        while !shutdown.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|e| format!("API server error: {e}"))
 }
 
 #[derive(Serialize)]
@@ -649,6 +764,409 @@ async fn post_ui_seen(
     Json(UiSeenResponse { away_summary }).into_response()
 }
 
+fn json_error_code(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "error": msg.into(), "code": code })),
+    )
+        .into_response()
+}
+
+fn check_fw_write_guard(
+    state: &ApiState,
+    peer: Option<SocketAddr>,
+) -> Result<(), Response> {
+    if let Err(reason) = state.client_verifier.verify_peer(peer, state.port) {
+        tracing::warn!(reason = %reason, "Firewall write rejected by client process check");
+        let db = state.write_db.lock().unwrap();
+        let _ = db.append_fw_log(
+            now_utc_secs(),
+            "reconcile",
+            None,
+            &format!("Rejected firewall write: {reason}"),
+            "service",
+        );
+        return Err(json_error_code(
+            StatusCode::FORBIDDEN,
+            "client_not_authorized",
+            reason,
+        ));
+    }
+
+    let mut rl = state.fw_rate_limiter.lock().unwrap();
+    let now = Instant::now();
+    while let Some(&front) = rl.front() {
+        if now.duration_since(front) >= Duration::from_secs(60) {
+            rl.pop_front();
+        } else {
+            break;
+        }
+    }
+    if rl.len() >= FW_WRITE_RATE_LIMIT_PER_MIN {
+        tracing::warn!("Firewall write rate limit exceeded");
+        let db = state.write_db.lock().unwrap();
+        let _ = db.append_fw_log(
+            now_utc_secs(),
+            "reconcile",
+            None,
+            "Rejected firewall write: rate limit exceeded",
+            "service",
+        );
+        return Err(json_error_code(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Too many firewall changes; please wait a minute.",
+        ));
+    }
+    rl.push_back(now);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct FirewallStatusResponse {
+    backend_ok: bool,
+    active_profile_enabled: bool,
+    domain_enabled: bool,
+    private_enabled: bool,
+    public_enabled: bool,
+    gp_override: bool,
+    third_party_firewalls: Vec<String>,
+    drift: Vec<nettle_core::firewall::DriftRule>,
+    last_error: Option<String>,
+    lockdown_active: bool,
+}
+
+async fn get_firewall_status(State(state): State<ApiState>) -> Response {
+    let report = state.fw.last_report.lock().unwrap().clone();
+    match state.fw.backend.status() {
+        Ok(st) => Json(FirewallStatusResponse {
+            backend_ok: report.last_error.is_none(),
+            active_profile_enabled: st.active_profile_enabled(),
+            domain_enabled: st.domain_enabled,
+            private_enabled: st.private_enabled,
+            public_enabled: st.public_enabled,
+            gp_override: st.gp_override,
+            third_party_firewalls: st.third_party_firewalls,
+            drift: report.drift,
+            last_error: report.last_error,
+            lockdown_active: false,
+        })
+        .into_response(),
+        Err(err) => Json(FirewallStatusResponse {
+            backend_ok: false,
+            active_profile_enabled: false,
+            domain_enabled: false,
+            private_enabled: false,
+            public_enabled: false,
+            gp_override: false,
+            third_party_firewalls: Vec::new(),
+            drift: report.drift,
+            last_error: Some(err.0),
+            lockdown_active: false,
+        })
+        .into_response(),
+    }
+}
+
+async fn get_firewall_rules(State(state): State<ApiState>) -> Response {
+    let db = state.read_db.lock().unwrap();
+    match db.read_fw_rules() {
+        Ok(rules) => Json(serde_json::json!({ "rules": rules })).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RuleDuration {
+    Label(String),
+    Seconds(i64),
+}
+
+#[derive(Deserialize)]
+struct CreateRuleBody {
+    app_id: i64,
+    direction: String,
+    action: String,
+    #[serde(default = "default_forever")]
+    duration: RuleDuration,
+    #[serde(default = "default_source_user")]
+    source: String,
+}
+
+fn default_forever() -> RuleDuration {
+    RuleDuration::Label("forever".to_string())
+}
+
+fn default_source_user() -> String {
+    "user".to_string()
+}
+
+async fn post_firewall_rule(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<CreateRuleBody>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+
+    if body.direction != "in" && body.direction != "out" {
+        return json_error_code(StatusCode::BAD_REQUEST, "invalid_direction", "direction must be 'in' or 'out'");
+    }
+    if body.action != "block" && body.action != "allow" {
+        return json_error_code(StatusCode::BAD_REQUEST, "invalid_action", "action must be 'block' or 'allow'");
+    }
+    if body.source != "user" && body.source != "alert" {
+        return json_error_code(StatusCode::BAD_REQUEST, "invalid_source", "source must be 'user' or 'alert'");
+    }
+
+    let app_info = {
+        let db = state.read_db.lock().unwrap();
+        match db.read_app_by_id(body.app_id) {
+            Ok(Some(a)) => a,
+            Ok(None) => return json_error_code(StatusCode::NOT_FOUND, "app_not_found", "App not found"),
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+
+    if let Err(refusal) = validate_blockable_app(&app_info.exe_path, state.fw.install_dir.as_deref()) {
+        return json_error_code(StatusCode::BAD_REQUEST, refusal.code(), refusal.message());
+    }
+
+    if let Ok(st) = state.fw.backend.status() {
+        if !st.active_profile_enabled() {
+            return json_error_code(
+                StatusCode::CONFLICT,
+                "firewall_off",
+                "Windows Firewall is disabled for the active network profile; rules would have no effect.",
+            );
+        }
+    }
+
+    let now = now_utc_secs();
+    let mut expires_at = match body.duration {
+        RuleDuration::Label(ref s) if s == "forever" => None,
+        RuleDuration::Label(ref s) => {
+            if let Ok(secs) = s.parse::<i64>() {
+                if secs > 0 { Some(now + secs) } else { None }
+            } else {
+                return json_error_code(StatusCode::BAD_REQUEST, "invalid_duration", "Invalid duration");
+            }
+        }
+        RuleDuration::Seconds(secs) => {
+            if secs > 0 {
+                Some(now + secs)
+            } else {
+                return json_error_code(StatusCode::BAD_REQUEST, "invalid_duration", "Duration seconds must be > 0");
+            }
+        }
+    };
+
+    if let Some(ttl) = testing_rule_ttl_secs() {
+        let ttl_exp = now + ttl;
+        expires_at = Some(expires_at.map_or(ttl_exp, |e| e.min(ttl_exp)));
+    }
+
+    let (row, created): (FwRuleRow, bool) = {
+        let mut db = state.write_db.lock().unwrap();
+        match db.upsert_fw_rule(
+            body.app_id,
+            &body.direction,
+            &body.action,
+            2_147_483_647,
+            now,
+            expires_at,
+            &body.source,
+            "ui",
+        ) {
+            Ok(res) => res,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+
+    let spec = FwRuleSpec::from_row(&row);
+    if let Err(err) = state.fw.backend.apply(&spec) {
+        *state.fw.last_report.lock().unwrap() = nettle_core::firewall::ReconcileReport {
+            last_error: Some(err.0.clone()),
+            ..Default::default()
+        };
+        return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
+    }
+
+    Json(serde_json::json!({ "rule": row, "created": created })).into_response()
+}
+
+#[derive(Deserialize)]
+struct PatchRuleBody {
+    enabled: bool,
+}
+
+async fn patch_firewall_rule(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<PatchRuleBody>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+    let now = now_utc_secs();
+    let row = {
+        let mut db = state.write_db.lock().unwrap();
+        match db.set_fw_rule_enabled(id, body.enabled, now, "ui") {
+            Ok(Some(r)) => r,
+            Ok(None) => return json_error(StatusCode::NOT_FOUND, "Rule not found"),
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+
+    let res = if body.enabled {
+        state.fw.backend.apply(&FwRuleSpec::from_row(&row))
+    } else {
+        state.fw.backend.remove(&row.win_rule_name)
+    };
+    if let Err(err) = res {
+        return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
+    }
+    Json(serde_json::json!({ "rule": row })).into_response()
+}
+
+async fn delete_firewall_rule(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+    let existing = {
+        let db = state.read_db.lock().unwrap();
+        match db.read_fw_rule_by_id(id) {
+            Ok(Some(r)) => r,
+            Ok(None) => return json_error(StatusCode::NOT_FOUND, "Rule not found"),
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    if let Err(err) = state.fw.backend.remove(&existing.win_rule_name) {
+        return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
+    }
+    let mut db = state.write_db.lock().unwrap();
+    match db.delete_fw_rule(id, now_utc_secs(), "delete", "ui") {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct DriftRuleBody {
+    win_rule_name: String,
+}
+
+async fn post_firewall_drift_adopt(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<DriftRuleBody>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+    let rules = match state.fw.backend.list_nettle_rules() {
+        Ok(r) => r,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+    };
+    let Some(win_rule) = rules.into_iter().find(|r| r.name == body.win_rule_name) else {
+        return json_error(StatusCode::NOT_FOUND, "Drift rule not found in Windows Firewall");
+    };
+    let mut db = state.write_db.lock().unwrap();
+    let app = match db.find_app_by_exe_path(&win_rule.app_path) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return json_error_code(
+                StatusCode::BAD_REQUEST,
+                "app_not_in_db",
+                "App for this drift rule is not in Nettle's database yet; remove it instead.",
+            )
+        }
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match db.adopt_fw_rule(
+        app.id,
+        &win_rule.direction,
+        &win_rule.action,
+        win_rule.profiles,
+        now_utc_secs(),
+        &win_rule.name,
+        "ui",
+    ) {
+        Ok(row) => {
+            state
+                .fw
+                .last_report
+                .lock()
+                .unwrap()
+                .drift
+                .retain(|d| d.win_rule_name != win_rule.name);
+            Json(serde_json::json!({ "rule": row })).into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn post_firewall_drift_remove(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<DriftRuleBody>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+    if let Err(err) = state.fw.backend.remove(&body.win_rule_name) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.0);
+    }
+    let db = state.write_db.lock().unwrap();
+    let _ = db.append_fw_log(
+        now_utc_secs(),
+        "delete",
+        None,
+        &format!(
+            "Removed drift rule '{}' from '{}' group",
+            body.win_rule_name, NETTLE_RULE_GROUP
+        ),
+        "ui",
+    );
+    state
+        .fw
+        .last_report
+        .lock()
+        .unwrap()
+        .drift
+        .retain(|d| d.win_rule_name != body.win_rule_name);
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn post_firewall_panic(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+    let mut db = state.write_db.lock().unwrap();
+    match state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui") {
+        Ok(removed) => Json(serde_json::json!({ "ok": true, "removed": removed })).into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.0),
+    }
+}
+
+async fn get_firewall_log(State(state): State<ApiState>) -> Response {
+    let db = state.read_db.lock().unwrap();
+    match db.read_fw_log(200) {
+        Ok(logs) => Json(serde_json::json!({ "logs": logs })).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,6 +1210,10 @@ mod tests {
         let write_db = Database::open(&db_path).unwrap();
         let (live_tx, _) = broadcast::channel(16);
         let (alert_tx, _) = broadcast::channel(16);
+        let fw = Arc::new(FirewallManager::new(
+            Arc::new(nettle_core::firewall::FakeFirewallBackend::new_healthy()),
+            None,
+        ));
 
         let state = ApiState {
             token: Arc::new("secret-token-123".to_string()),
@@ -711,8 +1233,25 @@ mod tests {
                 16,
             )),
             geoip: Arc::new(Mutex::new(GeoIpReader::empty())),
+            fw,
+            client_verifier: Arc::new(AllowFakeUi),
+            fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
         };
         (state, dir)
+    }
+
+    struct AllowFakeUi;
+    impl ClientProcessVerifier for AllowFakeUi {
+        fn verify_peer(&self, _peer: Option<SocketAddr>, _api_port: u16) -> Result<String, String> {
+            Ok(r"C:\Program Files\Nettle\nettle-ui.exe".to_string())
+        }
+    }
+
+    struct RejectFakeProcess;
+    impl ClientProcessVerifier for RejectFakeProcess {
+        fn verify_peer(&self, _peer: Option<SocketAddr>, _api_port: u16) -> Result<String, String> {
+            Err("Client process C:\\Temp\\evil.exe is not the Nettle UI binary".to_string())
+        }
     }
 
     struct NoopPtr;
@@ -932,6 +1471,109 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req_settings).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn firewall_write_guard_rate_limit_refusals_and_panic() {
+        let (mut state, dir) = setup_test_state();
+
+        // Insert a protected svchost app row.
+        {
+            let mut wdb = state.write_db.lock().unwrap();
+            let mut batch = FlushBatch::default();
+            batch.apps.insert(
+                r"C:\Windows\System32\svchost.exe".to_string(),
+                AppBatchEntry {
+                    name: "svchost.exe".to_string(),
+                    sha256: None,
+                    first_seen: 1_796_083_200,
+                    last_seen: 1_796_083_260,
+                },
+            );
+            wdb.flush_batch(&batch, 500).unwrap();
+        }
+
+        // 1. Reject non-UI client process.
+        state.client_verifier = Arc::new(RejectFakeProcess);
+        let app_reject = build_router(state.clone());
+        let req_rej = Request::builder()
+            .method("POST")
+            .uri("/v1/firewall/rules")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"app_id":1,"direction":"out","action":"block","duration":"forever"}"#))
+            .unwrap();
+        let resp = app_reject.oneshot(req_rej).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // 2. Allow UI client process, test svchost refusal reason, rule create + panic.
+        state.client_verifier = Arc::new(AllowFakeUi);
+        let app = build_router(state.clone());
+
+        let svchost_id: i64 = state
+            .read_db
+            .lock()
+            .unwrap()
+            .find_app_by_exe_path(r"C:\Windows\System32\svchost.exe")
+            .unwrap()
+            .unwrap()
+            .id;
+        let req_svc = Request::builder()
+            .method("POST")
+            .uri("/v1/firewall/rules")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"app_id":{svchost_id},"direction":"out","action":"block","duration":"forever"}}"#
+            )))
+            .unwrap();
+        let resp = app.clone().oneshot(req_svc).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["code"], "svchost_unsupported");
+
+        // 3. Create valid rule for app_id 1, then panic removes it.
+        let req_ok = Request::builder()
+            .method("POST")
+            .uri("/v1/firewall/rules")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"app_id":1,"direction":"out","action":"block","duration":3600}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(req_ok).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.fw.backend.list_nettle_rules().unwrap().len(), 1);
+
+        let req_panic = Request::builder()
+            .method("POST")
+            .uri("/v1/firewall/panic")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req_panic).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.fw.backend.list_nettle_rules().unwrap().len(), 0);
+
+        // 4. Rate limit after 20 writes in 60s.
+        for _ in 0..20 {
+            state.fw_rate_limiter.lock().unwrap().push_back(Instant::now());
+        }
+        let req_rl = Request::builder()
+            .method("POST")
+            .uri("/v1/firewall/panic")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req_rl).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

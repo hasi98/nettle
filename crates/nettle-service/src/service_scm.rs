@@ -275,6 +275,21 @@ pub fn uninstall_service() -> Result<(), String> {
         .map_err(|e| format!("Failed to delete service '{SERVICE_NAME}': {e}"))?;
 
     println!("Uninstalled Windows service '{SERVICE_NAME}'.");
+
+    print!("Remove all Nettle Windows Firewall rules in group 'Nettle'? [y/N]: ");
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    {
+        use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
+        match WindowsFirewallBackend::new().and_then(|b| b.panic_remove_all()) {
+            Ok(n) => println!("Removed {n} Nettle firewall rule(s)."),
+            Err(e) => eprintln!("Warning: failed to remove Nettle firewall rules: {e}"),
+        }
+    }
+
     Ok(())
 }
 

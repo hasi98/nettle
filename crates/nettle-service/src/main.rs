@@ -116,6 +116,7 @@ fn print_usage() {
          \x20 start         Start the 'Nettle' Windows service (requires Admin)\n\
          \x20 stop          Stop the 'Nettle' Windows service (requires Admin)\n\
          \x20 run-console     Run in foreground console mode (requires Admin)\n\
+         \x20 panic           Remove all Nettle firewall rules (requires Admin, no DB/API needed)\n\
          \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\
          \x20 --report        Print today's per-app usage report from SQLite\n"
     );
@@ -146,6 +147,7 @@ fn main() {
             run_console();
             Ok(())
         }
+        "panic" => run_panic(),
         "download-geoip" => {
             let dir = nettle_core::geoip::default_geo_dir();
             nettle_core::geoip::download_dbip_databases(&dir, now_utc_secs()).map(|()| {
@@ -166,4 +168,19 @@ fn main() {
     if let Err(err) = res {
         exit_with_error(&err);
     }
+}
+
+fn run_panic() -> Result<(), String> {
+    if !is_elevated().unwrap_or(false) {
+        return Err(
+            "Error: nettle-service panic requires Administrator privileges.\n\
+             Run from an elevated terminal, or use: Remove-NetFirewallRule -Group \"Nettle\""
+                .to_string(),
+        );
+    }
+    use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
+    let backend = WindowsFirewallBackend::new().map_err(|e| e.0)?;
+    let removed = backend.panic_remove_all().map_err(|e| e.0)?;
+    println!("Panic complete: removed {removed} rule(s) in Windows Firewall group 'Nettle'.");
+    Ok(())
 }

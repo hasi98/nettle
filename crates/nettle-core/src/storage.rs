@@ -2269,6 +2269,7 @@ impl Database {
             .optional()?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_fw_rule(
         &mut self,
         app_id: i64,
@@ -2341,6 +2342,7 @@ impl Database {
         Ok((row, created))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn adopt_fw_rule(
         &mut self,
         app_id: i64,

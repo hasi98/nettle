@@ -2,6 +2,7 @@
 
 //! Shared runtime loop used by both `run-console` and the Windows service.
 
+use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,6 +15,10 @@ use nettle_core::batcher::EventBatcher;
 use nettle_core::capture::{stop_stale_session, Direction, EtwCapture};
 use nettle_core::config::{ApiConfig, CaptureConfig, StorageConfig};
 use nettle_core::dns::DnsMap;
+use nettle_core::firewall::{
+    current_install_dir, FakeFirewallBackend, FirewallBackend, FirewallManager,
+    WindowsFirewallBackend,
+};
 use nettle_core::geoip::{default_geo_dir, download_dbip_databases, GeoIpReader};
 use nettle_core::rdns::{ReverseDnsWorker, NEGATIVE_RDNS_TTL_SECS, POSITIVE_RDNS_TTL_SECS};
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
@@ -23,7 +28,9 @@ use nettle_core::storage::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::api::{default_token_path, load_or_create_token, serve_api, ApiState};
+use crate::api::{
+    default_token_path, load_or_create_token, serve_api, ApiState, WindowsClientProcessVerifier,
+};
 
 const MONTHLY_SECONDS: u64 = 30 * 86_400;
 
@@ -210,6 +217,17 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
     let (live_tx, _) = broadcast::channel::<LiveTick>(64);
     let (alert_tx, _) = broadcast::channel::<AlertRow>(64);
 
+    let fw_backend: Arc<dyn FirewallBackend> = match WindowsFirewallBackend::new() {
+        Ok(b) => Arc::new(b),
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to initialize Windows Firewall COM backend");
+            Arc::new(FakeFirewallBackend::default())
+        }
+    };
+    let fw = Arc::new(FirewallManager::new(fw_backend, current_install_dir()));
+    let startup_reconcile = fw.reconcile_and_expire(&mut db, now_utc_secs());
+    tracing::info!(?startup_reconcile, "Startup firewall reconciliation complete");
+
     let api_state = ApiState {
         token: Arc::new(token),
         port: api_cfg.port,
@@ -225,6 +243,9 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
         dns_map: Arc::clone(&dns_map),
         rdns: Arc::clone(&rdns),
         geoip: Arc::clone(&geoip),
+        fw: Arc::clone(&fw),
+        client_verifier: Arc::new(WindowsClientProcessVerifier),
+        fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
     };
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
@@ -295,10 +316,12 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
     let flush_interval = Duration::from_secs(storage_cfg.flush_interval_secs);
     let maint_interval = Duration::from_secs(storage_cfg.maintenance_interval_secs);
     let alert_interval = Duration::from_secs(60);
+    let fw_reconcile_interval = Duration::from_secs(300);
     let mut last_tick = Instant::now();
     let mut last_flush = Instant::now();
     let mut last_maint = Instant::now();
     let mut last_alert_eval = Instant::now();
+    let mut last_fw_reconcile = Instant::now();
     let mut last_lost_count = 0u64;
 
     while !running.load(Ordering::SeqCst) {
@@ -362,6 +385,14 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
                     }
                 }
                 Err(err) => tracing::error!(error = %err, "Alert evaluation failed"),
+            }
+        }
+
+        if last_fw_reconcile.elapsed() >= fw_reconcile_interval {
+            last_fw_reconcile = Instant::now();
+            let rep = fw.reconcile_and_expire(&mut db, now_utc_secs());
+            if rep.recreated > 0 || rep.expired > 0 || !rep.drift.is_empty() || rep.last_error.is_some() {
+                tracing::info!(?rep, "Periodic firewall reconciliation");
             }
         }
 

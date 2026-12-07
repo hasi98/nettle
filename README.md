@@ -26,4 +26,17 @@ UI design mockups live in `Docs/ui/`.
 
 ## Local API Boundary & Token Tradeoff
 
-The local HTTP/WS API (`127.0.0.1:47821`) authenticates callers with `%ProgramData%\Nettle\api.token` (readable by Interactive Users so the unprivileged Tauri UI can connect) and rejects requests with an `Origin` header or unexpected `Host` header. Because any local process running as the logged-in user can read `api.token`, Layer 5's state-changing endpoints are strictly scoped to alert metadata (`read`, `dismiss`, `mute`, `alert_settings`, `learning/reset`, and `ui/seen`) and never touch system or firewall state.
+The local HTTP/WS API (`127.0.0.1:47821`) authenticates callers with `%ProgramData%\Nettle\api.token` (readable by Interactive Users so the unprivileged Tauri UI can connect) and rejects requests with an `Origin` header or unexpected `Host` header. Because any local process running as the logged-in user can read `api.token`, firewall write endpoints (`POST/PATCH/DELETE /v1/firewall/...`) additionally look up the TCP client PID via `GetExtendedTcpTable` and accept only the Nettle UI executable (`nettle-ui.exe` / `ui.exe`), rate-limited to 20 changes/minute and audited in `fw_log`. This client-process check is a **speed bump, not a security boundary** against malware running as the same user (which can spoof or inject into the UI process).
+
+## Firewall Panic & Manual Recovery
+
+If a firewall rule ever blocks something unexpected:
+- **UI**: Click the red **Remove all Nettle rules** button in the **Firewall** tab (or **Panic: Remove all Nettle rules** in the system tray menu).
+- **CLI (no DB/API required, elevated Administrator)**:
+  ```powershell
+  nettle-service panic
+  ```
+- **Manual Windows fallback**: Open `wf.msc` and delete rules in the **Nettle** group, or run in an elevated PowerShell:
+  ```powershell
+  Remove-NetFirewallRule -Group "Nettle"
+  ```
