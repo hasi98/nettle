@@ -188,12 +188,23 @@ pub fn install_service() -> Result<(), String> {
         account_password: None,
     };
 
-    let service = manager
-        .create_service(
-            &service_info,
-            ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
-        )
-        .map_err(|e| format!("Failed to create service '{SERVICE_NAME}': {e}"))?;
+    let service = match manager.open_service(
+        SERVICE_NAME,
+        ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+    ) {
+        Ok(existing) => {
+            existing
+                .change_config(&service_info)
+                .map_err(|e| format!("Failed to update service '{SERVICE_NAME}': {e}"))?;
+            existing
+        }
+        Err(_) => manager
+            .create_service(
+                &service_info,
+                ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+            )
+            .map_err(|e| format!("Failed to create service '{SERVICE_NAME}': {e}"))?,
+    };
 
     let _ = service.set_description(SERVICE_DESCRIPTION);
 
