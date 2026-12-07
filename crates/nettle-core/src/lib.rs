@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod aggregator;
+pub mod alerts;
 pub mod app_id;
 pub mod batcher;
 pub mod capture;

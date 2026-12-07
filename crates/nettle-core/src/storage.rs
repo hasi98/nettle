@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
 use crate::config::{RetentionConfig, StorageConfig};
@@ -100,6 +100,49 @@ CREATE TABLE app_domains (
 );
 CREATE INDEX idx_app_domains_day_ts ON app_domains(day_ts);
 CREATE INDEX idx_app_domains_app_day ON app_domains(app_id, day_ts);
+"#;
+
+const MIGRATION_V3_SQL: &str = r#"
+ALTER TABLE apps ADD COLUMN known_since INTEGER;
+UPDATE apps SET known_since = unixepoch('now') WHERE known_since IS NULL;
+
+CREATE TABLE alerts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL CHECK (kind IN ('first-app', 'new-hosts', 'spike')),
+    severity     TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'high')),
+    app_id       INTEGER REFERENCES apps(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    data_json    TEXT NOT NULL DEFAULT '{}',
+    dedupe_key   TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    read_at      INTEGER,
+    dismissed_at INTEGER
+);
+CREATE UNIQUE INDEX idx_alerts_dedupe_key ON alerts(dedupe_key);
+CREATE INDEX idx_alerts_created_at ON alerts(created_at);
+CREATE INDEX idx_alerts_unread ON alerts(read_at, dismissed_at, created_at);
+
+CREATE TABLE alert_settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE app_alert_prefs (
+    app_id     INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+    muted      INTEGER NOT NULL DEFAULT 0 CHECK (muted IN (0, 1)),
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+INSERT OR IGNORE INTO meta (key, value, updated_at)
+VALUES ('baseline_started_at', CAST(unixepoch('now') AS TEXT), unixepoch('now'));
 "#;
 
 pub fn normalize_ip(ip: IpAddr) -> String {
@@ -235,6 +278,7 @@ pub struct MaintenanceStats {
     pub pruned_connections: usize,
     pub pruned_app_domains: usize,
     pub pruned_hosts: usize,
+    pub pruned_alerts: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +418,139 @@ pub struct CountryOrNetworkRow {
     pub label: String,
     pub bytes_down: u64,
     pub bytes_up: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertRow {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub app_id: Option<i64>,
+    pub app_name: Option<String>,
+    pub exe_path: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub data_json: String,
+    pub dedupe_key: String,
+    pub created_at: i64,
+    pub read_at: Option<i64>,
+    pub dismissed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AlertQuery {
+    pub since: Option<i64>,
+    pub unread_only: bool,
+    pub kind: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AlertSettings {
+    pub history_first_app: bool,
+    pub history_new_hosts: bool,
+    pub history_spike: bool,
+    pub toast_first_app: bool,
+    pub toast_new_hosts: bool,
+    pub toast_spike: bool,
+    pub first_app_min_bytes: u64,
+    pub first_app_debounce_secs: i64,
+    pub new_host_baseline_days: i64,
+    pub new_host_seen_window_days: i64,
+    pub spike_multiplier: f64,
+    pub spike_min_down_bytes: u64,
+    pub spike_min_up_bytes: u64,
+    pub spike_min_history_days: i64,
+}
+
+impl Default for AlertSettings {
+    fn default() -> Self {
+        Self {
+            history_first_app: true,
+            history_new_hosts: true,
+            history_spike: true,
+            toast_first_app: true,
+            toast_new_hosts: false,
+            toast_spike: true,
+            first_app_min_bytes: 10 * 1024,
+            first_app_debounce_secs: 60,
+            new_host_baseline_days: 7,
+            new_host_seen_window_days: 30,
+            spike_multiplier: 5.0,
+            spike_min_down_bytes: 200 * 1024 * 1024,
+            spike_min_up_bytes: 50 * 1024 * 1024,
+            spike_min_history_days: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppAlertPrefRow {
+    pub app_id: i64,
+    pub app_name: String,
+    pub exe_path: String,
+    pub muted: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwayTopApp {
+    pub app_id: i64,
+    pub name: String,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwaySummary {
+    pub since_ts: i64,
+    pub until_ts: i64,
+    pub total_down: u64,
+    pub total_up: u64,
+    pub top_apps: Vec<AwayTopApp>,
+    pub new_apps_count: usize,
+    pub alerts_info: usize,
+    pub alerts_warning: usize,
+    pub alerts_high: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NewAppHostInfo {
+    pub host: String,
+    pub country_code: Option<String>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAppCandidate {
+    pub app_id: i64,
+    pub name: String,
+    pub exe_path: String,
+    pub sha256: Option<String>,
+    pub first_seen: i64,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+    pub sample_hosts: Vec<NewAppHostInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewHostCandidate {
+    pub app_id: i64,
+    pub app_name: String,
+    pub exe_path: String,
+    pub new_hosts: Vec<String>,
+    pub prev_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpikeCandidate {
+    pub app_id: Option<i64>,
+    pub app_name: String,
+    pub exe_path: Option<String>,
+    pub down_10m: u64,
+    pub up_10m: u64,
+    pub p95_down_10m: Option<u64>,
+    pub p95_up_10m: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -866,6 +1043,11 @@ impl Database {
             "DELETE FROM hosts WHERE expires_at < ?1",
             params![cutoff_hosts],
         )?;
+        let cutoff_alerts = now_utc - retention.alerts_days * 86400;
+        let pruned_alerts = tx.execute(
+            "DELETE FROM alerts WHERE created_at < ?1",
+            params![cutoff_alerts],
+        )?;
 
         tx.commit()?;
 
@@ -877,6 +1059,7 @@ impl Database {
             pruned_connections,
             pruned_app_domains,
             pruned_hosts,
+            pruned_alerts,
         })
     }
 
@@ -1225,6 +1408,770 @@ impl Database {
         };
         Ok(rows)
     }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str, now_utc: i64) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, now_utc],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_learning_period(&self, now_utc: i64) -> Result<(), StorageError> {
+        self.set_meta("baseline_started_at", &now_utc.to_string(), now_utc)?;
+        self.conn.execute(
+            "UPDATE apps SET known_since = ?1 WHERE known_since IS NULL",
+            params![now_utc],
+        )?;
+        Ok(())
+    }
+
+    pub fn read_alert_settings(&self) -> Result<AlertSettings, StorageError> {
+        let mut settings = AlertSettings::default();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM alert_settings")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (k, v) = row?;
+            match k.as_str() {
+                "history_first_app" => {
+                    if let Ok(b) = v.parse() {
+                        settings.history_first_app = b;
+                    }
+                }
+                "history_new_hosts" => {
+                    if let Ok(b) = v.parse() {
+                        settings.history_new_hosts = b;
+                    }
+                }
+                "history_spike" => {
+                    if let Ok(b) = v.parse() {
+                        settings.history_spike = b;
+                    }
+                }
+                "toast_first_app" => {
+                    if let Ok(b) = v.parse() {
+                        settings.toast_first_app = b;
+                    }
+                }
+                "toast_new_hosts" => {
+                    if let Ok(b) = v.parse() {
+                        settings.toast_new_hosts = b;
+                    }
+                }
+                "toast_spike" => {
+                    if let Ok(b) = v.parse() {
+                        settings.toast_spike = b;
+                    }
+                }
+                "first_app_min_bytes" => {
+                    if let Ok(n) = v.parse() {
+                        settings.first_app_min_bytes = n;
+                    }
+                }
+                "first_app_debounce_secs" => {
+                    if let Ok(n) = v.parse() {
+                        settings.first_app_debounce_secs = n;
+                    }
+                }
+                "new_host_baseline_days" => {
+                    if let Ok(n) = v.parse() {
+                        settings.new_host_baseline_days = n;
+                    }
+                }
+                "new_host_seen_window_days" => {
+                    if let Ok(n) = v.parse() {
+                        settings.new_host_seen_window_days = n;
+                    }
+                }
+                "spike_multiplier" => {
+                    if let Ok(n) = v.parse() {
+                        settings.spike_multiplier = n;
+                    }
+                }
+                "spike_min_down_bytes" => {
+                    if let Ok(n) = v.parse() {
+                        settings.spike_min_down_bytes = n;
+                    }
+                }
+                "spike_min_up_bytes" => {
+                    if let Ok(n) = v.parse() {
+                        settings.spike_min_up_bytes = n;
+                    }
+                }
+                "spike_min_history_days" => {
+                    if let Ok(n) = v.parse() {
+                        settings.spike_min_history_days = n;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn write_alert_settings(
+        &mut self,
+        s: &AlertSettings,
+        now_utc: i64,
+    ) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        let pairs: [(&str, String); 14] = [
+            ("history_first_app", s.history_first_app.to_string()),
+            ("history_new_hosts", s.history_new_hosts.to_string()),
+            ("history_spike", s.history_spike.to_string()),
+            ("toast_first_app", s.toast_first_app.to_string()),
+            ("toast_new_hosts", s.toast_new_hosts.to_string()),
+            ("toast_spike", s.toast_spike.to_string()),
+            ("first_app_min_bytes", s.first_app_min_bytes.to_string()),
+            (
+                "first_app_debounce_secs",
+                s.first_app_debounce_secs.to_string(),
+            ),
+            (
+                "new_host_baseline_days",
+                s.new_host_baseline_days.to_string(),
+            ),
+            (
+                "new_host_seen_window_days",
+                s.new_host_seen_window_days.to_string(),
+            ),
+            ("spike_multiplier", s.spike_multiplier.to_string()),
+            ("spike_min_down_bytes", s.spike_min_down_bytes.to_string()),
+            ("spike_min_up_bytes", s.spike_min_up_bytes.to_string()),
+            (
+                "spike_min_history_days",
+                s.spike_min_history_days.to_string(),
+            ),
+        ];
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO alert_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )?;
+            for (k, v) in &pairs {
+                stmt.execute(params![k, v, now_utc])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn is_app_muted(&self, app_id: i64) -> Result<bool, StorageError> {
+        let muted: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT muted FROM app_alert_prefs WHERE app_id = ?1",
+                params![app_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(muted.unwrap_or(0) != 0)
+    }
+
+    pub fn set_app_muted(
+        &self,
+        app_id: i64,
+        muted: bool,
+        now_utc: i64,
+    ) -> Result<bool, StorageError> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row("SELECT id FROM apps WHERE id = ?1", params![app_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "INSERT INTO app_alert_prefs (app_id, muted, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(app_id) DO UPDATE SET muted = excluded.muted, updated_at = excluded.updated_at",
+            params![app_id, if muted { 1i64 } else { 0i64 }, now_utc],
+        )?;
+        Ok(true)
+    }
+
+    pub fn read_app_alert_prefs(&self) -> Result<Vec<AppAlertPrefRow>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.app_id, a.name, a.exe_path, p.muted, p.updated_at
+             FROM app_alert_prefs p
+             JOIN apps a ON a.id = p.app_id
+             WHERE p.muted = 1
+             ORDER BY a.name ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AppAlertPrefRow {
+                    app_id: r.get(0)?,
+                    app_name: r.get(1)?,
+                    exe_path: r.get(2)?,
+                    muted: r.get::<_, i64>(3)? != 0,
+                    updated_at: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_alert_if_new(
+        &self,
+        kind: &str,
+        severity: &str,
+        app_id: Option<i64>,
+        title: &str,
+        body: &str,
+        data_json: &str,
+        dedupe_key: &str,
+        created_at: i64,
+    ) -> Result<Option<AlertRow>, StorageError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO alerts (kind, severity, app_id, title, body, data_json, dedupe_key, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(dedupe_key) DO NOTHING",
+            params![kind, severity, app_id, title, body, data_json, dedupe_key, created_at],
+        )?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        let id = self.conn.last_insert_rowid();
+        self.read_alert_by_id(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_spike_alert(
+        &self,
+        severity: &str,
+        app_id: Option<i64>,
+        title: &str,
+        body: &str,
+        data_json: &str,
+        dedupe_key: &str,
+        created_at: i64,
+    ) -> Result<(AlertRow, bool), StorageError> {
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM alerts WHERE dedupe_key = ?1",
+                params![dedupe_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            self.conn.execute(
+                "UPDATE alerts SET title = ?1, body = ?2, data_json = ?3 WHERE id = ?4",
+                params![title, body, data_json, id],
+            )?;
+            let row = self.read_alert_by_id(id)?.ok_or_else(|| {
+                StorageError::Sqlite(rusqlite::Error::QueryReturnedNoRows)
+            })?;
+            Ok((row, false))
+        } else {
+            self.conn.execute(
+                "INSERT INTO alerts (kind, severity, app_id, title, body, data_json, dedupe_key, created_at)
+                 VALUES ('spike', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![severity, app_id, title, body, data_json, dedupe_key, created_at],
+            )?;
+            let id = self.conn.last_insert_rowid();
+            let row = self.read_alert_by_id(id)?.ok_or_else(|| {
+                StorageError::Sqlite(rusqlite::Error::QueryReturnedNoRows)
+            })?;
+            Ok((row, true))
+        }
+    }
+
+    pub fn read_alert_by_id(&self, id: i64) -> Result<Option<AlertRow>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT al.id, al.kind, al.severity, al.app_id, a.name, a.exe_path,
+                        al.title, al.body, al.data_json, al.dedupe_key, al.created_at,
+                        al.read_at, al.dismissed_at
+                 FROM alerts al
+                 LEFT JOIN apps a ON a.id = al.app_id
+                 WHERE al.id = ?1",
+                params![id],
+                |r| {
+                    Ok(AlertRow {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        severity: r.get(2)?,
+                        app_id: r.get(3)?,
+                        app_name: r.get(4)?,
+                        exe_path: r.get(5)?,
+                        title: r.get(6)?,
+                        body: r.get(7)?,
+                        data_json: r.get(8)?,
+                        dedupe_key: r.get(9)?,
+                        created_at: r.get(10)?,
+                        read_at: r.get(11)?,
+                        dismissed_at: r.get(12)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn read_alerts(&self, query: &AlertQuery) -> Result<Vec<AlertRow>, StorageError> {
+        let limit = if query.limit == 0 {
+            100usize
+        } else {
+            query.limit.min(500)
+        } as i64;
+        let since = query.since.unwrap_or(0);
+        let unread_flag = if query.unread_only { 1i64 } else { 0i64 };
+        let kind_filter = query.kind.as_deref().unwrap_or("");
+
+        let mut stmt = self.conn.prepare(
+            "SELECT al.id, al.kind, al.severity, al.app_id, a.name, a.exe_path,
+                    al.title, al.body, al.data_json, al.dedupe_key, al.created_at,
+                    al.read_at, al.dismissed_at
+             FROM alerts al
+             LEFT JOIN apps a ON a.id = al.app_id
+             WHERE al.dismissed_at IS NULL
+               AND al.created_at >= ?1
+               AND (?2 = 0 OR al.read_at IS NULL)
+               AND (?3 = '' OR al.kind = ?3)
+             ORDER BY al.created_at DESC, al.id DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt
+            .query_map(params![since, unread_flag, kind_filter, limit], |r| {
+                Ok(AlertRow {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    severity: r.get(2)?,
+                    app_id: r.get(3)?,
+                    app_name: r.get(4)?,
+                    exe_path: r.get(5)?,
+                    title: r.get(6)?,
+                    body: r.get(7)?,
+                    data_json: r.get(8)?,
+                    dedupe_key: r.get(9)?,
+                    created_at: r.get(10)?,
+                    read_at: r.get(11)?,
+                    dismissed_at: r.get(12)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn unread_alert_count(&self) -> Result<usize, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM alerts WHERE dismissed_at IS NULL AND read_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn mark_alert_read(&self, id: i64, now_utc: i64) -> Result<bool, StorageError> {
+        let changed = self.conn.execute(
+            "UPDATE alerts SET read_at = COALESCE(read_at, ?1) WHERE id = ?2",
+            params![now_utc, id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn dismiss_alert(&self, id: i64, now_utc: i64) -> Result<bool, StorageError> {
+        let changed = self.conn.execute(
+            "UPDATE alerts SET dismissed_at = COALESCE(dismissed_at, ?1), read_at = COALESCE(read_at, ?1) WHERE id = ?2",
+            params![now_utc, id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn mark_app_known(&self, app_id: i64, now_utc: i64) -> Result<(), StorageError> {
+        self.conn.execute(
+            "UPDATE apps SET known_since = COALESCE(known_since, ?1) WHERE id = ?2",
+            params![now_utc, app_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn read_away_summary(&self, since_ts: i64, until_ts: i64) -> Result<AwaySummary, StorageError> {
+        let (total_down, total_up): (u64, u64) = self.conn.query_row(
+            "SELECT COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0)
+             FROM (
+                 SELECT bytes_down, bytes_up FROM usage_1m WHERE minute_ts >= ?1 AND minute_ts <= ?2
+                 UNION ALL
+                 SELECT bytes_down, bytes_up FROM usage_1h
+                 WHERE hour_ts >= ?1 AND hour_ts <= ?2
+                   AND hour_ts < COALESCE((SELECT MIN(minute_ts) FROM usage_1m), ?2 + 1)
+             )",
+            params![since_ts, until_ts],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u64,
+                    r.get::<_, i64>(1)?.max(0) as u64,
+                ))
+            },
+        )?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT u.app_id, a.name, SUM(u.bytes_down) AS down_b, SUM(u.bytes_up) AS up_b
+             FROM (
+                 SELECT app_id, bytes_down, bytes_up FROM usage_1m WHERE minute_ts >= ?1 AND minute_ts <= ?2
+                 UNION ALL
+                 SELECT app_id, bytes_down, bytes_up FROM usage_1h
+                 WHERE hour_ts >= ?1 AND hour_ts <= ?2
+                   AND hour_ts < COALESCE((SELECT MIN(minute_ts) FROM usage_1m), ?2 + 1)
+             ) u
+             JOIN apps a ON a.id = u.app_id
+             GROUP BY u.app_id
+             ORDER BY (down_b + up_b) DESC
+             LIMIT 3",
+        )?;
+        let top_apps = stmt
+            .query_map(params![since_ts, until_ts], |r| {
+                Ok(AwayTopApp {
+                    app_id: r.get(0)?,
+                    name: r.get(1)?,
+                    bytes_down: r.get::<_, i64>(2)?.max(0) as u64,
+                    bytes_up: r.get::<_, i64>(3)?.max(0) as u64,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let new_apps_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM apps WHERE first_seen >= ?1 AND first_seen <= ?2",
+            params![since_ts, until_ts],
+            |r| r.get(0),
+        )?;
+
+        let (mut info, mut warning, mut high) = (0usize, 0usize, 0usize);
+        let mut astmt = self.conn.prepare(
+            "SELECT severity, COUNT(*) FROM alerts
+             WHERE dismissed_at IS NULL AND created_at >= ?1 AND created_at <= ?2
+             GROUP BY severity",
+        )?;
+        let arows = astmt.query_map(params![since_ts, until_ts], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in arows {
+            let (sev, cnt) = row?;
+            let n = cnt.max(0) as usize;
+            match sev.as_str() {
+                "info" => info = n,
+                "warning" => warning = n,
+                "high" => high = n,
+                _ => {}
+            }
+        }
+
+        Ok(AwaySummary {
+            since_ts,
+            until_ts,
+            total_down,
+            total_up,
+            top_apps,
+            new_apps_count: new_apps_count.max(0) as usize,
+            alerts_info: info,
+            alerts_warning: warning,
+            alerts_high: high,
+        })
+    }
+
+    pub fn read_new_app_candidates(
+        &self,
+        now_utc: i64,
+        debounce_secs: i64,
+        min_bytes: u64,
+    ) -> Result<Vec<NewAppCandidate>, StorageError> {
+        let debounce_cutoff = now_utc - debounce_secs;
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.name, a.exe_path, a.sha256, a.first_seen,
+                    COALESCE((SELECT SUM(bytes_down) FROM usage_1m WHERE app_id = a.id), 0),
+                    COALESCE((SELECT SUM(bytes_up) FROM usage_1m WHERE app_id = a.id), 0)
+             FROM apps a
+             WHERE a.known_since IS NULL
+               AND a.first_seen <= ?1
+             ORDER BY a.first_seen ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![debounce_cutoff], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?.max(0) as u64,
+                    r.get::<_, i64>(6)?.max(0) as u64,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::new();
+        for (app_id, name, exe_path, sha256, first_seen, bytes_down, bytes_up) in rows {
+            if bytes_down + bytes_up < min_bytes {
+                continue;
+            }
+            let mut hstmt = self.conn.prepare(
+                "SELECT COALESCE(c.domain, h.domain, c.remote_addr) AS host,
+                        h.country_code,
+                        SUM(c.bytes_down + c.bytes_up) AS total_b
+                 FROM connections c
+                 LEFT JOIN hosts h ON h.ip = c.remote_addr
+                 WHERE c.app_id = ?1
+                 GROUP BY host, h.country_code
+                 ORDER BY total_b DESC
+                 LIMIT 5",
+            )?;
+            let sample_hosts = hstmt
+                .query_map(params![app_id], |r| {
+                    Ok(NewAppHostInfo {
+                        host: r.get(0)?,
+                        country_code: r.get(1)?,
+                        bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            out.push(NewAppCandidate {
+                app_id,
+                name,
+                exe_path,
+                sha256,
+                first_seen,
+                bytes_down,
+                bytes_up,
+                sample_hosts,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn read_new_host_candidates(
+        &self,
+        day_ts: i64,
+        baseline_cutoff_ts: i64,
+        seen_window_cutoff_day_ts: i64,
+    ) -> Result<Vec<NewHostCandidate>, StorageError> {
+        let mut apps_stmt = self.conn.prepare(
+            "SELECT id, name, exe_path FROM apps
+             WHERE known_since IS NOT NULL
+               AND first_seen <= ?1",
+        )?;
+        let apps = apps_stmt
+            .query_map(params![baseline_cutoff_ts], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::new();
+        for (app_id, app_name, exe_path) in apps {
+            let mut dstmt = self.conn.prepare(
+                "SELECT DISTINCT d.domain
+                 FROM app_domains d
+                 WHERE d.app_id = ?1
+                   AND d.day_ts = ?2
+                   AND d.domain <> '*other*'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM app_domains prev
+                       WHERE prev.app_id = ?1 AND prev.day_ts < ?2 AND prev.domain = d.domain
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM app_domains any_app
+                       WHERE any_app.day_ts >= ?3 AND any_app.day_ts < ?2 AND any_app.domain = d.domain
+                   )",
+            )?;
+            let mut new_hosts = dstmt
+                .query_map(
+                    params![app_id, day_ts, seen_window_cutoff_day_ts],
+                    |r| r.get::<_, String>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            // Also include un-resolved remote IPs seen today that have no domain and weren't seen in the last 30 days.
+            let mut istmt = self.conn.prepare(
+                "SELECT DISTINCT c.remote_addr
+                 FROM connections c
+                 LEFT JOIN hosts h ON h.ip = c.remote_addr
+                 WHERE c.app_id = ?1
+                   AND c.day_ts = ?2
+                   AND c.remote_addr <> 'other'
+                   AND COALESCE(c.domain, h.domain) IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM connections prev
+                       WHERE prev.app_id = ?1 AND prev.day_ts < ?2 AND prev.remote_addr = c.remote_addr
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM connections any_app
+                       WHERE any_app.day_ts >= ?3 AND any_app.day_ts < ?2 AND any_app.remote_addr = c.remote_addr
+                   )",
+            )?;
+            let new_ips = istmt
+                .query_map(
+                    params![app_id, day_ts, seen_window_cutoff_day_ts],
+                    |r| r.get::<_, String>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            new_hosts.extend(new_ips);
+
+            if new_hosts.is_empty() {
+                continue;
+            }
+
+            let mut pstmt = self.conn.prepare(
+                "SELECT DISTINCT domain FROM app_domains
+                 WHERE app_id = ?1 AND day_ts < ?2 AND domain <> '*other*'",
+            )?;
+            let prev_domains = pstmt
+                .query_map(params![app_id, day_ts], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            out.push(NewHostCandidate {
+                app_id,
+                app_name,
+                exe_path,
+                new_hosts,
+                prev_domains,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn read_spike_candidates(
+        &self,
+        now_utc: i64,
+        min_history_days: i64,
+    ) -> Result<Vec<SpikeCandidate>, StorageError> {
+        let win_end = (now_utc / 60) * 60;
+        let win_start = win_end - 9 * 60;
+        let current_hour = now_utc.div_euclid(3600) * 3600;
+        let history_cutoff = now_utc - 30 * 86400;
+        let min_oldest_ts = now_utc - min_history_days * 86400;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT u.app_id, a.name, a.exe_path, a.first_seen,
+                    SUM(u.bytes_down) AS down_10m, SUM(u.bytes_up) AS up_10m
+             FROM usage_1m u
+             JOIN apps a ON a.id = u.app_id
+             WHERE u.minute_ts >= ?1 AND u.minute_ts <= ?2
+             GROUP BY u.app_id",
+        )?;
+        let rows = stmt
+            .query_map(params![win_start, win_end], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?.max(0) as u64,
+                    r.get::<_, i64>(5)?.max(0) as u64,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::new();
+        let mut total_down_10m = 0u64;
+        let mut total_up_10m = 0u64;
+
+        for (app_id, app_name, exe_path, first_seen, down_10m, up_10m) in rows {
+            total_down_10m = total_down_10m.saturating_add(down_10m);
+            total_up_10m = total_up_10m.saturating_add(up_10m);
+
+            let (p95_down_10m, p95_up_10m) = if first_seen <= min_oldest_ts {
+                let mut hstmt = self.conn.prepare(
+                    "SELECT bytes_down, bytes_up FROM usage_1h
+                     WHERE app_id = ?1 AND hour_ts >= ?2 AND hour_ts < ?3",
+                )?;
+                let mut downs = Vec::new();
+                let mut ups = Vec::new();
+                let hrows = hstmt.query_map(
+                    params![app_id, history_cutoff, current_hour],
+                    |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64)),
+                )?;
+                for hr in hrows {
+                    let (d, u) = hr?;
+                    downs.push(d / 6);
+                    ups.push(u / 6);
+                }
+                (percentile_95(&mut downs), percentile_95(&mut ups))
+            } else {
+                (None, None)
+            };
+
+            out.push(SpikeCandidate {
+                app_id: Some(app_id),
+                app_name,
+                exe_path: Some(exe_path),
+                down_10m,
+                up_10m,
+                p95_down_10m,
+                p95_up_10m,
+            });
+        }
+
+        // Total-network candidate.
+        let oldest_any: Option<i64> = self
+            .conn
+            .query_row("SELECT MIN(first_seen) FROM apps", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let (total_p95_down, total_p95_up) = match oldest_any {
+            Some(oldest) if oldest <= min_oldest_ts => {
+                let mut hstmt = self.conn.prepare(
+                    "SELECT SUM(bytes_down), SUM(bytes_up) FROM usage_1h
+                     WHERE hour_ts >= ?1 AND hour_ts < ?2
+                     GROUP BY hour_ts",
+                )?;
+                let mut downs = Vec::new();
+                let mut ups = Vec::new();
+                let hrows = hstmt.query_map(params![history_cutoff, current_hour], |r| {
+                    Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64))
+                })?;
+                for hr in hrows {
+                    let (d, u) = hr?;
+                    downs.push(d / 6);
+                    ups.push(u / 6);
+                }
+                (percentile_95(&mut downs), percentile_95(&mut ups))
+            }
+            _ => (None, None),
+        };
+        out.push(SpikeCandidate {
+            app_id: None,
+            app_name: "Total network".to_string(),
+            exe_path: None,
+            down_10m: total_down_10m,
+            up_10m: total_up_10m,
+            p95_down_10m: total_p95_down,
+            p95_up_10m: total_p95_up,
+        });
+
+        Ok(out)
+    }
+}
+
+fn percentile_95(values: &mut [u64]) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let idx = ((values.len() as f64) * 0.95).ceil() as usize;
+    let clamped = idx.saturating_sub(1).min(values.len() - 1);
+    Some(values[clamped])
 }
 
 fn configure_connection(conn: &Connection, is_file: bool) -> Result<(), StorageError> {
@@ -1248,6 +2195,13 @@ fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V2_SQL)?;
         tx.pragma_update(None, "user_version", 2i64)?;
+        tx.commit()?;
+    }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V3_SQL)?;
+        tx.pragma_update(None, "user_version", 3i64)?;
         tx.commit()?;
     }
     Ok(())
@@ -1472,6 +2426,7 @@ mod tests {
             usage_1m_days: 7,
             usage_1h_days: 365,
             connections_days: 30,
+            ..RetentionConfig::default()
         };
 
         let now = 1_800_000_000i64;
@@ -1678,7 +2633,7 @@ mod tests {
             .connection()
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 2);
+        assert!(ver >= 2);
 
         let conns = db.read_connections(1, None, 100).unwrap();
         assert_eq!(conns.len(), 1);
@@ -1746,5 +2701,105 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM hosts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remaining, 1);
+    }
+
+    #[test]
+    fn migrate_v2_to_v3_snapshots_existing_apps_and_preserves_data() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure_connection(&conn, false).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(MIGRATION_V1_SQL).unwrap();
+            tx.execute_batch(MIGRATION_V2_SQL).unwrap();
+            tx.execute(
+                "INSERT INTO apps (exe_path, name, first_seen, last_seen)
+                 VALUES ('C:\\app.exe', 'app.exe', 1000, 2000)",
+                [],
+            )
+            .unwrap();
+            tx.pragma_update(None, "user_version", 2i64).unwrap();
+            tx.commit().unwrap();
+        }
+
+        migrate(&mut conn).unwrap();
+        let ver: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 3);
+
+        let known_since: Option<i64> = conn
+            .query_row(
+                "SELECT known_since FROM apps WHERE exe_path = 'C:\\app.exe'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(known_since.is_some());
+
+        let baseline: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'baseline_started_at'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(baseline.parse::<i64>().is_ok());
+    }
+
+    #[test]
+    fn alert_dedupe_and_90_day_pruning() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+
+        let first = db
+            .insert_alert_if_new(
+                "first-app",
+                "warning",
+                None,
+                "New app",
+                "Body",
+                "{}",
+                "first-app:1",
+                now - 95 * 86400,
+            )
+            .unwrap();
+        assert!(first.is_some());
+
+        let dup = db
+            .insert_alert_if_new(
+                "first-app",
+                "warning",
+                None,
+                "New app",
+                "Body",
+                "{}",
+                "first-app:1",
+                now,
+            )
+            .unwrap();
+        assert!(dup.is_none());
+
+        let recent = db
+            .insert_alert_if_new(
+                "spike",
+                "high",
+                None,
+                "Spike",
+                "Body",
+                "{}",
+                "spike:total:up:100",
+                now - 10 * 86400,
+            )
+            .unwrap();
+        assert!(recent.is_some());
+
+        let stats = db
+            .run_maintenance(now, 0, &RetentionConfig::default())
+            .unwrap();
+        assert_eq!(stats.pruned_alerts, 1);
+
+        let alerts = db.read_alerts(&AlertQuery::default()).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].dedupe_key, "spike:total:up:100");
     }
 }
