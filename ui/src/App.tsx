@@ -136,6 +136,7 @@ function MainApp() {
       setStatus(s);
       setApps(a);
       setAlertsResp(al);
+      setConnState({ kind: "connected" });
       void refreshFirewall();
     } catch {
       // Connection-state listener updates the banner.
@@ -157,6 +158,7 @@ function MainApp() {
 
     const unlistenTick = listen<LiveTick>("nettle:live-tick", (ev) => {
       const tick = ev.payload;
+      setConnState((prev) => (prev.kind === "connected" ? prev : { kind: "connected" }));
       setLatestTick(tick);
       setApps((prev) => {
         const byExe = new Map<string, AppSummary>();
