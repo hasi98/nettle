@@ -121,4 +121,75 @@ export interface UiSettings {
   window_vibrancy: boolean;
   reverse_dns_enabled: boolean;
   geoip_auto_download: boolean;
+  autostart_prompted: boolean;
+}
+
+export type AlertKind = "first-app" | "new-hosts" | "spike";
+export type AlertSeverity = "info" | "warning" | "high";
+
+export interface AlertRow {
+  id: number;
+  kind: AlertKind;
+  severity: AlertSeverity;
+  app_id: number | null;
+  app_name: string | null;
+  exe_path: string | null;
+  title: string;
+  body: string;
+  data_json: string;
+  dedupe_key: string;
+  created_at: number;
+  read_at: number | null;
+  dismissed_at: number | null;
+}
+
+export interface AlertsResponse {
+  alerts: AlertRow[];
+  unread_count: number;
+  baseline_started_at: number;
+  baseline_ends_at: number;
+}
+
+export interface AlertSettings {
+  history_first_app: boolean;
+  history_new_hosts: boolean;
+  history_spike: boolean;
+  toast_first_app: boolean;
+  toast_new_hosts: boolean;
+  toast_spike: boolean;
+  first_app_min_bytes: number;
+  first_app_debounce_secs: number;
+  new_host_baseline_days: number;
+  new_host_seen_window_days: number;
+  spike_multiplier: number;
+  spike_min_down_bytes: number;
+  spike_min_up_bytes: number;
+  spike_min_history_days: number;
+}
+
+export interface AppAlertPrefRow {
+  app_id: number;
+  app_name: string;
+  exe_path: string;
+  muted: boolean;
+  updated_at: number;
+}
+
+export interface AwayTopApp {
+  app_id: number;
+  name: string;
+  bytes_down: number;
+  bytes_up: number;
+}
+
+export interface AwaySummary {
+  since_ts: number;
+  until_ts: number;
+  total_down: number;
+  total_up: number;
+  top_apps: AwayTopApp[];
+  new_apps_count: number;
+  alerts_info: number;
+  alerts_warning: number;
+  alerts_high: number;
 }

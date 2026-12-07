@@ -27,12 +27,14 @@ export function TopBar({
   connState,
   status,
   demoMode,
+  unreadAlerts = 0,
 }: {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   connState: ConnectionStateEvent;
   status: ServiceStatus | null;
   demoMode: boolean;
+  unreadAlerts?: number;
 }) {
   const isConnected = connState.kind === "connected";
   const statusLabel = demoMode
@@ -80,7 +82,20 @@ export function TopBar({
                   : { color: "var(--text-secondary)" }
               }
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              {tab.id === "alerts" && unreadAlerts > 0 && (
+                <span
+                  className="ml-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-semibold tabular-nums"
+                  style={{
+                    backgroundColor: active
+                      ? "color-mix(in srgb, var(--on-accent) 22%, transparent)"
+                      : "color-mix(in srgb, var(--accent) 25%, transparent)",
+                    color: active ? "var(--on-accent)" : "var(--accent-text)",
+                  }}
+                >
+                  {unreadAlerts}
+                </span>
+              )}
             </button>
           );
         })}

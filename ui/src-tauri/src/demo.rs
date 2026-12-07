@@ -2,10 +2,12 @@
 
 //! Development-only fake data generator activated by `NETTLE_UI_DEMO=1` in debug builds.
 
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::service_client::{
-    AppDomainRow, AppSummary, AppUsageSeries, ConnectionRow, EnrichmentStatus, GeoIpStatus,
+    AlertRow, AlertSettings, AlertsResponse, AppAlertPrefRow, AppDomainRow, AppSummary,
+    AppUsageSeries, AwaySummary, AwayTopApp, ConnectionRow, EnrichmentStatus, GeoIpStatus,
     GroupRow, LiveAppRate, LiveTick, ServiceStatus, UsagePoint, UsageResponse,
 };
 
@@ -338,6 +340,195 @@ pub fn demo_enrichment_status() -> EnrichmentStatus {
         rdns_cache_size: 42,
         dns_cache_size: 128,
         dropped_lookups: 0,
+    }
+}
+
+fn demo_alerts_store() -> &'static Mutex<Vec<AlertRow>> {
+    static STORE: OnceLock<Mutex<Vec<AlertRow>>> = OnceLock::new();
+    STORE.get_or_init(|| {
+        let now = now_secs();
+        Mutex::new(vec![
+            AlertRow {
+                id: 1,
+                kind: "spike".to_string(),
+                severity: "high".to_string(),
+                app_id: Some(3),
+                app_name: Some("Docker Desktop".to_string()),
+                exe_path: Some(r"C:\Program Files\Docker\Docker\Docker Desktop.exe".to_string()),
+                title: "Docker Desktop upload spike (84.2 MB)".to_string(),
+                body: "Docker Desktop transferred 84.2 MB upload in the last 10 minutes (typical 95th percentile: 6.4 MB).".to_string(),
+                data_json: serde_json::json!({
+                    "exe_path": r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
+                    "direction": "up",
+                    "bytes_10m": 88_290_099u64,
+                    "p95_10m": 6_710_886u64,
+                    "floor_bytes": 52_428_800u64,
+                    "multiplier": 5.0,
+                    "peak_at": now - 900,
+                }).to_string(),
+                dedupe_key: "spike:3:up:demo".to_string(),
+                created_at: now - 900,
+                read_at: None,
+                dismissed_at: None,
+            },
+            AlertRow {
+                id: 2,
+                kind: "first-app".to_string(),
+                severity: "warning".to_string(),
+                app_id: Some(5),
+                app_name: Some("Visual Studio Code".to_string()),
+                exe_path: Some(r"C:\Users\Demo\AppData\Local\Programs\Microsoft VS Code\Code.exe".to_string()),
+                title: "First network activity: Visual Studio Code".to_string(),
+                body: "Visual Studio Code sent 148 KB and received 1.4 MB on its first observed activity. First destinations: update.code.visualstudio.com (US), marketplace.visualstudio.com (US).".to_string(),
+                data_json: serde_json::json!({
+                    "exe_path": r"C:\Users\Demo\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+                    "sha256": "9c2e8a4f1b7d3c6e2f5a8b0c1d4e7f9a2b5c8d1e4f7a0b3c6d9e2f5a8b1c4d7e",
+                    "bytes_down": 1_468_006u64,
+                    "bytes_up": 151_552u64,
+                    "hosts": [
+                        { "host": "update.code.visualstudio.com", "country_code": "US", "bytes": 1_100_000u64 },
+                        { "host": "marketplace.visualstudio.com", "country_code": "US", "bytes": 519_558u64 }
+                    ]
+                }).to_string(),
+                dedupe_key: "first-app:5".to_string(),
+                created_at: now - 3_600,
+                read_at: None,
+                dismissed_at: None,
+            },
+            AlertRow {
+                id: 3,
+                kind: "new-hosts".to_string(),
+                severity: "info".to_string(),
+                app_id: Some(1),
+                app_name: Some("Mozilla Firefox".to_string()),
+                exe_path: Some(r"C:\Program Files\Mozilla Firefox\firefox.exe".to_string()),
+                title: "Mozilla Firefox contacted 3 new hosts today".to_string(),
+                body: "Mozilla Firefox contacted 3 new destination(s) not seen in the last 30 days: docs.rs, crates.io, static.crates.io.".to_string(),
+                data_json: serde_json::json!({
+                    "exe_path": r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                    "domains": ["docs.rs", "crates.io", "static.crates.io"]
+                }).to_string(),
+                dedupe_key: "new-hosts:1:demo".to_string(),
+                created_at: now - 14_400,
+                read_at: Some(now - 10_000),
+                dismissed_at: None,
+            },
+        ])
+    })
+}
+
+fn demo_alert_settings_store() -> &'static Mutex<AlertSettings> {
+    static SETTINGS: OnceLock<Mutex<AlertSettings>> = OnceLock::new();
+    SETTINGS.get_or_init(|| Mutex::new(AlertSettings::default()))
+}
+
+fn demo_muted_store() -> &'static Mutex<Vec<i64>> {
+    static MUTED: OnceLock<Mutex<Vec<i64>>> = OnceLock::new();
+    MUTED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn demo_alerts(unread: bool, kind: Option<&str>) -> AlertsResponse {
+    let now = now_secs();
+    let store = demo_alerts_store().lock().unwrap();
+    let unread_count = store
+        .iter()
+        .filter(|a| a.dismissed_at.is_none() && a.read_at.is_none())
+        .count();
+    let alerts = store
+        .iter()
+        .filter(|a| a.dismissed_at.is_none())
+        .filter(|a| !unread || a.read_at.is_none())
+        .filter(|a| kind.is_none_or(|k| k.is_empty() || a.kind == k))
+        .cloned()
+        .collect();
+    let baseline_started_at = now - 2 * 86_400;
+    AlertsResponse {
+        alerts,
+        unread_count,
+        baseline_started_at,
+        baseline_ends_at: baseline_started_at + 7 * 86_400,
+    }
+}
+
+pub fn demo_mark_read(id: i64) {
+    let now = now_secs();
+    if let Some(a) = demo_alerts_store().lock().unwrap().iter_mut().find(|a| a.id == id) {
+        a.read_at.get_or_insert(now);
+    }
+}
+
+pub fn demo_dismiss_alert(id: i64) {
+    let now = now_secs();
+    if let Some(a) = demo_alerts_store().lock().unwrap().iter_mut().find(|a| a.id == id) {
+        a.dismissed_at.get_or_insert(now);
+        a.read_at.get_or_insert(now);
+    }
+}
+
+pub fn demo_set_muted(app_id: i64, muted: bool) {
+    let mut store = demo_muted_store().lock().unwrap();
+    store.retain(|&id| id != app_id);
+    if muted {
+        store.push(app_id);
+    }
+}
+
+pub fn demo_muted_apps() -> Vec<AppAlertPrefRow> {
+    let now = now_secs();
+    let store = demo_muted_store().lock().unwrap();
+    store
+        .iter()
+        .filter_map(|&id| {
+            DEMO_APPS.iter().find(|a| a.id == id).map(|a| AppAlertPrefRow {
+                app_id: a.id,
+                app_name: a.name.to_string(),
+                exe_path: a.exe_path.to_string(),
+                muted: true,
+                updated_at: now,
+            })
+        })
+        .collect()
+}
+
+pub fn demo_alert_settings() -> AlertSettings {
+    demo_alert_settings_store().lock().unwrap().clone()
+}
+
+pub fn demo_save_alert_settings(s: AlertSettings) {
+    *demo_alert_settings_store().lock().unwrap() = s;
+}
+
+pub fn demo_away_summary() -> AwaySummary {
+    let now = now_secs();
+    AwaySummary {
+        since_ts: now - 5 * 3600,
+        until_ts: now,
+        total_down: 1_280_000_000,
+        total_up: 142_000_000,
+        top_apps: vec![
+            AwayTopApp {
+                app_id: 1,
+                name: "Mozilla Firefox".to_string(),
+                bytes_down: 740_000_000,
+                bytes_up: 42_000_000,
+            },
+            AwayTopApp {
+                app_id: 3,
+                name: "Docker Desktop".to_string(),
+                bytes_down: 340_000_000,
+                bytes_up: 88_000_000,
+            },
+            AwayTopApp {
+                app_id: 2,
+                name: "Spotify".to_string(),
+                bytes_down: 200_000_000,
+                bytes_up: 12_000_000,
+            },
+        ],
+        new_apps_count: 1,
+        alerts_info: 1,
+        alerts_warning: 1,
+        alerts_high: 1,
     }
 }
 

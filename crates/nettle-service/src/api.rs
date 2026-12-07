@@ -13,15 +13,16 @@ use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use nettle_core::dns::DnsMap;
 use nettle_core::geoip::{GeoIpReader, GeoIpStatus};
 use nettle_core::rdns::ReverseDnsWorker;
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
 use nettle_core::storage::{
-    local_midnight_utc, local_tz_offset_secs, AppDomainRow, AppUsageSeries, ConnectionRow,
-    Database, GroupBy, GroupRow, UsageQueryError, UsageResolution,
+    local_midnight_utc, local_tz_offset_secs, AlertQuery, AlertRow, AlertSettings, AppDomainRow,
+    AppUsageSeries, AwaySummary, ConnectionRow, Database, GroupBy, GroupRow, UsageQueryError,
+    UsageResolution,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -40,10 +41,12 @@ pub struct ApiState {
     pub started_at: Instant,
     pub db_path: PathBuf,
     pub read_db: Arc<Mutex<Database>>,
+    pub write_db: Arc<Mutex<Database>>,
     pub ring_buffer: Arc<Mutex<LiveRingBuffer>>,
     pub capture_running: Arc<AtomicBool>,
     pub dropped_events: Arc<AtomicU64>,
     pub live_tx: broadcast::Sender<LiveTick>,
+    pub alert_tx: broadcast::Sender<AlertRow>,
     pub dns_map: Arc<Mutex<DnsMap>>,
     pub rdns: Arc<ReverseDnsWorker>,
     pub geoip: Arc<Mutex<GeoIpReader>>,
@@ -151,6 +154,18 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/groups", get(get_groups))
         .route("/v1/enrichment/status", get(get_enrichment_status))
         .route("/v1/live", get(ws_live))
+        .route("/v1/alerts", get(get_alerts))
+        .route("/v1/alerts/live", get(ws_alerts_live))
+        .route("/v1/alerts/{id}/read", post(post_alert_read))
+        .route("/v1/alerts/{id}/dismiss", post(post_alert_dismiss))
+        .route("/v1/alerts/apps/{app_id}/mute", post(post_alert_app_mute))
+        .route("/v1/alerts/muted", get(get_alert_muted_apps))
+        .route(
+            "/v1/alerts/settings",
+            get(get_alert_settings).put(put_alert_settings),
+        )
+        .route("/v1/alerts/learning/reset", post(post_reset_learning))
+        .route("/v1/ui/seen", post(post_ui_seen))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_middleware,
@@ -440,6 +455,200 @@ async fn handle_ws_live(mut socket: WebSocket, state: ApiState) {
     }
 }
 
+#[derive(Deserialize)]
+struct AlertsQueryParams {
+    since: Option<i64>,
+    unread: Option<bool>,
+    kind: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct AlertsResponse {
+    alerts: Vec<AlertRow>,
+    unread_count: usize,
+    baseline_started_at: i64,
+    baseline_ends_at: i64,
+}
+
+async fn get_alerts(
+    State(state): State<ApiState>,
+    Query(q): Query<AlertsQueryParams>,
+) -> Response {
+    let db = state.read_db.lock().unwrap();
+    let query = AlertQuery {
+        since: q.since,
+        unread_only: q.unread.unwrap_or(false),
+        kind: q.kind.filter(|k| !k.is_empty()),
+        limit: q.limit.unwrap_or(100),
+    };
+    let alerts = match db.read_alerts(&query) {
+        Ok(rows) => rows,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let unread_count = db.unread_alert_count().unwrap_or(0);
+    let settings = db.read_alert_settings().unwrap_or_default();
+    let baseline_started_at = db
+        .get_meta("baseline_started_at")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or_else(now_utc_secs);
+    let baseline_ends_at = baseline_started_at + settings.new_host_baseline_days * 86400;
+
+    Json(AlertsResponse {
+        alerts,
+        unread_count,
+        baseline_started_at,
+        baseline_ends_at,
+    })
+    .into_response()
+}
+
+async fn ws_alerts_live(State(state): State<ApiState>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| handle_ws_alerts(socket, state.alert_tx.subscribe()))
+}
+
+async fn handle_ws_alerts(mut socket: WebSocket, mut rx: broadcast::Receiver<AlertRow>) {
+    loop {
+        match rx.recv().await {
+            Ok(alert) => {
+                let Ok(json) = serde_json::to_string(&alert) else {
+                    continue;
+                };
+                if socket.send(Message::Text(json.into())).await.is_err() {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+async fn post_alert_read(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let db = state.write_db.lock().unwrap();
+    match db.mark_alert_read(id, now_utc_secs()) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "Alert not found"),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn post_alert_dismiss(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let db = state.write_db.lock().unwrap();
+    match db.dismiss_alert(id, now_utc_secs()) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "Alert not found"),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct MuteBody {
+    muted: bool,
+}
+
+async fn post_alert_app_mute(
+    State(state): State<ApiState>,
+    AxumPath(app_id): AxumPath<i64>,
+    Json(body): Json<MuteBody>,
+) -> Response {
+    let db = state.write_db.lock().unwrap();
+    match db.set_app_muted(app_id, body.muted, now_utc_secs()) {
+        Ok(true) => Json(serde_json::json!({ "ok": true, "muted": body.muted })).into_response(),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "App not found"),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_alert_muted_apps(State(state): State<ApiState>) -> Response {
+    let db = state.read_db.lock().unwrap();
+    match db.read_app_alert_prefs() {
+        Ok(rows) => Json(serde_json::json!({ "muted_apps": rows })).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_alert_settings(State(state): State<ApiState>) -> Response {
+    let db = state.read_db.lock().unwrap();
+    match db.read_alert_settings() {
+        Ok(settings) => Json(settings).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn put_alert_settings(
+    State(state): State<ApiState>,
+    Json(settings): Json<AlertSettings>,
+) -> Response {
+    let mut db = state.write_db.lock().unwrap();
+    match db.write_alert_settings(&settings, now_utc_secs()) {
+        Ok(()) => Json(settings).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn post_reset_learning(State(state): State<ApiState>) -> Response {
+    let db = state.write_db.lock().unwrap();
+    let now = now_utc_secs();
+    match db.reset_learning_period(now) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "baseline_started_at": now })).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct UiSeenBody {
+    #[serde(default)]
+    record_only: bool,
+}
+
+#[derive(Serialize)]
+struct UiSeenResponse {
+    away_summary: Option<AwaySummary>,
+}
+
+async fn post_ui_seen(
+    State(state): State<ApiState>,
+    body: Option<Json<UiSeenBody>>,
+) -> Response {
+    let now = now_utc_secs();
+    let record_only = body.map(|b| b.record_only).unwrap_or(false);
+    let db = state.write_db.lock().unwrap();
+    let prev = db
+        .get_meta("last_ui_seen_at")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<i64>().ok());
+
+    let away_summary = if !record_only {
+        if let Some(prev_ts) = prev {
+            if now.saturating_sub(prev_ts) > 3600 {
+                db.read_away_summary(prev_ts, now).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Err(e) = db.set_meta("last_ui_seen_at", &now.to_string(), now) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+
+    Json(UiSeenResponse { away_summary }).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,7 +689,9 @@ mod tests {
             .unwrap();
 
         let read_db = Database::open_read_only(&db_path).unwrap();
+        let write_db = Database::open(&db_path).unwrap();
         let (live_tx, _) = broadcast::channel(16);
+        let (alert_tx, _) = broadcast::channel(16);
 
         let state = ApiState {
             token: Arc::new("secret-token-123".to_string()),
@@ -488,10 +699,12 @@ mod tests {
             started_at: Instant::now(),
             db_path: db_path.clone(),
             read_db: Arc::new(Mutex::new(read_db)),
+            write_db: Arc::new(Mutex::new(write_db)),
             ring_buffer: Arc::new(Mutex::new(LiveRingBuffer::default())),
             capture_running: Arc::new(AtomicBool::new(true)),
             dropped_events: Arc::new(AtomicU64::new(0)),
             live_tx,
+            alert_tx,
             dns_map: Arc::new(Mutex::new(DnsMap::new())),
             rdns: Arc::new(ReverseDnsWorker::with_resolver(
                 Arc::new(NoopPtr),
@@ -662,6 +875,62 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req_domains).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn alert_endpoints_work_and_persist_changes() {
+        let (state, dir) = setup_test_state();
+        {
+            let wdb = state.write_db.lock().unwrap();
+            wdb.insert_alert_if_new(
+                "first-app",
+                "warning",
+                Some(1),
+                "New app",
+                "Body",
+                "{}",
+                "first-app:1",
+                1_800_000_000,
+            )
+            .unwrap();
+        }
+        let app = build_router(state);
+
+        let req = Request::builder()
+            .uri("/v1/alerts")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["unread_count"], 1);
+        let alert_id = json["alerts"][0]["id"].as_i64().unwrap();
+
+        let req_read = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/alerts/{alert_id}/read"))
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req_read).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let req_settings = Request::builder()
+            .uri("/v1/alerts/settings")
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req_settings).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);

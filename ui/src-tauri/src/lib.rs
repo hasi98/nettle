@@ -10,14 +10,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use service_client::{
-    spawn_live_ws_loop, AppDomainRow, AppSummary, ConnectionRow, EnrichmentStatus, GroupRow,
-    NettleClient, ServiceStatus, UsageResponse,
+    spawn_alerts_ws_loop, spawn_live_ws_loop, AlertSettings, AlertsResponse, AppAlertPrefRow,
+    AppDomainRow, AppSummary, AwaySummary, ConnectionRow, EnrichmentStatus, GroupRow, NettleClient,
+    ServiceStatus, UsageResponse,
 };
 use settings::{
     apply_window_vibrancy, detect_os_reduce_transparency, load_settings, save_settings, ThemeMode,
     UiSettings,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
 
 struct RuntimeFlags {
     window_active: Arc<AtomicBool>,
@@ -79,6 +81,83 @@ async fn get_enrichment_status(client: State<'_, NettleClient>) -> Result<Enrich
 }
 
 #[tauri::command]
+async fn get_alerts(
+    client: State<'_, NettleClient>,
+    since: Option<i64>,
+    unread: Option<bool>,
+    kind: Option<String>,
+    limit: Option<usize>,
+) -> Result<AlertsResponse, String> {
+    client.get_alerts(since, unread, kind, limit).await
+}
+
+#[tauri::command]
+async fn mark_alert_read(client: State<'_, NettleClient>, id: i64) -> Result<(), String> {
+    client.mark_alert_read(id).await
+}
+
+#[tauri::command]
+async fn dismiss_alert(client: State<'_, NettleClient>, id: i64) -> Result<(), String> {
+    client.dismiss_alert(id).await
+}
+
+#[tauri::command]
+async fn set_app_muted(
+    client: State<'_, NettleClient>,
+    app_id: i64,
+    muted: bool,
+) -> Result<(), String> {
+    client.set_app_muted(app_id, muted).await
+}
+
+#[tauri::command]
+async fn get_muted_apps(client: State<'_, NettleClient>) -> Result<Vec<AppAlertPrefRow>, String> {
+    client.get_muted_apps().await
+}
+
+#[tauri::command]
+async fn get_alert_settings(client: State<'_, NettleClient>) -> Result<AlertSettings, String> {
+    client.get_alert_settings().await
+}
+
+#[tauri::command]
+async fn save_alert_settings(
+    client: State<'_, NettleClient>,
+    settings: AlertSettings,
+) -> Result<AlertSettings, String> {
+    client.save_alert_settings(&settings).await
+}
+
+#[tauri::command]
+async fn reset_learning(client: State<'_, NettleClient>) -> Result<(), String> {
+    client.reset_learning().await
+}
+
+#[tauri::command]
+async fn record_ui_seen(
+    client: State<'_, NettleClient>,
+    record_only: bool,
+) -> Result<Option<AwaySummary>, String> {
+    client.record_ui_seen(record_only).await
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| format!("Failed to enable autostart: {e}"))?;
+    } else {
+        mgr.disable().map_err(|e| format!("Failed to disable autostart: {e}"))?;
+    }
+    Ok(mgr.is_enabled().unwrap_or(enabled))
+}
+
+#[tauri::command]
 async fn get_app_icon(exe_path: String) -> Option<String> {
     tokio::task::spawn_blocking(move || icons::get_app_icon_data_uri(&exe_path))
         .await
@@ -135,20 +214,32 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args(["--hidden"])
+                .build(),
+        )
         .manage(NettleClient::new())
         .manage(RuntimeFlags {
             window_active: Arc::clone(&window_active),
         })
         .setup(move |app| {
             let initial = load_settings();
-            if initial.window_vibrancy
-                && let Some(win) = app.get_webview_window("main")
-            {
-                let dark = initial.theme != ThemeMode::Light;
-                apply_window_vibrancy(&win, true, dark);
+            let start_hidden = std::env::args().any(|a| a == "--hidden");
+            if let Some(win) = app.get_webview_window("main") {
+                if initial.window_vibrancy {
+                    let dark = initial.theme != ThemeMode::Light;
+                    apply_window_vibrancy(&win, true, dark);
+                }
+                if start_hidden {
+                    let _ = win.hide();
+                    active_setup.store(false, Ordering::SeqCst);
+                }
             }
             tray::setup_tray(app.handle(), Arc::clone(&paused_setup), Arc::clone(&active_setup))?;
             spawn_live_ws_loop(app.handle().clone(), paused_setup, active_setup);
+            spawn_alerts_ws_loop(app.handle().clone());
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -159,6 +250,20 @@ pub fn run() {
                         let _ = window.hide();
                         active_events.store(false, Ordering::SeqCst);
                         let _ = window.app_handle().emit("nettle:window-active", false);
+                        let handle = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            let client = handle.state::<NettleClient>();
+                            let _ = client.record_ui_seen(true).await;
+                        });
+                    }
+                    WindowEvent::Focused(true) => {
+                        let handle = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            let client = handle.state::<NettleClient>();
+                            if let Ok(Some(summary)) = client.record_ui_seen(false).await {
+                                let _ = handle.emit("nettle:away-summary", summary);
+                            }
+                        });
                     }
                     WindowEvent::Resized(_) => {
                         let minimized = window.is_minimized().unwrap_or(false);
@@ -183,6 +288,17 @@ pub fn run() {
             get_app_domains,
             get_groups,
             get_enrichment_status,
+            get_alerts,
+            mark_alert_read,
+            dismiss_alert,
+            set_app_muted,
+            get_muted_apps,
+            get_alert_settings,
+            save_alert_settings,
+            reset_learning,
+            record_ui_seen,
+            get_autostart_enabled,
+            set_autostart_enabled,
             get_app_icon,
             get_ui_settings,
             save_ui_settings,

@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AlertsResponse,
   AppSummary,
+  AwaySummary,
   ConnectionStateEvent,
   LiveTick,
   ServiceStatus,
@@ -16,6 +18,7 @@ import { AppsView } from "./components/AppsView";
 import { AppDetailView } from "./components/AppDetailView";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { UsageView } from "./components/UsageView";
+import { AlertsView } from "./components/AlertsView";
 import { ComingSoonView } from "./components/ComingSoonView";
 import { SettingsView } from "./components/SettingsView";
 import { TrayPopupView } from "./components/TrayPopupView";
@@ -59,8 +62,13 @@ function MainApp() {
     window_vibrancy: false,
     reverse_dns_enabled: true,
     geoip_auto_download: true,
+    autostart_prompted: true,
   });
   const [osReduceTransparency, setOsReduceTransparency] = useState(false);
+  const [alertsResp, setAlertsResp] = useState<AlertsResponse | null>(null);
+  const [awaySummary, setAwaySummary] = useState<AwaySummary | null>(null);
+  const [selectedAlertId, setSelectedAlertId] = useState<number | null>(null);
+  const [showAutostartPrompt, setShowAutostartPrompt] = useState(false);
 
   const isDark = resolveIsDark(settings.theme);
   const themeKey = isDark ? "dark" : "light";
@@ -78,21 +86,35 @@ function MainApp() {
   }, [isDark, settings.reduce_transparency, osReduceTransparency]);
 
   useEffect(() => {
-    invoke<UiSettings>("get_ui_settings").then(setSettings).catch(() => {});
+    invoke<UiSettings>("get_ui_settings")
+      .then((s) => {
+        setSettings(s);
+        if (!s.autostart_prompted) {
+          setShowAutostartPrompt(true);
+        }
+      })
+      .catch(() => {});
     invoke<boolean>("get_os_reduce_transparency")
       .then(setOsReduceTransparency)
       .catch(() => {});
     invoke<boolean>("is_demo_mode").then(setDemoMode).catch(() => {});
+    invoke<AwaySummary | null>("record_ui_seen", { recordOnly: false })
+      .then((away) => {
+        if (away) setAwaySummary(away);
+      })
+      .catch(() => {});
   }, []);
 
   const refreshSnapshots = useCallback(async () => {
     try {
-      const [s, a] = await Promise.all([
+      const [s, a, al] = await Promise.all([
         invoke<ServiceStatus>("get_service_status"),
         invoke<AppSummary[]>("get_apps"),
+        invoke<AlertsResponse>("get_alerts", {}),
       ]);
       setStatus(s);
       setApps(a);
+      setAlertsResp(al);
     } catch {
       // Connection-state listener updates the banner.
     }
@@ -148,6 +170,18 @@ function MainApp() {
     const unlistenPaused = listen<boolean>("nettle:live-paused", (ev) => {
       setTrayPaused(ev.payload);
     });
+    const unlistenAlert = listen("nettle:alert-created", () => {
+      invoke<AlertsResponse>("get_alerts", {})
+        .then(setAlertsResp)
+        .catch(() => {});
+    });
+    const unlistenAway = listen<AwaySummary>("nettle:away-summary", (ev) => {
+      setAwaySummary(ev.payload);
+    });
+    const unlistenToastAlert = listen<number>("nettle:toast-alert-id", (ev) => {
+      setSelectedAlertId(ev.payload);
+      setActiveTab("alerts");
+    });
 
     const interval = setInterval(() => {
       if (!paused) {
@@ -161,6 +195,9 @@ function MainApp() {
       unlistenTick.then((fn) => fn());
       unlistenActive.then((fn) => fn());
       unlistenPaused.then((fn) => fn());
+      unlistenAlert.then((fn) => fn());
+      unlistenAway.then((fn) => fn());
+      unlistenToastAlert.then((fn) => fn());
     };
   }, [paused, refreshSnapshots]);
 
@@ -205,9 +242,45 @@ function MainApp() {
           connState={connState}
           status={status}
           demoMode={demoMode}
+          unreadAlerts={alertsResp?.unread_count ?? 0}
         />
 
         <main className="flex-1 p-6 flex flex-col gap-5 min-h-0">
+          {showAutostartPrompt && (
+            <div className="glass-card rounded-xl px-5 py-3.5 flex items-center justify-between gap-4 flex-wrap">
+              <div>
+                <p className="text-[13px] font-semibold">Start Nettle at login?</p>
+                <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                  Launch hidden in the system tray on sign-in so Windows alert notifications work
+                  even when the window is closed.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAutostartPrompt(false);
+                    handleUpdateSettings({ ...settings, autostart_prompted: true });
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-[12px] glass-subtle cursor-pointer"
+                >
+                  Not now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAutostartPrompt(false);
+                    handleUpdateSettings({ ...settings, autostart_prompted: true });
+                    invoke("set_autostart_enabled", { enabled: true }).catch(() => {});
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+                >
+                  Enable (Recommended)
+                </button>
+              </div>
+            </div>
+          )}
           {!demoMode && connState.kind !== "connected" && (
             <div
               role="status"
@@ -278,9 +351,19 @@ function MainApp() {
           )}
 
           {activeTab === "alerts" && (
-            <ComingSoonView
-              title="Alerts"
-              description="First-connection prompts and bandwidth spike notifications will be added in a future layer."
+            <AlertsView
+              alertsResp={alertsResp}
+              apps={apps}
+              awaySummary={awaySummary}
+              onDismissAway={() => setAwaySummary(null)}
+              onRefreshAlerts={() => {
+                invoke<AlertsResponse>("get_alerts", {})
+                  .then(setAlertsResp)
+                  .catch(() => {});
+              }}
+              onOpenAppDetail={handleSelectApp}
+              selectedAlertId={selectedAlertId}
+              onSelectAlertId={setSelectedAlertId}
             />
           )}
 

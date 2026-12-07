@@ -32,6 +32,8 @@ pub struct UiSettings {
     pub reverse_dns_enabled: bool,
     #[serde(default = "default_true")]
     pub geoip_auto_download: bool,
+    #[serde(default)]
+    pub autostart_prompted: bool,
 }
 
 impl Default for UiSettings {
@@ -42,6 +44,7 @@ impl Default for UiSettings {
             window_vibrancy: false,
             reverse_dns_enabled: true,
             geoip_auto_download: true,
+            autostart_prompted: false,
         }
     }
 }

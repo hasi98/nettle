@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use nettle_core::alerts::evaluate_alerts;
 use nettle_core::app_id::AppIdentifier;
 use nettle_core::batcher::EventBatcher;
 use nettle_core::capture::{stop_stale_session, Direction, EtwCapture};
@@ -16,7 +17,9 @@ use nettle_core::dns::DnsMap;
 use nettle_core::geoip::{default_geo_dir, download_dbip_databases, GeoIpReader};
 use nettle_core::rdns::{ReverseDnsWorker, NEGATIVE_RDNS_TTL_SECS, POSITIVE_RDNS_TTL_SECS};
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
-use nettle_core::storage::{local_tz_offset_secs, normalize_ip_str, resolve_db_path, Database, HostRecord};
+use nettle_core::storage::{
+    local_tz_offset_secs, normalize_ip_str, resolve_db_path, AlertRow, Database, HostRecord,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -165,6 +168,12 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
             db_path.display()
         )
     })?;
+    let write_db = Database::open(&db_path).map_err(|e| {
+        format!(
+            "Failed to open API writable SQLite connection at {}: {e}",
+            db_path.display()
+        )
+    })?;
 
     match stop_stale_session(&capture_cfg.session_name) {
         Ok(true) => tracing::warn!(
@@ -199,6 +208,7 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
     let capture_running = Arc::new(AtomicBool::new(false));
     let dropped_events = Arc::new(AtomicU64::new(0));
     let (live_tx, _) = broadcast::channel::<LiveTick>(64);
+    let (alert_tx, _) = broadcast::channel::<AlertRow>(64);
 
     let api_state = ApiState {
         token: Arc::new(token),
@@ -206,10 +216,12 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
         started_at: Instant::now(),
         db_path: db_path.clone(),
         read_db: Arc::new(Mutex::new(read_db)),
+        write_db: Arc::new(Mutex::new(write_db)),
         ring_buffer: Arc::clone(&ring_buffer),
         capture_running: Arc::clone(&capture_running),
         dropped_events: Arc::clone(&dropped_events),
         live_tx: live_tx.clone(),
+        alert_tx: alert_tx.clone(),
         dns_map: Arc::clone(&dns_map),
         rdns: Arc::clone(&rdns),
         geoip: Arc::clone(&geoip),
@@ -282,9 +294,11 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
 
     let flush_interval = Duration::from_secs(storage_cfg.flush_interval_secs);
     let maint_interval = Duration::from_secs(storage_cfg.maintenance_interval_secs);
+    let alert_interval = Duration::from_secs(60);
     let mut last_tick = Instant::now();
     let mut last_flush = Instant::now();
     let mut last_maint = Instant::now();
+    let mut last_alert_eval = Instant::now();
     let mut last_lost_count = 0u64;
 
     while !running.load(Ordering::SeqCst) {
@@ -335,6 +349,19 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
                     "ETW capture reported lost/dropped events"
                 );
                 last_lost_count = lost;
+            }
+        }
+
+        if last_alert_eval.elapsed() >= alert_interval {
+            last_alert_eval = Instant::now();
+            let now = now_utc_secs();
+            match evaluate_alerts(&db, now, local_tz_offset_secs()) {
+                Ok(new_alerts) => {
+                    for alert in new_alerts {
+                        let _ = alert_tx.send(alert);
+                    }
+                }
+                Err(err) => tracing::error!(error = %err, "Alert evaluation failed"),
             }
         }
 

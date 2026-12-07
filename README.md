@@ -23,3 +23,7 @@ Status: early development.
 ## Design
 
 UI design mockups live in `Docs/ui/`.
+
+## Local API Boundary & Token Tradeoff
+
+The local HTTP/WS API (`127.0.0.1:47821`) authenticates callers with `%ProgramData%\Nettle\api.token` (readable by Interactive Users so the unprivileged Tauri UI can connect) and rejects requests with an `Origin` header or unexpected `Host` header. Because any local process running as the logged-in user can read `api.token`, Layer 5's state-changing endpoints are strictly scoped to alert metadata (`read`, `dismiss`, `mute`, `alert_settings`, `learning/reset`, and `ui/seen`) and never touch system or firewall state.

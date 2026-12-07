@@ -3,16 +3,18 @@
 //! Tauri-side HTTP + WebSocket client for the local Nettle service.
 //! Reads `%ProgramData%\Nettle\api.token` in Rust and never exposes it to the webview.
 
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HOST};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -337,6 +339,268 @@ impl NettleClient {
         }
         self.get_json("/v1/enrichment/status").await
     }
+
+    async fn send_json<B: Serialize, T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<T, String> {
+        let token = read_api_token().map_err(TokenError::into_user_message)?;
+        let url = format!("http://127.0.0.1:{}{}", self.port, path);
+        let mut req = self
+            .http
+            .request(method, &url)
+            .header(HOST, format!("127.0.0.1:{}", self.port))
+            .header(AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|_| "Service not running".to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("Service returned {status}: {text}"));
+        }
+        resp.json::<T>()
+            .await
+            .map_err(|e| format!("Invalid response from service: {e}"))
+    }
+
+    pub async fn get_alerts(
+        &self,
+        since: Option<i64>,
+        unread: Option<bool>,
+        kind: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<AlertsResponse, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_alerts(unread.unwrap_or(false), kind.as_deref()));
+        }
+        let mut parts = Vec::new();
+        if let Some(s) = since {
+            parts.push(format!("since={s}"));
+        }
+        if let Some(u) = unread {
+            parts.push(format!("unread={u}"));
+        }
+        if let Some(k) = kind.filter(|s| !s.is_empty()) {
+            parts.push(format!("kind={k}"));
+        }
+        if let Some(l) = limit {
+            parts.push(format!("limit={l}"));
+        }
+        let query = if parts.is_empty() {
+            "/v1/alerts".to_string()
+        } else {
+            format!("/v1/alerts?{}", parts.join("&"))
+        };
+        self.get_json(&query).await
+    }
+
+    pub async fn mark_alert_read(&self, id: i64) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            demo::demo_mark_read(id);
+            return Ok(());
+        }
+        let _: serde_json::Value = self
+            .send_json::<serde_json::Value, _>(
+                reqwest::Method::POST,
+                &format!("/v1/alerts/{id}/read"),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn dismiss_alert(&self, id: i64) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            demo::demo_dismiss_alert(id);
+            return Ok(());
+        }
+        let _: serde_json::Value = self
+            .send_json::<serde_json::Value, _>(
+                reqwest::Method::POST,
+                &format!("/v1/alerts/{id}/dismiss"),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_app_muted(&self, app_id: i64, muted: bool) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            demo::demo_set_muted(app_id, muted);
+            return Ok(());
+        }
+        let body = serde_json::json!({ "muted": muted });
+        let _: serde_json::Value = self
+            .send_json(
+                reqwest::Method::POST,
+                &format!("/v1/alerts/apps/{app_id}/mute"),
+                Some(&body),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_muted_apps(&self) -> Result<Vec<AppAlertPrefRow>, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_muted_apps());
+        }
+        #[derive(Deserialize)]
+        struct MutedResp {
+            muted_apps: Vec<AppAlertPrefRow>,
+        }
+        let r: MutedResp = self.get_json("/v1/alerts/muted").await?;
+        Ok(r.muted_apps)
+    }
+
+    pub async fn get_alert_settings(&self) -> Result<AlertSettings, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_alert_settings());
+        }
+        self.get_json("/v1/alerts/settings").await
+    }
+
+    pub async fn save_alert_settings(&self, s: &AlertSettings) -> Result<AlertSettings, String> {
+        if demo::is_demo_mode() {
+            demo::demo_save_alert_settings(s.clone());
+            return Ok(s.clone());
+        }
+        self.send_json(reqwest::Method::PUT, "/v1/alerts/settings", Some(s))
+            .await
+    }
+
+    pub async fn reset_learning(&self) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            return Ok(());
+        }
+        let _: serde_json::Value = self
+            .send_json::<serde_json::Value, _>(
+                reqwest::Method::POST,
+                "/v1/alerts/learning/reset",
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn record_ui_seen(&self, record_only: bool) -> Result<Option<AwaySummary>, String> {
+        if demo::is_demo_mode() {
+            return Ok(if record_only {
+                None
+            } else {
+                Some(demo::demo_away_summary())
+            });
+        }
+        #[derive(Deserialize)]
+        struct SeenResp {
+            away_summary: Option<AwaySummary>,
+        }
+        let body = serde_json::json!({ "record_only": record_only });
+        let r: SeenResp = self
+            .send_json(reqwest::Method::POST, "/v1/ui/seen", Some(&body))
+            .await?;
+        Ok(r.away_summary)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertRow {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub app_id: Option<i64>,
+    pub app_name: Option<String>,
+    pub exe_path: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub data_json: String,
+    pub dedupe_key: String,
+    pub created_at: i64,
+    pub read_at: Option<i64>,
+    pub dismissed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertsResponse {
+    pub alerts: Vec<AlertRow>,
+    pub unread_count: usize,
+    pub baseline_started_at: i64,
+    pub baseline_ends_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertSettings {
+    pub history_first_app: bool,
+    pub history_new_hosts: bool,
+    pub history_spike: bool,
+    pub toast_first_app: bool,
+    pub toast_new_hosts: bool,
+    pub toast_spike: bool,
+    pub first_app_min_bytes: u64,
+    pub first_app_debounce_secs: i64,
+    pub new_host_baseline_days: i64,
+    pub new_host_seen_window_days: i64,
+    pub spike_multiplier: f64,
+    pub spike_min_down_bytes: u64,
+    pub spike_min_up_bytes: u64,
+    pub spike_min_history_days: i64,
+}
+
+impl Default for AlertSettings {
+    fn default() -> Self {
+        Self {
+            history_first_app: true,
+            history_new_hosts: true,
+            history_spike: true,
+            toast_first_app: true,
+            toast_new_hosts: false,
+            toast_spike: true,
+            first_app_min_bytes: 10 * 1024,
+            first_app_debounce_secs: 60,
+            new_host_baseline_days: 7,
+            new_host_seen_window_days: 30,
+            spike_multiplier: 5.0,
+            spike_min_down_bytes: 200 * 1024 * 1024,
+            spike_min_up_bytes: 50 * 1024 * 1024,
+            spike_min_history_days: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppAlertPrefRow {
+    pub app_id: i64,
+    pub app_name: String,
+    pub exe_path: String,
+    pub muted: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwayTopApp {
+    pub app_id: i64,
+    pub name: String,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwaySummary {
+    pub since_ts: i64,
+    pub until_ts: i64,
+    pub total_down: u64,
+    pub total_up: u64,
+    pub top_apps: Vec<AwayTopApp>,
+    pub new_apps_count: usize,
+    pub alerts_info: usize,
+    pub alerts_warning: usize,
+    pub alerts_high: usize,
 }
 
 fn should_emit_live(
@@ -448,6 +712,142 @@ pub fn spawn_live_ws_loop(
                             message: "Service not running".to_string(),
                         },
                     );
+                }
+            }
+
+            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(15);
+        }
+    });
+}
+
+struct ToastRateLimiter {
+    sent_times: VecDeque<Instant>,
+    folded_count: usize,
+}
+
+impl ToastRateLimiter {
+    fn new() -> Self {
+        Self {
+            sent_times: VecDeque::new(),
+            folded_count: 0,
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while let Some(&front) = self.sent_times.front() {
+            if now.duration_since(front) >= Duration::from_secs(60) {
+                self.sent_times.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Returns `true` if a toast can be shown immediately, or `false` if folded.
+    fn record_or_fold(&mut self, now: Instant) -> bool {
+        self.prune(now);
+        if self.sent_times.len() < 3 {
+            self.sent_times.push_back(now);
+            true
+        } else {
+            self.folded_count += 1;
+            false
+        }
+    }
+
+    fn take_folded(&mut self, now: Instant) -> Option<usize> {
+        self.prune(now);
+        if self.folded_count > 0 && self.sent_times.len() < 3 {
+            let n = self.folded_count;
+            self.folded_count = 0;
+            self.sent_times.push_back(now);
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+fn should_toast(kind: &str, settings: &AlertSettings) -> bool {
+    match kind {
+        "first-app" => settings.toast_first_app,
+        "new-hosts" => settings.toast_new_hosts,
+        "spike" => settings.toast_spike,
+        _ => false,
+    }
+}
+
+pub fn spawn_alerts_ws_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if demo::is_demo_mode() {
+            return;
+        }
+
+        let client = NettleClient::new();
+        let mut limiter = ToastRateLimiter::new();
+        let mut backoff_secs = 1u64;
+
+        loop {
+            let Ok(token) = read_api_token() else {
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(15);
+                continue;
+            };
+
+            let ws_url = format!("ws://127.0.0.1:{DEFAULT_PORT}/v1/alerts/live");
+            let Ok(mut req) = ws_url.into_client_request() else {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            };
+            req.headers_mut().insert(
+                "Host",
+                format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
+            );
+            req.headers_mut().insert(
+                "Authorization",
+                format!("Bearer {token}").parse().unwrap(),
+            );
+
+            if let Ok((mut ws_stream, _)) = tokio_tungstenite::connect_async(req).await {
+                backoff_secs = 1;
+                let mut flush_tick = tokio::time::interval(Duration::from_secs(15));
+                loop {
+                    tokio::select! {
+                        msg = ws_stream.next() => {
+                            match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    if let Ok(alert) = serde_json::from_str::<AlertRow>(&text) {
+                                        let _ = app.emit("nettle:alert-created", &alert);
+                                        let settings = client.get_alert_settings().await.unwrap_or_default();
+                                        if should_toast(&alert.kind, &settings) {
+                                            if limiter.record_or_fold(Instant::now()) {
+                                                let _ = app
+                                                    .notification()
+                                                    .builder()
+                                                    .title(&alert.title)
+                                                    .body(&alert.body)
+                                                    .show();
+                                                let _ = app.emit("nettle:toast-alert-id", alert.id);
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                _ => {}
+                            }
+                        }
+                        _ = flush_tick.tick() => {
+                            if let Some(n) = limiter.take_folded(Instant::now()) {
+                                let _ = app
+                                    .notification()
+                                    .builder()
+                                    .title(format!("{n} more Nettle alerts"))
+                                    .body("Open Nettle to review recent network alerts.")
+                                    .show();
+                            }
+                        }
+                    }
                 }
             }
 
