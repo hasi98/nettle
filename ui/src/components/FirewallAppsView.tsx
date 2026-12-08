@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { invoke } from "@tauri-apps/api/core";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSummary, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
 import { getBlockRefusal } from "../utils/firewall";
 import { formatBytes, formatRate } from "../utils/format";
@@ -42,6 +42,8 @@ export function FirewallAppsView({
   const [confirmPanic, setConfirmPanic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isHoveringTable, setIsHoveringTable] = useState(false);
+  const frozenOrderRef = useRef<{ active: string[]; idle: string[] } | null>(null);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) setSortAsc(!sortAsc);
@@ -106,14 +108,40 @@ export function FirewallAppsView({
       });
   }, [apps, filter, search, sortKey, sortAsc, rulesByApp]);
 
-  const activeRows = useMemo(
+  const liveActiveRows = useMemo(
     () => filtered.filter((a) => a.down_bps + a.up_bps > 0),
     [filtered],
   );
-  const idleRows = useMemo(
+  const liveIdleRows = useMemo(
     () => filtered.filter((a) => a.down_bps + a.up_bps === 0),
     [filtered],
   );
+
+  // Reset frozen snapshot whenever filter/search/sort changes so explicit user actions apply immediately.
+  useEffect(() => {
+    frozenOrderRef.current = null;
+  }, [filter, search, sortKey, sortAsc]);
+
+  const isFrozen = isHoveringTable || modalApp !== null;
+  if (!isFrozen || frozenOrderRef.current === null) {
+    frozenOrderRef.current = {
+      active: liveActiveRows.map((a) => a.exe_path),
+      idle: liveIdleRows.map((a) => a.exe_path),
+    };
+  }
+
+  const { activeRows, idleRows } = useMemo(() => {
+    if (!isFrozen || !frozenOrderRef.current) {
+      return { activeRows: liveActiveRows, idleRows: liveIdleRows };
+    }
+    const byExe = new Map(apps.map((a) => [a.exe_path, a]));
+    const mapKeys = (keys: string[]) =>
+      keys.map((k) => byExe.get(k)).filter((a): a is AppSummary => a !== undefined);
+    return {
+      activeRows: mapKeys(frozenOrderRef.current.active),
+      idleRows: mapKeys(frozenOrderRef.current.idle),
+    };
+  }, [isFrozen, apps, liveActiveRows, liveIdleRows]);
 
   const hasWarning =
     fwStatus &&
@@ -421,7 +449,11 @@ export function FirewallAppsView({
       )}
 
       {/* Main Scrollable Table */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div
+        className="flex-1 min-h-0 overflow-y-auto"
+        onMouseEnter={() => setIsHoveringTable(true)}
+        onMouseLeave={() => setIsHoveringTable(false)}
+      >
         {subTab === "apps" ? (
           <table className="w-full table-fixed text-left border-collapse">
             <thead

@@ -496,9 +496,9 @@ export function TrafficView({
       smooth: 0.35,
       stack: "total",
       showSymbol: false,
-      lineStyle: { width: 1.5, color: band.color },
+      lineStyle: { width: 0.75, color: band.color },
       itemStyle: { color: band.color },
-      areaStyle: { opacity: 0.42, color: band.color },
+      areaStyle: { opacity: 0.35, color: band.color },
       emphasis: { focus: "series" },
       data: band.points,
       ...(idx === 0 && windowAlertMarkers.length > 0
@@ -824,11 +824,11 @@ export function TrafficView({
     <div className="flex-1 flex flex-col min-h-0">
       {/* Sub-toolbar */}
       <div
-        className="h-10 px-4 border-b flex items-center justify-between gap-3 shrink-0 relative"
+        className="h-10 px-4 border-b grid grid-cols-3 items-center gap-3 shrink-0 relative"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
       >
         {/* Left: Filter + Direction toggle */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 justify-self-start">
           <div className="relative">
             <button
               type="button"
@@ -914,7 +914,7 @@ export function TrafficView({
 
         {/* Center: 4-mode icon switcher (Graph | Breakdown | Global Map | Usage) */}
         <div
-          className="inline-flex items-center rounded-full p-0.5 glass-subtle"
+          className="justify-self-center inline-flex items-center rounded-full p-0.5 glass-subtle"
           role="tablist"
           aria-label="Traffic view mode"
         >
@@ -995,7 +995,7 @@ export function TrafficView({
         </div>
 
         {/* Right: Time window selector */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 justify-self-end">
           {loading && (
             <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
               Updating…
@@ -1198,10 +1198,10 @@ export function TrafficView({
 
       {/* Bottom Compact Transport & Gauge Strip */}
       <footer
-        className="h-[62px] px-5 border-t flex items-center justify-between gap-6 shrink-0"
+        className="h-[64px] px-5 border-t flex items-center justify-between gap-6 shrink-0"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
       >
-        <div className="flex items-center gap-5">
+        <div className="flex items-center gap-5 h-full">
           <div className="flex items-center gap-2">
             <div className="text-right tabular-nums leading-tight">
               <div className="text-[12px] font-semibold">{formatBytes(stacked.totalDown)}</div>
@@ -1213,26 +1213,26 @@ export function TrafficView({
           </div>
 
           {/* Center Arc Gauge */}
-          <div className="relative flex flex-col items-center justify-end w-[98px] h-[44px]">
-            <svg viewBox="0 0 98 46" className="w-[98px] h-[44px]" aria-hidden="true">
+          <div className="relative flex items-center justify-center w-[100px] h-[50px]">
+            <svg viewBox="0 0 100 50" className="w-[100px] h-[50px] block" aria-hidden="true">
               <path
-                d="M 9 41 A 40 40 0 0 1 89 41"
+                d="M 10 44 A 40 40 0 0 1 90 44"
                 fill="none"
                 stroke="var(--glass-border)"
-                strokeWidth="4.5"
+                strokeWidth="4"
                 strokeLinecap="round"
               />
               <path
-                d="M 9 41 A 40 40 0 0 1 89 41"
+                d="M 10 44 A 40 40 0 0 1 90 44"
                 fill="none"
                 stroke="var(--accent)"
-                strokeWidth="4.5"
+                strokeWidth="4"
                 strokeLinecap="round"
                 strokeDasharray="126"
                 strokeDashoffset={totalRangeBytes > 0 ? 22 : 112}
               />
             </svg>
-            <div className="absolute bottom-[2px] text-center leading-none">
+            <div className="absolute bottom-[5px] inset-x-0 text-center leading-none">
               <div className="text-[11px] font-bold tabular-nums">
                 {formatBytes(totalRangeBytes)}
               </div>
