@@ -19,8 +19,8 @@
   --glass-strip-bg: rgba(17, 24, 21, 0.84);
   --glass-subtle-bg: rgba(255, 255, 255, 0.055);
   --glass-hover: rgba(255, 255, 255, 0.09);
-  --glass-border: rgba(255, 255, 255, 0.1);
-  --glass-highlight: rgba(255, 255, 255, 0.08);
+  --glass-border: rgba(255, 255, 255, 0.07);
+  --glass-highlight: rgba(255, 255, 255, 0.06);
   --chart-surface: #121a16;
 
   --text-primary: #e2e6ea;
@@ -46,8 +46,8 @@
   --glass-bg: rgba(255, 255, 255, 0.78);
   --glass-strip-bg: rgba(250, 253, 251, 0.88);
   --glass-subtle-bg: rgba(23, 28, 32, 0.045);
-  --glass-hover: rgba(23, 28, 32, 0.075);
-  --glass-border: rgba(23, 28, 32, 0.1);
+  --glass-hover: rgba(23, 28, 32, 0.065);
+  --glass-border: rgba(23, 28, 32, 0.065);
   --glass-highlight: rgba(255, 255, 255, 0.85);
   --chart-surface: #f4f8f5;
 
@@ -124,6 +124,11 @@ body.nettle-tray-bg {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+select option {
+  background-color: var(--chart-surface);
+  color: var(--text-primary);
 }
 
 /* Compact desktop scrollbars */

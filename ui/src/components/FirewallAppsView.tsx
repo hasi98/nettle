@@ -425,7 +425,7 @@ export function FirewallAppsView({
         {subTab === "apps" ? (
           <table className="w-full table-fixed text-left border-collapse">
             <thead
-              className="sticky top-0 z-10"
+              className="sticky top-0 z-10 backdrop-blur-md"
               style={{ backgroundColor: "var(--glass-strip-bg)" }}
             >
               <tr

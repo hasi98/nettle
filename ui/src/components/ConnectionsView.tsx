@@ -208,7 +208,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
       <div className="flex-1 min-h-0 overflow-y-auto">
         {groupMode !== "app" ? (
           <table className="w-full table-fixed text-left border-collapse">
-            <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
+            <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
                 <th className="w-[48%] px-3.5 py-2">Group</th>
                 <th className="w-[18%] px-2.5 py-2">Country</th>
@@ -282,7 +282,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
         ) : (
           <>
             <table className="w-full table-fixed text-left border-collapse">
-              <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
+              <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
                 <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
                   <th className="w-[15%] px-3 py-2">Application</th>
                   <th className="w-[24%] px-2.5 py-2">Host / IP</th>

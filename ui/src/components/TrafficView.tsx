@@ -54,14 +54,62 @@ const MAP_NAME_ALIASES: Record<string, string> = {
   CI: "Côte d'Ivoire",
 };
 
+function cleanAntimeridianRing(ring: number[][]): number[][][] {
+  let hasJump = false;
+  for (let i = 1; i < ring.length; i += 1) {
+    if (Math.abs(ring[i][0] - ring[i - 1][0]) > 180) {
+      hasJump = true;
+      break;
+    }
+  }
+  if (!hasJump) return [ring];
+  const east = ring.filter((p) => p[0] >= 0);
+  const west = ring.filter((p) => p[0] < 0);
+  const out: number[][][] = [];
+  if (east.length >= 3) out.push([...east, east[0]]);
+  if (west.length >= 3) out.push([...west, west[0]]);
+  return out;
+}
+
 let worldMapRegistered = false;
 function ensureWorldMapRegistered() {
   if (worldMapRegistered) return;
   const topo = worldAtlas as unknown as Parameters<typeof feature>[0] & {
     objects: { countries: Parameters<typeof feature>[1] };
   };
-  const geo = feature(topo, topo.objects.countries);
-  echarts.registerMap("world", geo as Parameters<typeof echarts.registerMap>[1]);
+  const raw = feature(topo, topo.objects.countries) as unknown as {
+    type: string;
+    features: Array<{
+      type: string;
+      id?: string;
+      properties?: { name?: string };
+      geometry: {
+        type: string;
+        coordinates: number[][][] | number[][][][];
+      };
+    }>;
+  };
+  const cleanedFeatures = raw.features
+    .filter((f) => f.properties?.name !== "Antarctica")
+    .map((f) => {
+      if (f.geometry.type === "Polygon") {
+        const coords = (f.geometry.coordinates as number[][][])
+          .flatMap(cleanAntimeridianRing)
+          .map((r) => [r]);
+        return { ...f, geometry: { type: "MultiPolygon", coordinates: coords } };
+      }
+      if (f.geometry.type === "MultiPolygon") {
+        const coords = (f.geometry.coordinates as number[][][][]).flatMap((poly) =>
+          poly.flatMap(cleanAntimeridianRing).map((r) => [r]),
+        );
+        return { ...f, geometry: { type: "MultiPolygon", coordinates: coords } };
+      }
+      return f;
+    });
+  echarts.registerMap(
+    "world",
+    { ...raw, features: cleanedFeatures } as Parameters<typeof echarts.registerMap>[1],
+  );
   worldMapRegistered = true;
 }
 
@@ -119,71 +167,76 @@ function BreakdownColumn({
   const remaining = items.length - limit;
 
   return (
-    <div className="flex flex-col min-w-0 h-full overflow-y-auto px-3 py-2.5">
-      <h3 className="text-[11px] font-medium mb-2 px-1" style={{ color: "var(--text-secondary)" }}>
+    <div className="flex flex-col min-w-0 h-full overflow-hidden">
+      <h3
+        className="shrink-0 text-[11px] font-medium px-4 pt-2.5 pb-1.5"
+        style={{ color: "var(--text-secondary)" }}
+      >
         {title}
       </h3>
-      {items.length === 0 ? (
-        <p className="text-[11px] px-1" style={{ color: "var(--text-secondary)" }}>
-          {emptyText}
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {visible.map((item) => {
-            const pct = Math.max(2, Math.min(100, Math.round((item.bytes / maxBytes) * 100)));
-            const rowContent = (
-              <div className="flex flex-col gap-0.5 w-full">
-                <div className="flex items-center justify-between gap-1.5 text-[11px]">
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    {item.icon}
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
-                    {formatBytes(item.bytes)}
-                  </span>
-                </div>
-                <div
-                  className="w-full h-[2px] rounded-full overflow-hidden"
-                  style={{ backgroundColor: "var(--glass-subtle-bg)" }}
-                >
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2.5">
+        {items.length === 0 ? (
+          <p className="text-[11px] px-1" style={{ color: "var(--text-secondary)" }}>
+            {emptyText}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {visible.map((item) => {
+              const pct = Math.max(2, Math.min(100, Math.round((item.bytes / maxBytes) * 100)));
+              const rowContent = (
+                <div className="flex flex-col gap-0.5 w-full">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {item.icon}
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
+                      {formatBytes(item.bytes)}
+                    </span>
+                  </div>
                   <div
-                    className="h-full rounded-full"
-                    style={{ width: `${pct}%`, backgroundColor: item.color ?? "var(--accent)" }}
-                  />
-                </div>
-              </div>
-            );
-
-            return (
-              <li key={item.key}>
-                {item.onClick ? (
-                  <button
-                    type="button"
-                    onClick={item.onClick}
-                    className="w-full text-left px-1 py-0.5 rounded hover:bg-white/5 cursor-pointer transition-colors"
+                    className="w-full h-[2px] rounded-full overflow-hidden"
+                    style={{ backgroundColor: "var(--glass-subtle-bg)" }}
                   >
-                    {rowContent}
-                  </button>
-                ) : (
-                  <div className="px-1 py-0.5">{rowContent}</div>
-                )}
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${pct}%`, backgroundColor: item.color ?? "var(--accent)" }}
+                    />
+                  </div>
+                </div>
+              );
+
+              return (
+                <li key={item.key}>
+                  {item.onClick ? (
+                    <button
+                      type="button"
+                      onClick={item.onClick}
+                      className="w-full text-left px-1 py-0.5 rounded hover:bg-white/5 cursor-pointer transition-colors"
+                    >
+                      {rowContent}
+                    </button>
+                  ) : (
+                    <div className="px-1 py-0.5">{rowContent}</div>
+                  )}
+                </li>
+              );
+            })}
+            {!expanded && remaining > 0 && (
+              <li>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(true)}
+                  className="w-full text-left px-1 py-1 text-[11px] font-medium cursor-pointer hover:underline"
+                  style={{ color: "var(--accent-text)" }}
+                >
+                  + {remaining} more
+                </button>
               </li>
-            );
-          })}
-          {!expanded && remaining > 0 && (
-            <li>
-              <button
-                type="button"
-                onClick={() => setExpanded(true)}
-                className="w-full text-left px-1 py-1 text-[11px] font-medium cursor-pointer hover:underline"
-                style={{ color: "var(--accent-text)" }}
-              >
-                + {remaining} more
-              </button>
-            </li>
-          )}
-        </ul>
-      )}
+            )}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }
