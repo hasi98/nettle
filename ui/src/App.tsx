@@ -238,7 +238,7 @@ function MainApp() {
   };
 
   return (
-    <div className="min-h-screen relative overflow-x-hidden antialiased">
+    <div className="h-screen relative overflow-hidden antialiased">
       {/* Ambient blurred blobs for frosted glass depth */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
         <div
@@ -255,7 +255,7 @@ function MainApp() {
         />
       </div>
 
-      <div className="relative z-10 min-h-screen flex flex-col max-w-[1280px] mx-auto">
+      <div className="relative z-10 h-full flex flex-col max-w-[1280px] mx-auto">
         <TopBar
           activeTab={activeTab}
           onSelectTab={(tab) => {
@@ -269,7 +269,7 @@ function MainApp() {
           unreadAlerts={alertsResp?.unread_count ?? 0}
         />
 
-        <main className="flex-1 p-4 flex flex-col gap-3.5 min-h-0">
+        <main className="flex-1 px-4 py-3 flex flex-col gap-3 min-h-0 overflow-y-auto overflow-x-hidden">
           {showAutostartPrompt && (
             <div className="glass-card rounded-xl px-5 py-3.5 flex items-center justify-between gap-4 flex-wrap">
               <div>

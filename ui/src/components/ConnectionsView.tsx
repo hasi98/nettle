@@ -126,17 +126,17 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-[20px] font-semibold">Recent connections (today)</h1>
-          <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-            {loading ? "Loading..." : `${filtered.length} connection records`}
+    <div className="flex flex-col gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="text-[15px] font-semibold">Recent connections (today)</h1>
+          <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            {loading ? "Loading..." : `${filtered.length} records`}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center gap-1 p-1 rounded-[10px] glass-subtle">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg glass-subtle">
             {GROUP_MODES.map((g) => (
               <button
                 key={g.key}
@@ -145,7 +145,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                   setGroupMode(g.key);
                   setExpandedKey(null);
                 }}
-                className="px-2.5 py-1 rounded-[6px] text-[12px] font-medium cursor-pointer"
+                className="px-2 py-1 rounded-[6px] text-[11px] font-medium cursor-pointer whitespace-nowrap"
                 style={
                   groupMode === g.key
                     ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -165,7 +165,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                 e.target.value === "all" ? "all" : Number(e.target.value),
               )
             }
-            className="px-3 py-1.5 rounded-lg text-[13px] glass-subtle"
+            className="px-2.5 py-1 rounded-lg text-[11px] glass-subtle max-w-[160px]"
             style={{ color: "var(--text-primary)" }}
           >
             <option value="all">All applications</option>
@@ -178,7 +178,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
               ))}
           </select>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-[10px] glass-subtle">
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg glass-subtle">
             {(["all", "in", "out"] as const).map((dir) => (
               <button
                 key={dir}
@@ -187,7 +187,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                   setDirection(dir);
                   setPage(0);
                 }}
-                className="px-3 py-1 rounded-[6px] text-[12px] font-medium uppercase cursor-pointer"
+                className="px-2 py-1 rounded-[6px] text-[11px] font-medium uppercase cursor-pointer"
                 style={
                   direction === dir
                     ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -203,19 +203,19 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
 
       {groupMode !== "app" ? (
         <section className="glass-card rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full table-fixed text-left border-collapse">
             <thead>
               <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-                <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[48%] px-3.5 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Group
                 </th>
-                <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[18%] px-3 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Country
                 </th>
-                <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[17%] px-3 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Connections
                 </th>
-                <th className="px-5 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[17%] px-3.5 py-2.5 text-[11px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
                   Total bytes
                 </th>
               </tr>
@@ -286,28 +286,28 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
         </section>
       ) : (
         <section className="glass-card rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full table-fixed text-left border-collapse">
             <thead>
               <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-                <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[15%] px-3 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Application
                 </th>
-                <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[24%] px-3 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Host / IP
                 </th>
-                <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[9%] px-2 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Country
                 </th>
-                <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[18%] px-3 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Network
                 </th>
-                <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[15%] px-2.5 py-2.5 text-[11px] font-medium whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                   Service / Port
                 </th>
-                <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[10%] px-2 py-2.5 text-[11px] font-medium whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                   Last seen
                 </th>
-                <th className="px-4 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+                <th className="w-[9%] px-3 py-2.5 text-[11px] font-medium text-right whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                   Bytes
                 </th>
               </tr>
@@ -315,26 +315,33 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
             <tbody>
               {paged.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-8 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                  <td colSpan={7} className="px-4 py-6 text-center text-[12px]" style={{ color: "var(--text-secondary)" }}>
                     {loading ? "Loading connections..." : "No connections found."}
                   </td>
                 </tr>
               ) : (
                 paged.map((c) => {
                   const hostDisplay = c.domain ?? c.remote_addr;
+                  const shortTime = new Date(c.last_seen * 1000).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  });
                   return (
                     <tr
                       key={`${c.app_id}-${c.id}`}
-                      className="border-b"
+                      className="border-b last:border-b-0 hover:bg-white/5 transition-colors"
                       style={{ borderColor: "var(--glass-border)" }}
                     >
-                      <td className="px-4 py-3 text-[13px] font-medium">{c.appName}</td>
-                      <td className="px-4 py-3 text-[13px]" title={c.remote_addr}>
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate max-w-[220px]">{hostDisplay}</span>
+                      <td className="px-3 py-2 text-[12px] font-medium truncate" title={c.appName}>
+                        {c.appName}
+                      </td>
+                      <td className="px-3 py-2 text-[12px]" title={c.remote_addr}>
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="truncate">{hostDisplay}</span>
                           {c.domain_is_hint && (
                             <span
-                              className="px-1.5 py-0.5 rounded text-[10px] glass-subtle"
+                              className="px-1 py-0.5 rounded text-[9px] glass-subtle shrink-0"
                               title="Resolved via reverse DNS (hint)"
                               style={{ color: "var(--text-secondary)" }}
                             >
@@ -344,38 +351,42 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                           <button
                             type="button"
                             onClick={() => navigator.clipboard?.writeText(c.remote_addr)}
-                            className="text-[11px] opacity-60 hover:opacity-100 cursor-pointer"
+                            className="text-[11px] opacity-60 hover:opacity-100 cursor-pointer shrink-0"
                             title={`Copy IP ${c.remote_addr}`}
                           >
                             ⧉
                           </button>
                         </div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-2 py-2 whitespace-nowrap">
                         <CountryFlag code={c.country_code} />
                       </td>
-                      <td className="px-4 py-3 text-[12px] truncate max-w-[160px]" style={{ color: "var(--text-secondary)" }}>
+                      <td className="px-3 py-2 text-[11px] truncate" title={c.asn_org ?? "unknown"} style={{ color: "var(--text-secondary)" }}>
                         {c.asn_org ?? "unknown"}
                       </td>
-                      <td className="px-4 py-3 text-[13px] tabular-nums">
-                        <span className="inline-flex items-center gap-1.5">
+                      <td className="px-2.5 py-2 text-[12px] tabular-nums whitespace-nowrap truncate">
+                        <span className="inline-flex items-center gap-1">
                           {c.likely_encrypted && (
                             <span title="Usually encrypted" aria-label="Usually encrypted">
                               🔒
                             </span>
                           )}
-                          <span>
+                          <span className="truncate">
                             {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}
                           </span>
-                          <span className="text-[11px] uppercase" style={{ color: "var(--text-secondary)" }}>
+                          <span className="text-[10px] uppercase" style={{ color: "var(--text-secondary)" }}>
                             {c.proto}
                           </span>
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                        {formatDateTime(c.last_seen)}
+                      <td
+                        className="px-2 py-2 text-[11px] tabular-nums whitespace-nowrap"
+                        title={formatDateTime(c.last_seen)}
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {shortTime}
                       </td>
-                      <td className="px-4 py-3 text-[13px] tabular-nums text-right">
+                      <td className="px-3 py-2 text-[12px] tabular-nums text-right whitespace-nowrap">
                         {formatBytes(c.bytes_down + c.bytes_up)}
                       </td>
                     </tr>

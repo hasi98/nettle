@@ -251,19 +251,19 @@ export function AlertsView({
   const selectedData = selectedAlert ? parseAlertData(selectedAlert.data_json) : {};
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       {learningActive && alertsResp && (
         <div
-          className="glass-card rounded-2xl px-5 py-3.5 flex items-center justify-between gap-4"
+          className="glass-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3"
           style={{
             borderColor: "color-mix(in srgb, var(--accent) 40%, var(--glass-border))",
           }}
         >
           <div className="flex flex-col gap-0.5">
-            <span className="text-[13px] font-semibold" style={{ color: "var(--accent-text)" }}>
+            <span className="text-[12px] font-semibold" style={{ color: "var(--accent-text)" }}>
               Learning your normal traffic
             </span>
-            <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
               New-host alerts are suppressed while Nettle builds a baseline. Ends on{" "}
               {new Date(alertsResp.baseline_ends_at * 1000).toLocaleDateString()}.
             </span>
@@ -358,8 +358,8 @@ export function AlertsView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 glass-card rounded-2xl p-3 flex flex-col gap-1.5 min-h-[340px]">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+        <div className="md:col-span-6 glass-card rounded-2xl p-2.5 flex flex-col gap-1 max-h-[430px] overflow-y-auto">
           {filteredAlerts.length === 0 ? (
             <div
               className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-1.5"
@@ -439,7 +439,7 @@ export function AlertsView({
           )}
         </div>
 
-        <div className="lg:col-span-6 glass-card rounded-2xl p-5 flex flex-col gap-4 min-h-[340px]">
+        <div className="md:col-span-6 glass-card rounded-2xl p-4 flex flex-col gap-3 max-h-[430px] overflow-y-auto">
           {!selectedAlert ? (
             <div
               className="flex-1 flex items-center justify-center text-[13px]"

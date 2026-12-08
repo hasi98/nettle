@@ -83,11 +83,11 @@ export function FirewallView({
       fwStatus.drift.length > 0);
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between gap-4 flex-wrap">
+    <div className="flex flex-col gap-3.5">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h1 className="text-[18px] font-semibold">Firewall</h1>
-          <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          <h1 className="text-[15px] font-semibold">Firewall</h1>
+          <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
             Rules are enforced in Windows Firewall under the &quot;Nettle&quot; group. Loopback,
             DNS (53), DHCP (67/68), and Nettle itself are never blocked.
           </p>
@@ -95,7 +95,7 @@ export function FirewallView({
         <button
           type="button"
           onClick={() => setConfirmPanic(true)}
-          className="px-4 py-2 rounded-xl text-[13px] font-semibold cursor-pointer"
+          className="px-3.5 py-1.5 rounded-xl text-[12px] font-semibold cursor-pointer whitespace-nowrap"
           style={{ backgroundColor: "var(--status-err)", color: "#fff" }}
         >
           Remove all Nettle rules

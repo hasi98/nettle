@@ -153,23 +153,23 @@ export function UsageView({ themeKey }: { themeKey: string }) {
   const maxApp = Math.max(1, appBreakdown[0]?.total ?? 1);
 
   return (
-    <div className="flex flex-col gap-5">
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-4">
+    <div className="flex flex-col gap-3.5">
+      <section className="glass-card rounded-2xl p-4 flex flex-col gap-3">
         <header className="flex items-center justify-between gap-4">
           <div>
-            <h1 className="text-[18px] font-semibold">Daily data usage</h1>
-            <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            <h1 className="text-[15px] font-semibold">Daily data usage</h1>
+            <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
               Last {days} days · {loading ? "Loading..." : formatBytes(grandTotal)} total
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-[10px] glass-subtle">
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg glass-subtle">
             {([7, 30, 90] as PeriodDays[]).map((d) => (
               <button
                 key={d}
                 type="button"
                 onClick={() => setDays(d)}
-                className="px-3 py-1 rounded-[6px] text-[12px] font-medium cursor-pointer"
+                className="px-2.5 py-1 rounded-[6px] text-[11px] font-medium cursor-pointer"
                 style={
                   days === d
                     ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -183,27 +183,27 @@ export function UsageView({ themeKey }: { themeKey: string }) {
         </header>
 
         <div
-          className="rounded-xl p-3"
+          className="rounded-xl p-2.5"
           style={{
             backgroundColor: "var(--chart-surface)",
             border: "1px solid var(--glass-border)",
           }}
         >
-          <div ref={chartEl} style={{ width: "100%", height: "230px" }} />
+          <div ref={chartEl} style={{ width: "100%", height: "190px" }} />
         </div>
       </section>
 
-      <section className="grid grid-cols-2 gap-5">
-        <article className="glass-card rounded-2xl p-6 flex flex-col gap-3">
-          <h2 className="text-[16px] font-semibold">Top countries ({days}d)</h2>
+      <section className="grid grid-cols-2 gap-3.5">
+        <article className="glass-card rounded-2xl p-4 flex flex-col gap-2.5">
+          <h2 className="text-[14px] font-semibold">Top countries ({days}d)</h2>
           {topCountries.length === 0 ? (
-            <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+            <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
               No country data recorded yet.
             </p>
           ) : (
-            <ul className="flex flex-col gap-2.5">
+            <ul className="flex flex-col gap-2">
               {topCountries.map((c) => (
-                <li key={c.key} className="flex items-center justify-between text-[13px]">
+                <li key={c.key} className="flex items-center justify-between text-[12px]">
                   <CountryFlag code={c.country_code ?? c.key} />
                   <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
                     {formatBytes(c.bytes_down + c.bytes_up)}
@@ -214,16 +214,16 @@ export function UsageView({ themeKey }: { themeKey: string }) {
           )}
         </article>
 
-        <article className="glass-card rounded-2xl p-6 flex flex-col gap-3">
-          <h2 className="text-[16px] font-semibold">Top networks ({days}d)</h2>
+        <article className="glass-card rounded-2xl p-4 flex flex-col gap-2.5">
+          <h2 className="text-[14px] font-semibold">Top networks ({days}d)</h2>
           {topNetworks.length === 0 ? (
-            <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+            <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
               No network ASN data recorded yet.
             </p>
           ) : (
-            <ul className="flex flex-col gap-2.5">
+            <ul className="flex flex-col gap-2">
               {topNetworks.map((n) => (
-                <li key={n.key} className="flex items-center justify-between gap-2 text-[13px]">
+                <li key={n.key} className="flex items-center justify-between gap-2 text-[12px]">
                   <span className="truncate">{n.label}</span>
                   <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
                     {formatBytes(n.bytes_down + n.bytes_up)}
@@ -235,14 +235,14 @@ export function UsageView({ themeKey }: { themeKey: string }) {
         </article>
       </section>
 
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-4">
-        <h2 className="text-[16px] font-semibold">Top applications ({days}d breakdown)</h2>
+      <section className="glass-card rounded-2xl p-4 flex flex-col gap-3">
+        <h2 className="text-[14px] font-semibold">Top applications ({days}d breakdown)</h2>
         {appBreakdown.length === 0 ? (
-          <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
             No daily rollup data recorded for this period yet.
           </p>
         ) : (
-          <ul className="flex flex-col gap-3">
+          <ul className="flex flex-col gap-2.5">
             {appBreakdown.slice(0, 15).map((app) => {
               const pct = Math.min(100, Math.round((app.total / maxApp) * 100));
               const color = appColor(app.exePath);

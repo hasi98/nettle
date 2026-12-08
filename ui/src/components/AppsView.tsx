@@ -83,13 +83,13 @@ export function AppsView({
     sortKey === key ? (sortAsc ? " ↑" : " ↓") : "";
 
   return (
-    <div className="flex flex-col gap-5">
-      <section className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2" role="group" aria-label="Filter applications">
+    <div className="flex flex-col gap-3">
+      <section className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5" role="group" aria-label="Filter applications">
           <button
             type="button"
             onClick={() => setFilter("all")}
-            className="px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer"
+            className="px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer"
             style={
               filter === "all"
                 ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -105,7 +105,7 @@ export function AppsView({
           <button
             type="button"
             onClick={() => setFilter("active")}
-            className="px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer"
+            className="px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer"
             style={
               filter === "active"
                 ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -126,36 +126,36 @@ export function AppsView({
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search applications..."
           aria-label="Search applications"
-          className="w-72 px-3.5 py-2 rounded-lg text-[13px] glass-subtle focus:outline-none"
+          className="w-64 px-3 py-1.5 rounded-lg text-[12px] glass-subtle focus:outline-none"
           style={{ color: "var(--text-primary)" }}
         />
       </section>
 
       <section className="glass-card rounded-2xl overflow-hidden">
-        <table className="w-full text-left border-collapse">
+        <table className="w-full table-fixed text-left border-collapse">
           <thead>
             <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-              <th className="px-5 py-3.5 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <th className="w-[45%] px-3.5 py-2.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
                 <button type="button" onClick={() => toggleSort("name")} className="cursor-pointer">
                   Application{sortIndicator("name")}
                 </button>
               </th>
-              <th className="px-5 py-3.5 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <th className="w-[13%] px-3 py-2.5 text-[11px] font-medium whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                 <button type="button" onClick={() => toggleSort("down")} className="cursor-pointer">
                   Download{sortIndicator("down")}
                 </button>
               </th>
-              <th className="px-5 py-3.5 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <th className="w-[13%] px-3 py-2.5 text-[11px] font-medium whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                 <button type="button" onClick={() => toggleSort("up")} className="cursor-pointer">
                   Upload{sortIndicator("up")}
                 </button>
               </th>
-              <th className="px-5 py-3.5 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+              <th className="w-[14%] px-3 py-2.5 text-[11px] font-medium text-right whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                 <button type="button" onClick={() => toggleSort("today")} className="cursor-pointer">
                   Today total{sortIndicator("today")}
                 </button>
               </th>
-              <th className="px-5 py-3.5 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
+              <th className="w-[15%] px-3.5 py-2.5 text-[11px] font-medium text-right whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
                 Firewall
               </th>
             </tr>
@@ -163,7 +163,7 @@ export function AppsView({
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-5 py-8 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                <td colSpan={5} className="px-4 py-6 text-center text-[12px]" style={{ color: "var(--text-secondary)" }}>
                   No applications match the current filter.
                 </td>
               </tr>
@@ -189,44 +189,44 @@ export function AppsView({
                   <tr
                     key={app.exe_path}
                     onClick={() => onSelectApp(app)}
-                    className="border-b cursor-pointer hover:bg-white/5 transition-colors"
+                    className="border-b last:border-b-0 cursor-pointer hover:bg-white/5 transition-colors"
                     style={{ borderColor: "var(--glass-border)" }}
                   >
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-3">
-                        <AppIcon exePath={app.exe_path} name={app.name} size={34} />
-                        <div className="min-w-0">
-                          <div className="text-[14px] font-medium truncate">{app.name}</div>
-                          <div className="text-[12px] truncate max-w-[380px]" style={{ color: "var(--text-secondary)" }}>
+                    <td className="px-3.5 py-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AppIcon exePath={app.exe_path} name={app.name} size={28} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium truncate">{app.name}</div>
+                          <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
                             {app.exe_path}
                           </div>
                         </div>
                       </div>
                     </td>
-                    <td className="px-5 py-3.5 text-[13px] tabular-nums">
+                    <td className="px-3 py-2.5 text-[12px] tabular-nums whitespace-nowrap">
                       {formatRate(app.down_bps)}
                     </td>
-                    <td className="px-5 py-3.5 text-[13px] tabular-nums">
+                    <td className="px-3 py-2.5 text-[12px] tabular-nums whitespace-nowrap">
                       {formatRate(app.up_bps)}
                     </td>
-                    <td className="px-5 py-3.5 text-[13px] tabular-nums text-right">
+                    <td className="px-3 py-2.5 text-[12px] tabular-nums text-right whitespace-nowrap">
                       {formatBytes(app.today_bytes_down + app.today_bytes_up)}
                     </td>
                     <td
-                      className="px-5 py-3.5 text-right relative"
+                      className="px-3.5 py-2.5 text-right relative whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {refusal ? (
                         <span
                           title={refusal}
-                          className="inline-block px-2.5 py-1 rounded-full text-[11px] opacity-60 cursor-not-allowed glass-subtle"
+                          className="inline-block px-2.5 py-0.5 rounded-full text-[11px] opacity-60 cursor-not-allowed glass-subtle whitespace-nowrap"
                         >
                           Protected
                         </span>
                       ) : app.app_id <= 0 ? (
                         <span
                           title="Waiting for app to flush to database"
-                          className="inline-block px-2.5 py-1 rounded-full text-[11px] opacity-60 glass-subtle"
+                          className="inline-block px-2.5 py-0.5 rounded-full text-[11px] opacity-60 glass-subtle whitespace-nowrap"
                         >
                           Pending
                         </span>
@@ -237,7 +237,7 @@ export function AppsView({
                             onClick={() =>
                               setMenuAppId(menuAppId === app.app_id ? null : app.app_id)
                             }
-                            className="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer"
+                            className="px-2.5 py-0.5 rounded-full text-[11px] font-medium cursor-pointer whitespace-nowrap"
                             style={
                               isBlocked
                                 ? {

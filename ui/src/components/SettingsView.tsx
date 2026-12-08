@@ -68,18 +68,18 @@ export function SettingsView({
     epoch ? new Date(epoch * 1000).toLocaleDateString() : "Not installed";
 
   return (
-    <div className="flex flex-col gap-5">
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-4">
-        <h2 className="text-[16px] font-semibold">Appearance</h2>
+    <div className="flex flex-col gap-3.5">
+      <section className="glass-card rounded-2xl p-4 flex flex-col gap-3">
+        <h2 className="text-[14px] font-semibold">Appearance</h2>
         <div className="divide-y" style={{ borderColor: "var(--glass-border)" }}>
-          <div className="py-3 flex items-center justify-between gap-4">
+          <div className="py-2.5 flex items-center justify-between gap-4">
             <div>
-              <p className="text-[14px] font-medium">Theme</p>
-              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              <p className="text-[13px] font-medium">Theme</p>
+              <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
                 Choose frosted dark, frosted light, or follow Windows
               </p>
             </div>
-            <div className="inline-flex items-center gap-1 p-1 rounded-[10px] glass-subtle">
+            <div className="inline-flex items-center gap-1 p-0.5 rounded-lg glass-subtle shrink-0">
               {(["dark", "light", "system"] as ThemeMode[]).map((mode) => {
                 const active = settings.theme === mode;
                 return (
@@ -174,13 +174,13 @@ export function SettingsView({
         </div>
       </section>
 
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-4">
-        <h2 className="text-[16px] font-semibold">Privacy &amp; Enrichment</h2>
+      <section className="glass-card rounded-2xl p-4 flex flex-col gap-3">
+        <h2 className="text-[14px] font-semibold">Privacy &amp; Enrichment</h2>
         <div className="divide-y" style={{ borderColor: "var(--glass-border)" }}>
-          <div className="py-3 flex items-center justify-between gap-4">
+          <div className="py-2.5 flex items-center justify-between gap-4">
             <div>
-              <p className="text-[14px] font-medium">Look up hostnames (reverse DNS)</p>
-              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              <p className="text-[13px] font-medium">Look up hostnames (reverse DNS)</p>
+              <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
                 Falls back to your system DNS resolver for IPs without a local DNS query; reveals queried IPs to your resolver.
               </p>
             </div>
@@ -268,11 +268,11 @@ export function SettingsView({
         </div>
       </section>
 
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-4">
+      <section className="glass-card rounded-2xl p-4 flex flex-col gap-3">
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div>
-            <h2 className="text-[16px] font-semibold">Alerts &amp; Startup</h2>
-            <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+            <h2 className="text-[14px] font-semibold">Alerts &amp; Startup</h2>
+            <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
               Configure toast delivery, detector thresholds, muted apps, and login startup.
             </p>
           </div>
@@ -380,7 +380,7 @@ export function SettingsView({
                 </div>
               ))}
 
-              <div className="py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px]">
+              <div className="py-2.5 grid grid-cols-2 md:grid-cols-4 gap-3 text-[12px]">
                 <label className="flex flex-col gap-1">
                   <span style={{ color: "var(--text-secondary)" }}>New app floor (KB)</span>
                   <input
@@ -479,8 +479,8 @@ export function SettingsView({
         )}
       </section>
 
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-2">
-        <h2 className="text-[16px] font-semibold">About &amp; Attribution</h2>
+      <section className="glass-card rounded-2xl p-4 flex flex-col gap-1.5">
+        <h2 className="text-[14px] font-semibold">About &amp; Attribution</h2>
         <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
           Nettle Network Monitor · Licensed under GPL-3.0-or-later
         </p>
