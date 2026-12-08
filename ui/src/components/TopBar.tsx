@@ -113,16 +113,8 @@ export function TopBar({
     >
       {/* Left: Brand + compact state */}
       <div data-tauri-drag-region className="flex items-center gap-2 min-w-[155px]">
-        <div
-          data-tauri-drag-region
-          className="w-6 h-6 rounded-md flex items-center justify-center shrink-0"
-          style={{
-            backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--accent) 36%, transparent)",
-            color: "var(--accent-text)",
-          }}
-        >
-          <NettleLogo size={14} />
+        <div data-tauri-drag-region className="w-6 h-6 flex items-center justify-center shrink-0">
+          <NettleLogo size={22} />
         </div>
         <div data-tauri-drag-region className="flex flex-col leading-tight">
           <span data-tauri-drag-region className="text-[12px] font-semibold tracking-tight">

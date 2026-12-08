@@ -125,6 +125,7 @@ export interface UiSettings {
   geoip_auto_download: boolean;
   autostart_prompted: boolean;
   desktop_notifications_enabled: boolean;
+  notification_duration_secs?: number;
 }
 
 export type AlertKind = "first-app" | "new-hosts" | "spike";

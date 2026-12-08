@@ -39,6 +39,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_toast_secs() -> u32 {
+    7
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSettings {
     pub theme: ThemeMode,
@@ -55,6 +59,8 @@ pub struct UiSettings {
     pub autostart_prompted: bool,
     #[serde(default = "default_true")]
     pub desktop_notifications_enabled: bool,
+    #[serde(default = "default_toast_secs")]
+    pub notification_duration_secs: u32,
 }
 
 impl Default for UiSettings {
@@ -68,6 +74,7 @@ impl Default for UiSettings {
             geoip_auto_download: true,
             autostart_prompted: false,
             desktop_notifications_enabled: true,
+            notification_duration_secs: 7,
         }
     }
 }

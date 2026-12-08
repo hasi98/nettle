@@ -119,6 +119,24 @@ function toMapCountryName(code: string | null | undefined): string | null {
   return MAP_NAME_ALIASES[clean] ?? countryDisplayName(clean);
 }
 
+function mixHex(hexA: string, hexB: string, weightB: number): string {
+  const parse = (hex: string): [number, number, number] | null => {
+    const clean = hex.trim().replace("#", "");
+    if (clean.length !== 6) return null;
+    const n = Number.parseInt(clean, 16);
+    if (Number.isNaN(n)) return null;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const a = parse(hexA);
+  const b = parse(hexB);
+  if (!a || !b) return hexB;
+  const w = Math.max(0, Math.min(1, weightB));
+  const r = Math.round(a[0] * (1 - w) + b[0] * w);
+  const g = Math.round(a[1] * (1 - w) + b[1] * w);
+  const bl = Math.round(a[2] * (1 - w) + b[2] * w);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1)}`;
+}
+
 function xAxisIntervalMs(range: TimeRangeKey): number {
   switch (range) {
     case "5m":
@@ -636,9 +654,10 @@ export function TrafficView({
 
     const styles = getComputedStyle(document.documentElement);
     const accent = styles.getPropertyValue("--accent").trim() || "#5fa37a";
-    const isLight = themeKey === "light";
-    const landBase = isLight ? "#e1e9e4" : "#1d2722";
-    const landBorder = isLight ? "#c6d3cb" : "rgba(255,255,255,0.12)";
+    const isLight = themeKey.startsWith("light");
+    const landBase = isLight ? mixHex("#ffffff", accent, 0.09) : mixHex("#161d19", accent, 0.14);
+    const landBorder = isLight ? mixHex("#ffffff", accent, 0.2) : "rgba(255,255,255,0.12)";
+    const rangeLow = isLight ? mixHex("#ffffff", accent, 0.3) : mixHex("#161d19", accent, 0.38);
     const textPrimary = styles.getPropertyValue("--text-primary").trim() || "#e2e6ea";
 
     const mapData = countryGroups
@@ -679,7 +698,7 @@ export function TrafficView({
           max: maxVal,
           show: false,
           inRange: {
-            color: [isLight ? "#a6d3b8" : "#2e5c42", accent],
+            color: [rangeLow, accent],
           },
         },
         series: [

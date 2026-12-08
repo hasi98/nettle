@@ -77,6 +77,7 @@ function ToastBadge({ kind, severity }: { kind: string; severity: string }) {
 export function ToastPopupView() {
   const [payload, setPayload] = useState<ToastPayload | null>(null);
   const [hovered, setHovered] = useState(false);
+  const [durationSecs, setDurationSecs] = useState(7);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -87,6 +88,7 @@ export function ToastPopupView() {
       else document.documentElement.setAttribute("data-theme", "light");
       document.documentElement.setAttribute("data-accent", s.accent_color ?? "emerald");
       document.documentElement.classList.toggle("reduce-transparency", s.reduce_transparency);
+      setDurationSecs(Math.max(2, Math.min(60, s.notification_duration_secs ?? 7)));
     };
 
     invoke<UiSettings>("get_ui_settings").then(applyTheme).catch(() => {});
@@ -108,11 +110,11 @@ export function ToastPopupView() {
     if (!payload || hovered) return;
     timerRef.current = setTimeout(() => {
       void invoke("hide_alert_toast");
-    }, 7000);
+    }, durationSecs * 1000);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [payload, hovered]);
+  }, [payload, hovered, durationSecs]);
 
   const primaryHost = useMemo(
     () => (payload ? parsePrimaryHost(payload.data_json) : null),

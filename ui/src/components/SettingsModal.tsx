@@ -377,6 +377,49 @@ export function SettingsModal({
                   </button>
                 </div>
 
+                {/* Notification duration timer */}
+                <div
+                  className={`flex items-center justify-between gap-3 py-2 border-b transition-opacity ${
+                    settings.desktop_notifications_enabled
+                      ? ""
+                      : "opacity-40 pointer-events-none"
+                  }`}
+                  style={{ borderColor: "var(--glass-border)" }}
+                >
+                  <div>
+                    <div className="font-medium">Popup display duration</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      How long each notification popup stays visible on screen
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-md glass-subtle shrink-0">
+                    {[3, 5, 7, 10, 15, 30].map((secs) => {
+                      const active = (settings.notification_duration_secs ?? 7) === secs;
+                      return (
+                        <button
+                          key={secs}
+                          type="button"
+                          disabled={!settings.desktop_notifications_enabled}
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              notification_duration_secs: secs,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer tabular-nums"
+                          style={
+                            active
+                              ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                              : { color: "var(--text-secondary)" }
+                          }
+                        >
+                          {secs}s
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {alertSettings ? (
                   <>
                     <div

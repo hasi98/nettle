@@ -73,6 +73,7 @@ function MainApp() {
     geoip_auto_download: true,
     autostart_prompted: true,
     desktop_notifications_enabled: true,
+    notification_duration_secs: 7,
   });
   const [osReduceTransparency, setOsReduceTransparency] = useState(false);
   const [alertsResp, setAlertsResp] = useState<AlertsResponse | null>(null);
