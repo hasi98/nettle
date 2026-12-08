@@ -522,9 +522,10 @@ export function TrafficView({
       ...(idx === 0 && windowAlertMarkers.length > 0
         ? {
             markPoint: {
-              symbol: "pin",
-              symbolSize: 24,
-              label: { fontSize: 9, color: "#fff" },
+              symbol: "circle",
+              symbolSize: 18,
+              symbolOffset: [0, -10],
+              label: { fontSize: 9, fontWeight: 700, color: "#fff" },
               data: windowAlertMarkers,
             },
           }
@@ -1215,76 +1216,104 @@ export function TrafficView({
         )}
       </div>
 
-      {/* Bottom Compact Transport & Gauge Strip */}
+      {/* Bottom Donut + Stat Pills Strip */}
       <footer
-        className="h-[64px] px-5 border-t flex items-center justify-between gap-6 shrink-0"
+        className="h-[68px] px-5 border-t flex items-center justify-between gap-5 shrink-0"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
       >
-        <div className="flex items-center gap-5 h-full">
-          <div className="flex items-center gap-2">
-            <div className="text-right tabular-nums leading-tight">
-              <div className="text-[12px] font-semibold">{formatBytes(stacked.totalDown)}</div>
-              <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-                {formatRate(latestTick?.total_down_bps ?? 0)}
-              </div>
-            </div>
-            <span className="text-[12px] font-bold" style={{ color: "var(--accent-text)" }}>↓</span>
-          </div>
-
-          {/* Center Arc Gauge */}
-          <div className="relative flex items-center justify-center w-[100px] h-[50px]">
-            <svg viewBox="0 0 100 50" className="w-[100px] h-[50px] block" aria-hidden="true">
-              <path
-                d="M 10 44 A 40 40 0 0 1 90 44"
+        <div className="flex items-center gap-4">
+          {/* Full Donut Ring + Total Traffic */}
+          <div className="flex items-center gap-2.5 pr-2">
+            <svg viewBox="0 0 44 44" className="w-10 h-10 -rotate-90 shrink-0" aria-hidden="true">
+              <circle
+                cx="22"
+                cy="22"
+                r="16"
                 fill="none"
-                stroke="var(--glass-border)"
-                strokeWidth="4"
-                strokeLinecap="round"
+                stroke="color-mix(in srgb, var(--accent) 22%, transparent)"
+                strokeWidth="5"
               />
-              <path
-                d="M 10 44 A 40 40 0 0 1 90 44"
+              <circle
+                cx="22"
+                cy="22"
+                r="16"
                 fill="none"
                 stroke="var(--accent)"
-                strokeWidth="4"
+                strokeWidth="5"
                 strokeLinecap="round"
-                strokeDasharray="126"
-                strokeDashoffset={totalRangeBytes > 0 ? 22 : 112}
+                strokeDasharray="100.53"
+                strokeDashoffset={
+                  totalRangeBytes > 0
+                    ? 100.53 * (1 - Math.max(0.06, downRatioPct / 100))
+                    : 100.53
+                }
               />
             </svg>
-            <div className="absolute bottom-[5px] inset-x-0 text-center leading-none">
-              <div className="text-[11px] font-bold tabular-nums">
+            <div className="leading-tight">
+              <div className="text-[14px] font-bold tabular-nums">
                 {formatBytes(totalRangeBytes)}
+              </div>
+              <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                Total Traffic
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-[12px] font-bold" style={{ color: "#C0835C" }}>↑</span>
-            <div className="tabular-nums leading-tight">
-              <div className="text-[12px] font-semibold">{formatBytes(stacked.totalUp)}</div>
+          {/* Download Stat Pill */}
+          <div className="glass-subtle rounded-lg px-3 py-1.5 flex items-center gap-2.5 min-w-[148px]">
+            <span
+              className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--accent) 18%, transparent)",
+                color: "var(--accent-text)",
+              }}
+            >
+              ↓
+            </span>
+            <div className="leading-tight tabular-nums">
+              <div className="text-[12px] font-bold">{formatBytes(stacked.totalDown)}</div>
               <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-                {formatRate(latestTick?.total_up_bps ?? 0)}
+                Download · {formatRate(latestTick?.total_down_bps ?? 0)}
+              </div>
+            </div>
+          </div>
+
+          {/* Upload Stat Pill */}
+          <div className="glass-subtle rounded-lg px-3 py-1.5 flex items-center gap-2.5 min-w-[148px]">
+            <span
+              className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+              style={{
+                backgroundColor: "color-mix(in srgb, #C0835C 20%, transparent)",
+                color: "#C0835C",
+              }}
+            >
+              ↑
+            </span>
+            <div className="leading-tight tabular-nums">
+              <div className="text-[12px] font-bold">{formatBytes(stacked.totalUp)}</div>
+              <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                Upload · {formatRate(latestTick?.total_up_bps ?? 0)}
               </div>
             </div>
           </div>
         </div>
 
-        <div
-          className="flex-1 max-w-[380px] pl-5 border-l flex flex-col gap-1.5 text-[11px]"
-          style={{ borderColor: "var(--glass-border)" }}
-        >
+        <div className="flex-1 max-w-[330px] flex flex-col gap-1.5 text-[11px]">
           <div className="flex items-center justify-between gap-3">
-            <span className="flex items-center gap-2">
-              <span style={{ color: "var(--text-secondary)" }}>DOWN</span>
+            <span className="flex items-center gap-1.5">
+              <span style={{ color: "var(--text-secondary)" }}>Download</span>
               <span className="font-semibold tabular-nums">{downRatioPct}%</span>
-              <span style={{ color: "var(--text-secondary)" }}>· UP</span>
+              <span style={{ color: "var(--text-secondary)" }}>· Upload</span>
               <span className="font-semibold tabular-nums">{100 - downRatioPct}%</span>
             </span>
             <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
               {activeAppsCount} active · {apps.length} today
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: "var(--glass-subtle-bg)" }}>
+          <div
+            className="w-full h-1.5 rounded-full overflow-hidden flex"
+            style={{ backgroundColor: "var(--glass-subtle-bg)" }}
+          >
             <div className="h-full" style={{ width: `${downRatioPct}%`, backgroundColor: "var(--accent)" }} />
             <div className="h-full" style={{ width: `${100 - downRatioPct}%`, backgroundColor: "#C0835C" }} />
           </div>

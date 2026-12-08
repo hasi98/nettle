@@ -40,8 +40,8 @@ function TabIcon({ id }: { id: NavTab }) {
     case "alerts":
       return (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-          <path d="M12 3a6 6 0 0 0-6 6c0 4.5 6 12 6 12s6-7.5 6-12a6 6 0 0 0-6-6z" />
-          <circle cx="12" cy="9" r="2" />
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" strokeLinejoin="round" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" />
         </svg>
       );
   }
@@ -113,8 +113,8 @@ export function TopBar({
     >
       {/* Left: Brand + compact state */}
       <div data-tauri-drag-region className="flex items-center gap-2 min-w-[155px]">
-        <div data-tauri-drag-region className="w-6 h-6 flex items-center justify-center shrink-0">
-          <NettleLogo size={22} />
+        <div data-tauri-drag-region className="w-7 h-7 flex items-center justify-center shrink-0">
+          <NettleLogo size={24} />
         </div>
         <div data-tauri-drag-region className="flex flex-col leading-tight">
           <span data-tauri-drag-region className="text-[12px] font-semibold tracking-tight">
