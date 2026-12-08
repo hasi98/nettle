@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import type {
+  AlertRow,
   AlertsResponse,
   AppSummary,
   AwaySummary,
@@ -15,6 +16,8 @@ import type {
   ServiceStatus,
   UiSettings,
 } from "./types";
+
+const EMPTY_ALERTS: AlertRow[] = [];
 import { TopBar, type NavTab } from "./components/TopBar";
 import { TrafficView } from "./components/TrafficView";
 import { FirewallAppsView } from "./components/FirewallAppsView";
@@ -231,15 +234,15 @@ function MainApp() {
     }).catch(() => {});
   };
 
-  const handleSelectApp = (app: AppSummary) => {
+  const handleSelectApp = useCallback((app: AppSummary) => {
     setSelectedApp(app);
     setActiveTab("protect");
-  };
+  }, []);
 
-  const handleSelectAlertFromGraph = (alertId: number) => {
+  const handleSelectAlertFromGraph = useCallback((alertId: number) => {
     setSelectedAlertId(alertId);
     setActiveTab("alerts");
-  };
+  }, []);
 
   return (
     <div className="h-screen relative overflow-hidden antialiased">
@@ -387,7 +390,7 @@ function MainApp() {
               <TrafficView
                 apps={apps}
                 latestTick={latestTick}
-                alerts={alertsResp?.alerts ?? []}
+                alerts={alertsResp?.alerts ?? EMPTY_ALERTS}
                 paused={paused}
                 connected={connState.kind === "connected" || demoMode}
                 themeKey={themeKey}

@@ -189,6 +189,9 @@ export function TrafficView({
 
   const chartEl = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const chartConfiguredRef = useRef(false);
+  const onSelectAlertRef = useRef(onSelectAlert);
+  onSelectAlertRef.current = onSelectAlert;
   const usageChartEl = useRef<HTMLDivElement | null>(null);
   const usageChartRef = useRef<echarts.ECharts | null>(null);
   const liveSeriesRef = useRef<{ bandPoints: Map<string, Array<[number, number]>> }>({
@@ -272,25 +275,29 @@ export function TrafficView({
   // Initialize Graph ECharts instance when in graph sub-mode
   useEffect(() => {
     if (subMode !== "graph" || !chartEl.current) return;
+    chartConfiguredRef.current = false;
     const chart = echarts.init(chartEl.current);
     chartRef.current = chart;
 
     chart.on("click", (params: echarts.ECElementEvent) => {
       const data = params?.data as { alertId?: number } | null | undefined;
       if (data && typeof data.alertId === "number") {
-        onSelectAlert(data.alertId);
+        onSelectAlertRef.current(data.alertId);
       }
     });
 
-    const ro = new ResizeObserver(() => chart.resize());
+    const ro = new ResizeObserver(() => {
+      if (!chart.isDisposed()) chart.resize();
+    });
     ro.observe(chartEl.current);
 
     return () => {
       ro.disconnect();
+      chartConfiguredRef.current = false;
       chart.dispose();
       chartRef.current = null;
     };
-  }, [subMode, onSelectAlert]);
+  }, [subMode]);
 
   // Alert markers inside window
   const windowAlertMarkers = useMemo(() => {
@@ -403,13 +410,14 @@ export function TrafficView({
       },
       true,
     );
+    chartConfiguredRef.current = true;
   }, [subMode, stacked, range, themeKey, windowBounds, windowAlertMarkers]);
 
   // Append 1pt/sec live tick
   useEffect(() => {
     if (subMode !== "graph" || paused || !latestTick || (range !== "5m" && range !== "1h")) return;
     const chart = chartRef.current;
-    if (!chart || stacked.bands.length === 0) return;
+    if (!chart || chart.isDisposed() || !chartConfiguredRef.current || stacked.bands.length === 0) return;
 
     const tsMs = latestTick.ts * 1000;
     const minMs = (latestTick.ts - rangeToSeconds(range)) * 1000;
