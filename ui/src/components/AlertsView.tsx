@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AlertKind,
   AlertRow,
   AlertsResponse,
   AppSummary,
@@ -27,25 +28,6 @@ const CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: "new-hosts", label: "New hosts" },
 ];
 
-function relativeTime(ts: number): string {
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
-  if (diff < 60) return `${diff}s ago`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
-}
-
-function severityColor(severity: AlertRow["severity"]): string {
-  switch (severity) {
-    case "high":
-      return "var(--status-err)";
-    case "warning":
-      return "var(--status-warn)";
-    default:
-      return "var(--accent-text)";
-  }
-}
-
 interface ParsedAlertData {
   exe_path?: string;
   sha256?: string;
@@ -63,17 +45,78 @@ function parseAlertData(raw: string): ParsedAlertData {
   }
 }
 
+function kindLabel(kind: AlertKind): string {
+  switch (kind) {
+    case "first-app":
+      return "First network activity";
+    case "spike":
+      return "Bandwidth spike";
+    case "new-hosts":
+      return "New destinations";
+  }
+}
+
+function dayGroupLabel(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startToday - startDay) / 86400000);
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function clockTime(epochSec: number): string {
+  return new Date(epochSec * 1000).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function AlertBadge({ kind, severity }: { kind: AlertKind; severity: AlertRow["severity"] }) {
+  if (kind === "first-app") {
+    return (
+      <span
+        className="w-7 h-7 rounded-full flex items-center justify-center text-[8px] font-bold tracking-tight shrink-0"
+        style={{ backgroundColor: "#4ea854", color: "#fff" }}
+      >
+        NEW
+      </span>
+    );
+  }
+  if (kind === "spike") {
+    return (
+      <span
+        className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+        style={{
+          backgroundColor: severity === "high" ? "var(--status-err)" : "var(--status-warn)",
+          color: "#fff",
+        }}
+      >
+        !
+      </span>
+    );
+  }
+  return (
+    <span
+      className="w-7 h-7 rounded-full flex items-center justify-center text-[8px] font-bold tracking-tight shrink-0"
+      style={{ backgroundColor: "#5c7d99", color: "#fff" }}
+    >
+      HOST
+    </span>
+  );
+}
+
 function SpikeMiniChart({ appId, centerTs }: { appId: number | null; centerTs: number }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const from = centerTs - 1800;
-    const to = centerTs + 600;
     invoke<UsageResponse>("get_usage", {
-      from,
-      to,
+      from: centerTs - 1800,
+      to: centerTs + 600,
       resolution: "1m",
       appId,
     })
@@ -106,47 +149,23 @@ function SpikeMiniChart({ appId, centerTs }: { appId: number | null; centerTs: n
     const ups = entries.map(([, v]) => Math.round(v.up / 60));
 
     const cs = getComputedStyle(document.documentElement);
-    const textSecondary = cs.getPropertyValue("--text-secondary").trim() || "#9a958f";
-    const accent = cs.getPropertyValue("--accent").trim() || "#5FA37A";
-    const warn = cs.getPropertyValue("--status-warn").trim() || "#d89c4a";
+    const textSecondary = cs.getPropertyValue("--axis-color").trim() || "#84928c";
+    const accent = cs.getPropertyValue("--accent").trim() || "#5fa37a";
+    const warn = cs.getPropertyValue("--status-warn").trim() || "#d4a359";
 
     chart.setOption({
       animation: false,
-      grid: { left: 48, right: 12, top: 10, bottom: 22 },
-      tooltip: { trigger: "axis" },
-      xAxis: {
-        type: "category",
-        data: labels,
-        axisLabel: { color: textSecondary, fontSize: 10 },
-      },
+      grid: { left: 46, right: 10, top: 8, bottom: 20 },
+      tooltip: { trigger: "axis", textStyle: { fontSize: 10 } },
+      xAxis: { type: "category", data: labels, axisLabel: { color: textSecondary, fontSize: 9 } },
       yAxis: {
         type: "value",
-        axisLabel: {
-          color: textSecondary,
-          fontSize: 10,
-          formatter: (val: number) => `${formatBytes(val)}/s`,
-        },
+        axisLabel: { color: textSecondary, fontSize: 9, formatter: (val: number) => `${formatBytes(val)}/s` },
         splitLine: { lineStyle: { color: "rgba(255,255,255,0.06)" } },
       },
       series: [
-        {
-          name: "Download",
-          type: "line",
-          smooth: true,
-          showSymbol: false,
-          data: downs,
-          lineStyle: { color: accent, width: 1.5 },
-          areaStyle: { color: accent, opacity: 0.16 },
-        },
-        {
-          name: "Upload",
-          type: "line",
-          smooth: true,
-          showSymbol: false,
-          data: ups,
-          lineStyle: { color: warn, width: 1.5 },
-          areaStyle: { color: warn, opacity: 0.16 },
-        },
+        { name: "Download", type: "line", smooth: true, showSymbol: false, data: downs, lineStyle: { color: accent, width: 1.5 }, areaStyle: { color: accent, opacity: 0.16 } },
+        { name: "Upload", type: "line", smooth: true, showSymbol: false, data: ups, lineStyle: { color: warn, width: 1.5 }, areaStyle: { color: warn, opacity: 0.16 } },
       ],
     });
     const onResize = () => chart.resize();
@@ -158,11 +177,11 @@ function SpikeMiniChart({ appId, centerTs }: { appId: number | null; centerTs: n
   }, [usage]);
 
   return (
-    <div className="glass-subtle rounded-xl p-3">
-      <div className="text-[11px] font-medium mb-1" style={{ color: "var(--text-secondary)" }}>
+    <div className="glass-subtle rounded p-2">
+      <div className="text-[10px] mb-1" style={{ color: "var(--text-secondary)" }}>
         Usage around event time
       </div>
-      <div ref={ref} className="w-full h-36" />
+      <div ref={ref} className="w-full h-28" />
     </div>
   );
 }
@@ -191,7 +210,9 @@ export function AlertsView({
   onSelectAlertId: (id: number | null) => void;
 }) {
   const [filter, setFilter] = useState<FilterChip>("all");
+  const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
   const [blockPrompt, setBlockPrompt] = useState<{
     appId: number;
     appName: string;
@@ -204,18 +225,40 @@ export function AlertsView({
 
   const filteredAlerts = useMemo(() => {
     const list = alertsResp?.alerts ?? [];
+    const q = search.trim().toLowerCase();
     return list.filter((a) => {
-      if (filter === "unread") return a.read_at === null;
-      if (filter === "first-app" || filter === "spike" || filter === "new-hosts") {
-        return a.kind === filter;
+      if (filter === "unread" && a.read_at !== null) return false;
+      if ((filter === "first-app" || filter === "spike" || filter === "new-hosts") && a.kind !== filter) {
+        return false;
       }
-      return true;
+      if (!q) return true;
+      return (
+        a.title.toLowerCase().includes(q) ||
+        a.body.toLowerCase().includes(q) ||
+        (a.app_name ?? "").toLowerCase().includes(q)
+      );
     });
-  }, [alertsResp, filter]);
+  }, [alertsResp, filter, search]);
 
-  const selectedAlert = useMemo(
-    () => filteredAlerts.find((a) => a.id === selectedAlertId) ?? alertsResp?.alerts.find((a) => a.id === selectedAlertId) ?? null,
-    [filteredAlerts, alertsResp, selectedAlertId],
+  const groupedByDay = useMemo(() => {
+    const groups: Array<{ label: string; items: AlertRow[] }> = [];
+    const byLabel = new Map<string, AlertRow[]>();
+    for (const a of filteredAlerts) {
+      const label = dayGroupLabel(a.created_at);
+      let bucket = byLabel.get(label);
+      if (!bucket) {
+        bucket = [];
+        byLabel.set(label, bucket);
+        groups.push({ label, items: bucket });
+      }
+      bucket.push(a);
+    }
+    return groups;
+  }, [filteredAlerts]);
+
+  const unreadIds = useMemo(
+    () => (alertsResp?.alerts ?? []).filter((a) => a.read_at === null).map((a) => a.id),
+    [alertsResp],
   );
 
   const handleMarkRead = async (id: number) => {
@@ -225,6 +268,17 @@ export function AlertsView({
       onRefreshAlerts();
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (unreadIds.length === 0) return;
+    setMarkingAll(true);
+    try {
+      await Promise.all(unreadIds.map((id) => invoke("mark_alert_read", { id })));
+      onRefreshAlerts();
+    } finally {
+      setMarkingAll(false);
     }
   };
 
@@ -248,91 +302,14 @@ export function AlertsView({
     }
   };
 
-  const selectedData = selectedAlert ? parseAlertData(selectedAlert.data_json) : {};
-
   return (
-    <div className="flex flex-col gap-3">
-      {learningActive && alertsResp && (
-        <div
-          className="glass-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3"
-          style={{
-            borderColor: "color-mix(in srgb, var(--accent) 40%, var(--glass-border))",
-          }}
-        >
-          <div className="flex flex-col gap-0.5">
-            <span className="text-[12px] font-semibold" style={{ color: "var(--accent-text)" }}>
-              Learning your normal traffic
-            </span>
-            <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              New-host alerts are suppressed while Nettle builds a baseline. Ends on{" "}
-              {new Date(alertsResp.baseline_ends_at * 1000).toLocaleDateString()}.
-            </span>
-          </div>
-        </div>
-      )}
-
-      {awaySummary && (
-        <div className="glass-card rounded-2xl p-5 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h2 className="text-[14px] font-semibold">While you were away</h2>
-              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                {new Date(awaySummary.since_ts * 1000).toLocaleString()} –{" "}
-                {new Date(awaySummary.until_ts * 1000).toLocaleTimeString()}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onDismissAway}
-              className="px-3 py-1 rounded-lg text-[12px] glass-subtle cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
-            <div className="glass-subtle rounded-xl p-3">
-              <div style={{ color: "var(--text-secondary)" }}>Downloaded</div>
-              <div className="text-[15px] font-semibold tabular-nums">
-                {formatBytes(awaySummary.total_down)}
-              </div>
-            </div>
-            <div className="glass-subtle rounded-xl p-3">
-              <div style={{ color: "var(--text-secondary)" }}>Uploaded</div>
-              <div className="text-[15px] font-semibold tabular-nums">
-                {formatBytes(awaySummary.total_up)}
-              </div>
-            </div>
-            <div className="glass-subtle rounded-xl p-3">
-              <div style={{ color: "var(--text-secondary)" }}>New apps</div>
-              <div className="text-[15px] font-semibold tabular-nums">
-                {awaySummary.new_apps_count}
-              </div>
-            </div>
-            <div className="glass-subtle rounded-xl p-3">
-              <div style={{ color: "var(--text-secondary)" }}>Alerts</div>
-              <div className="text-[13px] font-medium tabular-nums">
-                {awaySummary.alerts_high} high · {awaySummary.alerts_warning} warn ·{" "}
-                {awaySummary.alerts_info} info
-              </div>
-            </div>
-          </div>
-
-          {awaySummary.top_apps.length > 0 && (
-            <div className="flex flex-wrap gap-2 text-[12px]">
-              <span style={{ color: "var(--text-secondary)" }}>Top apps:</span>
-              {awaySummary.top_apps.map((a) => (
-                <span key={a.app_id} className="glass-subtle px-2.5 py-0.5 rounded-full">
-                  {a.name} ({formatBytes(a.bytes_down + a.bytes_up)})
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="flex items-center gap-1.5 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0">
+      {/* Compact Ribbon */}
+      <div
+        className="h-11 px-4 border-b flex items-center justify-between gap-3 shrink-0"
+        style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
+      >
+        <div className="flex items-center gap-1.5">
           {CHIPS.map((c) => {
             const active = filter === c.id;
             return (
@@ -340,15 +317,11 @@ export function AlertsView({
                 key={c.id}
                 type="button"
                 onClick={() => setFilter(c.id)}
-                className="px-3 py-1.5 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
+                className="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors"
                 style={
                   active
                     ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
-                    : {
-                        backgroundColor: "var(--glass-subtle-bg)",
-                        border: "1px solid var(--glass-border)",
-                        color: "var(--text-secondary)",
-                      }
+                    : { color: "var(--text-secondary)" }
                 }
               >
                 {c.label}
@@ -356,296 +329,307 @@ export function AlertsView({
             );
           })}
         </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={unreadIds.length === 0 || markingAll}
+            onClick={handleMarkAllRead}
+            className="px-2.5 py-1 rounded-full text-[11px] glass-subtle cursor-pointer disabled:opacity-45 hover:bg-white/10"
+          >
+            {markingAll ? "Marking..." : "Mark all as read"}
+          </button>
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search..."
+            aria-label="Search alerts"
+            className="w-44 px-2.5 py-1 rounded-full text-[11px] glass-subtle focus:outline-none"
+            style={{ color: "var(--text-primary)" }}
+          />
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
-        <div className="md:col-span-6 glass-card rounded-2xl p-2.5 flex flex-col gap-1 max-h-[430px] overflow-y-auto">
-          {filteredAlerts.length === 0 ? (
-            <div
-              className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-1.5"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <p className="text-[14px] font-medium" style={{ color: "var(--text-primary)" }}>
-                No alerts
-              </p>
-              <p className="text-[12px] max-w-xs">
-                Nettle stays quiet unless an app shows unusual activity, a new app appears, or a
-                known app reaches a new destination.
-              </p>
+      {/* Scrollable Timeline */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-3">
+        {learningActive && alertsResp && (
+          <div
+            className="rounded-md px-3 py-1.5 border text-[11px] flex items-center justify-between gap-3"
+            style={{
+              borderColor: "color-mix(in srgb, var(--accent) 35%, var(--glass-border))",
+              backgroundColor: "color-mix(in srgb, var(--accent) 8%, transparent)",
+            }}
+          >
+            <span>
+              <strong style={{ color: "var(--accent-text)" }}>Learning normal traffic:</strong>{" "}
+              <span style={{ color: "var(--text-secondary)" }}>
+                new-host alerts are suppressed until{" "}
+                {new Date(alertsResp.baseline_ends_at * 1000).toLocaleDateString()}.
+              </span>
+            </span>
+          </div>
+        )}
+
+        {awaySummary && (
+          <div className="glass-card rounded-md px-3.5 py-2.5 flex items-center justify-between gap-4 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="font-semibold">While you were away:</span>
+              <span>↓ {formatBytes(awaySummary.total_down)}</span>
+              <span>↑ {formatBytes(awaySummary.total_up)}</span>
+              <span>{awaySummary.new_apps_count} new apps</span>
+              <span style={{ color: "var(--text-secondary)" }}>
+                {awaySummary.alerts_high} high · {awaySummary.alerts_warning} warn ·{" "}
+                {awaySummary.alerts_info} info
+              </span>
             </div>
-          ) : (
-            filteredAlerts.map((a) => {
-              const selected = selectedAlert?.id === a.id;
-              const unread = a.read_at === null;
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectAlertId(a.id);
-                    if (unread) {
-                      void handleMarkRead(a.id);
-                    }
-                  }}
-                  className="w-full text-left rounded-xl px-3.5 py-2.5 flex items-start gap-3 transition-colors cursor-pointer"
-                  style={
-                    selected
-                      ? {
-                          backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)",
-                          border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)",
-                        }
-                      : {
-                          backgroundColor: "transparent",
-                          border: "1px solid transparent",
-                        }
-                  }
-                >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0"
-                    style={{ backgroundColor: severityColor(a.severity) }}
-                  />
-                  {a.exe_path && <AppIcon exePath={a.exe_path} name={a.app_name ?? "App"} size={24} />}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-[13px] truncate ${unread ? "font-semibold" : "font-medium"}`}
+            <button
+              type="button"
+              onClick={onDismissAway}
+              className="px-2 py-0.5 rounded glass-subtle cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {groupedByDay.length === 0 ? (
+          <div
+            className="flex-1 flex flex-col items-center justify-center py-12 text-center gap-1"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <p className="text-[12px] font-medium" style={{ color: "var(--text-primary)" }}>
+              No alerts
+            </p>
+            <p className="text-[11px] max-w-sm">
+              Nettle stays quiet unless a new app connects, a known app hits new hosts, or a
+              traffic spike occurs.
+            </p>
+          </div>
+        ) : (
+          groupedByDay.map((group) => (
+            <section key={group.label} className="flex flex-col gap-1.5">
+              <h2 className="text-[11px] font-medium px-0.5" style={{ color: "var(--text-secondary)" }}>
+                {group.label}
+              </h2>
+
+              <div
+                className="glass-card rounded-md overflow-hidden divide-y"
+                style={{ borderColor: "var(--glass-border)" }}
+              >
+                {group.items.map((a) => {
+                  const isExpanded = selectedAlertId === a.id;
+                  const unread = a.read_at === null;
+                  const data = parseAlertData(a.data_json);
+                  const previewHost = data.hosts?.[0];
+
+                  return (
+                    <div key={a.id} className="flex flex-col">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectAlertId(isExpanded ? null : a.id);
+                          if (unread) void handleMarkRead(a.id);
+                        }}
+                        className="w-full text-left px-3 py-2 flex items-center justify-between gap-3 hover:bg-white/5 cursor-pointer transition-colors"
                       >
-                        {a.title}
-                      </span>
-                      <span
-                        className="text-[11px] shrink-0 tabular-nums"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        {relativeTime(a.created_at)}
-                      </span>
-                    </div>
-                    <div
-                      className="text-[11px] flex items-center gap-2"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      <span>{a.app_name ?? "Total network"}</span>
-                      {unread && (
-                        <span
-                          className="inline-block w-1.5 h-1.5 rounded-full"
-                          style={{ backgroundColor: "var(--accent)" }}
-                          title="Unread"
-                        />
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: unread ? "var(--status-err)" : "transparent",
+                            }}
+                          />
+                          <AlertBadge kind={a.kind} severity={a.severity} />
+                          {a.exe_path && (
+                            <AppIcon exePath={a.exe_path} name={a.app_name ?? "App"} size={18} />
+                          )}
+                          <div className="min-w-0 flex items-center gap-1.5 text-[12px] truncate">
+                            <span className={unread ? "font-semibold truncate" : "font-medium truncate"}>
+                              {a.title}
+                            </span>
+                            {previewHost && (
+                              <span className="inline-flex items-center gap-1 text-[11px] shrink-0" style={{ color: "var(--text-secondary)" }}>
+                                {previewHost.country_code && (
+                                  <CountryFlag code={previewHost.country_code} />
+                                )}
+                                <span className="truncate max-w-[180px]">{previewHost.host}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          className="flex flex-col items-end leading-tight shrink-0 text-[10px] tabular-nums"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span>{kindLabel(a.kind)}</span>
+                          <span>{clockTime(a.created_at)}</span>
+                        </div>
+                      </button>
+
+                      {/* Inline expanded details drawer */}
+                      {isExpanded && (
+                        <div
+                          className="px-4 py-3 border-t flex flex-col gap-2.5 text-[11px]"
+                          style={{
+                            borderColor: "var(--glass-border)",
+                            backgroundColor: "var(--glass-subtle-bg)",
+                          }}
+                        >
+                          <p className="text-[12px]">{a.body}</p>
+
+                          {(a.exe_path || data.exe_path) && (
+                            <div className="font-mono text-[10px] break-all" style={{ color: "var(--text-secondary)" }}>
+                              {a.exe_path ?? data.exe_path}
+                            </div>
+                          )}
+
+                          {data.hosts && data.hosts.length > 0 && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {data.hosts.map((h) => (
+                                <div
+                                  key={h.host}
+                                  className="glass-subtle rounded px-2.5 py-1 flex items-center justify-between gap-2"
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    {h.country_code && <CountryFlag code={h.country_code} />}
+                                    <span className="truncate">{h.host}</span>
+                                  </span>
+                                  {typeof h.bytes === "number" && (
+                                    <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
+                                      {formatBytes(h.bytes)}
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {data.domains && data.domains.length > 0 && (
+                            <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                              {data.domains.map((d) => (
+                                <span key={d} className="glass-subtle px-2 py-0.5 rounded text-[10px]">
+                                  {d}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {a.kind === "spike" && (
+                            <SpikeMiniChart
+                              appId={a.app_id}
+                              centerTs={data.peak_at ?? a.created_at}
+                            />
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              disabled={busyId === a.id}
+                              onClick={() => handleDismiss(a.id)}
+                              className="px-2.5 py-1 rounded glass-subtle cursor-pointer hover:bg-white/10"
+                            >
+                              Dismiss
+                            </button>
+                            {a.app_id !== null && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleMuteApp(a.app_id!)}
+                                  className="px-2.5 py-1 rounded glass-subtle cursor-pointer hover:bg-white/10"
+                                >
+                                  Mute app alerts
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const found = apps.find((app) => app.app_id === a.app_id);
+                                    if (found) onOpenAppDetail(found);
+                                  }}
+                                  className="px-2.5 py-1 rounded font-medium cursor-pointer"
+                                  style={{
+                                    backgroundColor: "var(--accent)",
+                                    color: "var(--on-accent)",
+                                  }}
+                                >
+                                  Inspect app
+                                </button>
+                                {a.kind === "first-app" &&
+                                  (() => {
+                                    const appBlocks = fwRules.filter(
+                                      (r) => r.app_id === a.app_id && r.enabled && r.action === "block",
+                                    );
+                                    if (appBlocks.length > 0) {
+                                      return (
+                                        <span
+                                          className="px-2 py-0.5 rounded font-medium"
+                                          style={{
+                                            backgroundColor:
+                                              "color-mix(in srgb, var(--status-err) 18%, transparent)",
+                                            color: "var(--status-err)",
+                                          }}
+                                        >
+                                          Blocked ({appBlocks.map((r) => r.direction).join("/")})
+                                        </span>
+                                      );
+                                    }
+                                    const exe = a.exe_path ?? data.exe_path ?? "";
+                                    const refusal = getBlockRefusal(exe);
+                                    if (refusal) {
+                                      return (
+                                        <span title={refusal} className="px-2 py-0.5 rounded opacity-60 glass-subtle">
+                                          Protected
+                                        </span>
+                                      );
+                                    }
+                                    return (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setBlockPrompt({
+                                              appId: a.app_id!,
+                                              appName: a.app_name ?? "App",
+                                              exePath: exe,
+                                              direction: "out",
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded font-medium cursor-pointer"
+                                          style={{ backgroundColor: "var(--status-err)", color: "#fff" }}
+                                        >
+                                          Block outbound
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setBlockPrompt({
+                                              appId: a.app_id!,
+                                              appName: a.app_name ?? "App",
+                                              exePath: exe,
+                                              direction: "both",
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded font-medium glass-subtle cursor-pointer"
+                                          style={{ color: "var(--status-err)" }}
+                                        >
+                                          Block both
+                                        </button>
+                                      </>
+                                    );
+                                  })()}
+                              </>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        <div className="md:col-span-6 glass-card rounded-2xl p-4 flex flex-col gap-3 max-h-[430px] overflow-y-auto">
-          {!selectedAlert ? (
-            <div
-              className="flex-1 flex items-center justify-center text-[13px]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              Select an alert to inspect details
-            </div>
-          ) : (
-            <>
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  {selectedAlert.exe_path && (
-                    <AppIcon
-                      exePath={selectedAlert.exe_path}
-                      name={selectedAlert.app_name ?? "App"}
-                      size={32}
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <h3 className="text-[15px] font-semibold leading-snug">
-                      {selectedAlert.title}
-                    </h3>
-                    <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                      {new Date(selectedAlert.created_at * 1000).toLocaleString()} ·{" "}
-                      {selectedAlert.severity.toUpperCase()}
-                    </p>
-                  </div>
-                </div>
+                  );
+                })}
               </div>
-
-              <p className="text-[13px] leading-relaxed">{selectedAlert.body}</p>
-
-              {(selectedAlert.exe_path || selectedData.exe_path) && (
-                <div className="glass-subtle rounded-xl px-3.5 py-2.5 text-[12px] break-all">
-                  <span style={{ color: "var(--text-secondary)" }}>Executable: </span>
-                  <span className="font-mono">
-                    {selectedAlert.exe_path ?? selectedData.exe_path}
-                  </span>
-                </div>
-              )}
-
-              {selectedData.hosts && selectedData.hosts.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                    Destinations
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {selectedData.hosts.map((h) => (
-                      <div
-                        key={h.host}
-                        className="glass-subtle rounded-lg px-3 py-1.5 text-[12px] flex items-center justify-between gap-2"
-                      >
-                        <span className="flex items-center gap-2 truncate">
-                          {h.country_code && <CountryFlag code={h.country_code} />}
-                          <span className="truncate">{h.host}</span>
-                        </span>
-                        {typeof h.bytes === "number" && (
-                          <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
-                            {formatBytes(h.bytes)}
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {selectedData.domains && selectedData.domains.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                    New domains ({selectedData.domains.length})
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                    {selectedData.domains.map((d) => (
-                      <span key={d} className="glass-subtle px-2.5 py-1 rounded-md text-[12px]">
-                        {d}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {selectedAlert.kind === "spike" && (
-                <SpikeMiniChart
-                  appId={selectedAlert.app_id}
-                  centerTs={selectedData.peak_at ?? selectedAlert.created_at}
-                />
-              )}
-
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--glass-border)]">
-                {selectedAlert.read_at === null && (
-                  <button
-                    type="button"
-                    disabled={busyId === selectedAlert.id}
-                    onClick={() => handleMarkRead(selectedAlert.id)}
-                    className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
-                  >
-                    Mark read
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busyId === selectedAlert.id}
-                  onClick={() => handleDismiss(selectedAlert.id)}
-                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
-                >
-                  Dismiss
-                </button>
-                {selectedAlert.app_id !== null && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleMuteApp(selectedAlert.app_id!)}
-                      className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
-                    >
-                      Mute this app&apos;s alerts
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const found = apps.find((a) => a.app_id === selectedAlert.app_id);
-                        if (found) onOpenAppDetail(found);
-                      }}
-                      className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--accent)",
-                        color: "var(--on-accent)",
-                      }}
-                    >
-                      Open app detail
-                    </button>
-                    {selectedAlert.kind === "first-app" &&
-                      (() => {
-                        const appBlocks = fwRules.filter(
-                          (r) =>
-                            r.app_id === selectedAlert.app_id &&
-                            r.enabled &&
-                            r.action === "block",
-                        );
-                        if (appBlocks.length > 0) {
-                          return (
-                            <span
-                              className="px-2.5 py-1 rounded-full text-[11px] font-medium"
-                              style={{
-                                backgroundColor:
-                                  "color-mix(in srgb, var(--status-err) 18%, transparent)",
-                                color: "var(--status-err)",
-                              }}
-                            >
-                              Blocked ({appBlocks.map((r) => r.direction).join("/")})
-                            </span>
-                          );
-                        }
-                        const exe = selectedAlert.exe_path ?? selectedData.exe_path ?? "";
-                        const refusal = getBlockRefusal(exe);
-                        if (refusal) {
-                          return (
-                            <span
-                              title={refusal}
-                              className="px-2.5 py-1 rounded-lg text-[11px] opacity-60 glass-subtle"
-                            >
-                              Protected
-                            </span>
-                          );
-                        }
-                        return (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBlockPrompt({
-                                  appId: selectedAlert.app_id!,
-                                  appName: selectedAlert.app_name ?? "App",
-                                  exePath: exe,
-                                  direction: "out",
-                                })
-                              }
-                              className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
-                              style={{ backgroundColor: "var(--status-err)", color: "#fff" }}
-                            >
-                              Block outbound
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBlockPrompt({
-                                  appId: selectedAlert.app_id!,
-                                  appName: selectedAlert.app_name ?? "App",
-                                  exePath: exe,
-                                  direction: "both",
-                                })
-                              }
-                              className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
-                              style={{ color: "var(--status-err)" }}
-                            >
-                              Block both
-                            </button>
-                          </>
-                        );
-                      })()}
-                  </>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+            </section>
+          ))
+        )}
       </div>
 
       {blockPrompt && (

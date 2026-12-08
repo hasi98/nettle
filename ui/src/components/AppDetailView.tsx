@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppDomainRow, AppSummary, ConnectionRow, UsageResponse } from "../types";
 import { formatBytes, formatDateTime, formatTimestamp } from "../utils/format";
 import { AppIcon } from "./AppIcon";
@@ -21,6 +21,7 @@ export function AppDetailView({
   const [connections, setConnections] = useState<ConnectionRow[]>([]);
   const [domains, setDomains] = useState<AppDomainRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [subTab, setSubTab] = useState<"connections" | "domains">("connections");
 
   const chartEl = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
@@ -61,12 +62,13 @@ export function AppDetailView({
 
   useEffect(() => {
     if (!chartEl.current) return;
-    chartRef.current = echarts.init(chartEl.current);
-    const onResize = () => chartRef.current?.resize();
-    window.addEventListener("resize", onResize);
+    const chart = echarts.init(chartEl.current);
+    chartRef.current = chart;
+    const ro = new ResizeObserver(() => chart.resize());
+    ro.observe(chartEl.current);
     return () => {
-      window.removeEventListener("resize", onResize);
-      chartRef.current?.dispose();
+      ro.disconnect();
+      chart.dispose();
       chartRef.current = null;
     };
   }, []);
@@ -76,26 +78,21 @@ export function AppDetailView({
     if (!chart) return;
     const points = usage?.series[0]?.points ?? [];
     const styles = getComputedStyle(document.documentElement);
-    const axisColor = styles.getPropertyValue("--axis-color").trim() || "#879392";
-    const gridColor =
-      styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.07)";
+    const axisColor = styles.getPropertyValue("--axis-color").trim() || "#84928c";
+    const gridColor = styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.06)";
 
     chart.setOption({
       animation: false,
-      tooltip: { trigger: "axis" },
-      grid: { left: 48, right: 16, top: 14, bottom: 28 },
+      tooltip: { trigger: "axis", textStyle: { fontSize: 11 } },
+      grid: { left: 48, right: 12, top: 10, bottom: 22 },
       xAxis: {
         type: "category",
         data: points.map((p) => formatTimestamp(p.ts, "1h")),
-        axisLabel: { color: axisColor, fontSize: 11 },
+        axisLabel: { color: axisColor, fontSize: 10 },
       },
       yAxis: {
         type: "value",
-        axisLabel: {
-          color: axisColor,
-          fontSize: 11,
-          formatter: (v: number) => formatBytes(v),
-        },
+        axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => formatBytes(v) },
         splitLine: { lineStyle: { color: gridColor } },
       },
       series: [
@@ -133,178 +130,165 @@ export function AppDetailView({
   }, [connections]);
 
   return (
-    <div className="flex flex-col gap-5">
-      <div>
+    <div className="flex-1 flex flex-col min-h-0">
+      {/* Header strip */}
+      <div
+        className="px-4 py-2.5 border-b flex items-center justify-between gap-4 shrink-0"
+        style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-2 py-1 rounded text-[11px] font-medium glass-subtle cursor-pointer hover:bg-white/10 shrink-0"
+          >
+            ← Back
+          </button>
+          <AppIcon exePath={app.exe_path} name={app.name} size={26} />
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold truncate">{app.name}</div>
+            <div className="text-[10px] truncate font-mono" style={{ color: "var(--text-secondary)" }}>
+              {app.exe_path}
+              {seenRange
+                ? ` · First ${formatDateTime(seenRange.first)} · Last ${formatDateTime(seenRange.last)}`
+                : ""}
+            </div>
+          </div>
+        </div>
+        <div className="text-right text-[11px] tabular-nums shrink-0 leading-tight">
+          <div>↓ Today: {formatBytes(app.today_bytes_down)}</div>
+          <div>↑ Today: {formatBytes(app.today_bytes_up)}</div>
+        </div>
+      </div>
+
+      {/* Compact 1h chart */}
+      <div
+        className="h-[155px] px-3 py-1.5 border-b shrink-0"
+        style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--chart-surface)" }}
+      >
+        <div ref={chartEl} className="w-full h-full" />
+      </div>
+
+      {/* Sub-tabs */}
+      <div
+        className="h-9 px-4 border-b flex items-center gap-2 shrink-0"
+        style={{ borderColor: "var(--glass-border)" }}
+      >
         <button
           type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium cursor-pointer"
-          style={{ color: "var(--text-secondary)" }}
+          onClick={() => setSubTab("connections")}
+          className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
+          style={
+            subTab === "connections"
+              ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+              : { color: "var(--text-secondary)" }
+          }
         >
-          ← Back to Apps
+          Connections ({loading ? "..." : connections.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab("domains")}
+          className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
+          style={
+            subTab === "domains"
+              ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+              : { color: "var(--text-secondary)" }
+          }
+        >
+          Domains ({loading ? "..." : domains.length})
         </button>
       </div>
 
-      <section className="glass-card rounded-2xl p-6 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
-          <AppIcon exePath={app.exe_path} name={app.name} size={48} />
-          <div className="min-w-0">
-            <h1 className="text-[20px] font-semibold truncate">{app.name}</h1>
-            <p className="text-[12px] truncate" style={{ color: "var(--text-secondary)" }}>
-              {app.exe_path}
-            </p>
-            {seenRange && (
-              <p className="text-[12px] mt-1" style={{ color: "var(--text-secondary)" }}>
-                First seen {formatDateTime(seenRange.first)} · Last seen{" "}
-                {formatDateTime(seenRange.last)}
-              </p>
-            )}
-          </div>
-        </div>
-        <div className="text-right text-[13px] tabular-nums shrink-0">
-          <div>Down today: {formatBytes(app.today_bytes_down)}</div>
-          <div>Up today: {formatBytes(app.today_bytes_up)}</div>
-        </div>
-      </section>
-
-      <section className="glass-card rounded-2xl p-6 flex flex-col gap-3">
-        <h2 className="text-[16px] font-semibold">App traffic (last 1 hour)</h2>
-        <div
-          className="rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--chart-surface)",
-            border: "1px solid var(--glass-border)",
-          }}
-        >
-          <div ref={chartEl} style={{ width: "100%", height: "180px" }} />
-        </div>
-      </section>
-
-      {/* Domains section */}
-      <section className="glass-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b" style={{ borderColor: "var(--glass-border)" }}>
-          <h2 className="text-[16px] font-semibold">
-            Domains ({loading ? "loading..." : domains.length})
-          </h2>
-        </div>
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Domain
-              </th>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Country
-              </th>
-              <th className="px-5 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Source
-              </th>
-              <th className="px-5 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
-                Bytes
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {domains.length === 0 ? (
-              <tr>
-                <td colSpan={4} className="px-5 py-5 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
-                  No domains recorded for this app yet.
-                </td>
+      {/* Scrollable Table */}
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {subTab === "connections" ? (
+          <table className="w-full table-fixed text-left border-collapse">
+            <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
+              <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
+                <th className="w-[30%] px-3.5 py-2">Host / IP</th>
+                <th className="w-[10%] px-2 py-2">Country</th>
+                <th className="w-[24%] px-2.5 py-2">Network</th>
+                <th className="w-[17%] px-2 py-2">Service / Port</th>
+                <th className="w-[9%] px-2 py-2">Dir</th>
+                <th className="w-[10%] px-3.5 py-2 text-right">Bytes</th>
               </tr>
-            ) : (
-              domains.map((d) => (
-                <tr key={d.domain} className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-                  <td className="px-5 py-3 text-[13px] font-medium">{d.domain}</td>
-                  <td className="px-5 py-3">
-                    <CountryFlag code={d.country_code} />
-                  </td>
-                  <td className="px-5 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                    {d.domain_source}
-                  </td>
-                  <td className="px-5 py-3 text-[13px] tabular-nums text-right">
-                    {formatBytes(d.bytes_down + d.bytes_up)}
+            </thead>
+            <tbody>
+              {connections.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-center text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    {loading ? "Loading connections..." : "No connections recorded today."}
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </section>
-
-      <section className="glass-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b" style={{ borderColor: "var(--glass-border)" }}>
-          <h2 className="text-[16px] font-semibold">
-            Recent connections ({loading ? "loading..." : connections.length})
-          </h2>
-        </div>
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Host / IP
-              </th>
-              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Country
-              </th>
-              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Network
-              </th>
-              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Service / Port
-              </th>
-              <th className="px-4 py-3 text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Direction
-              </th>
-              <th className="px-4 py-3 text-[12px] font-medium text-right" style={{ color: "var(--text-secondary)" }}>
-                Bytes
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {connections.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-5 py-6 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
-                  {loading ? "Loading connections..." : "No connections recorded today."}
-                </td>
+              ) : (
+                connections.map((c) => (
+                  <tr key={c.id} className="border-b last:border-b-0 hover:bg-white/5" style={{ borderColor: "var(--glass-border)" }}>
+                    <td className="px-3.5 py-1.5 text-[11px] truncate" title={c.remote_addr}>
+                      <span>{c.domain ?? c.remote_addr}</span>
+                      {c.domain_is_hint && (
+                        <span className="ml-1 px-1 rounded text-[9px] glass-subtle">hint</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">
+                      <CountryFlag code={c.country_code} />
+                    </td>
+                    <td className="px-2.5 py-1.5 text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
+                      {c.asn_org ?? "unknown"}
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] tabular-nums whitespace-nowrap">
+                      {c.likely_encrypted && <span className="mr-1" title="Usually encrypted">🔒</span>}
+                      {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}{" "}
+                      <span className="text-[9px] uppercase" style={{ color: "var(--text-secondary)" }}>
+                        {c.proto}
+                      </span>
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] uppercase">{c.direction}</td>
+                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right">
+                      {formatBytes(c.bytes_down + c.bytes_up)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full table-fixed text-left border-collapse">
+            <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
+              <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
+                <th className="w-[50%] px-3.5 py-2">Domain</th>
+                <th className="w-[15%] px-2.5 py-2">Country</th>
+                <th className="w-[18%] px-2.5 py-2">Source</th>
+                <th className="w-[17%] px-3.5 py-2 text-right">Bytes</th>
               </tr>
-            ) : (
-              connections.map((c) => (
-                <tr key={c.id} className="border-b" style={{ borderColor: "var(--glass-border)" }}>
-                  <td className="px-4 py-3 text-[13px]" title={c.remote_addr}>
-                    <span>{c.domain ?? c.remote_addr}</span>
-                    {c.domain_is_hint && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] glass-subtle">
-                        hint
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <CountryFlag code={c.country_code} />
-                  </td>
-                  <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                    {c.asn_org ?? "unknown"}
-                  </td>
-                  <td className="px-4 py-3 text-[13px] tabular-nums">
-                    {c.likely_encrypted && (
-                      <span className="mr-1" title="Usually encrypted">
-                        🔒
-                      </span>
-                    )}
-                    {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}{" "}
-                    <span className="text-[11px] uppercase" style={{ color: "var(--text-secondary)" }}>
-                      {c.proto}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-[13px]">{c.direction}</td>
-                  <td className="px-4 py-3 text-[13px] tabular-nums text-right">
-                    {formatBytes(c.bytes_down + c.bytes_up)}
+            </thead>
+            <tbody>
+              {domains.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-6 text-center text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    No domains recorded for this app yet.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </section>
+              ) : (
+                domains.map((d) => (
+                  <tr key={d.domain} className="border-b last:border-b-0 hover:bg-white/5" style={{ borderColor: "var(--glass-border)" }}>
+                    <td className="px-3.5 py-1.5 text-[11px] font-medium truncate">{d.domain}</td>
+                    <td className="px-2.5 py-1.5">
+                      <CountryFlag code={d.country_code} />
+                    </td>
+                    <td className="px-2.5 py-1.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      {d.domain_source}
+                    </td>
+                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right">
+                      {formatBytes(d.bytes_down + d.bytes_up)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }

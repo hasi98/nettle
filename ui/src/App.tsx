@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useState } from "react";
 import type {
   AlertsResponse,
   AppSummary,
@@ -16,14 +16,12 @@ import type {
   UiSettings,
 } from "./types";
 import { TopBar, type NavTab } from "./components/TopBar";
-import { GraphView } from "./components/GraphView";
-import { AppsView } from "./components/AppsView";
+import { TrafficView } from "./components/TrafficView";
+import { FirewallAppsView } from "./components/FirewallAppsView";
 import { AppDetailView } from "./components/AppDetailView";
 import { ConnectionsView } from "./components/ConnectionsView";
-import { UsageView } from "./components/UsageView";
-import { FirewallView } from "./components/FirewallView";
 import { AlertsView } from "./components/AlertsView";
-import { SettingsView } from "./components/SettingsView";
+import { SettingsModal } from "./components/SettingsModal";
 import { TrayPopupView } from "./components/TrayPopupView";
 
 function resolveIsDark(mode: UiSettings["theme"]): boolean {
@@ -44,7 +42,8 @@ export function App() {
 }
 
 function MainApp() {
-  const [activeTab, setActiveTab] = useState<NavTab>("graph");
+  const [activeTab, setActiveTab] = useState<NavTab>("traffic");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedApp, setSelectedApp] = useState<AppSummary | null>(null);
   const [connState, setConnState] = useState<ConnectionStateEvent>({
     kind: "service_not_running",
@@ -234,7 +233,12 @@ function MainApp() {
 
   const handleSelectApp = (app: AppSummary) => {
     setSelectedApp(app);
-    setActiveTab("apps");
+    setActiveTab("protect");
+  };
+
+  const handleSelectAlertFromGraph = (alertId: number) => {
+    setSelectedAlertId(alertId);
+    setActiveTab("alerts");
   };
 
   return (
@@ -242,26 +246,28 @@ function MainApp() {
       {/* Ambient blurred blobs for frosted glass depth */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
         <div
-          className="absolute -top-32 -left-24 w-[520px] h-[520px] rounded-full blur-[120px]"
+          className="absolute -top-32 -left-24 w-[480px] h-[480px] rounded-full blur-[120px]"
           style={{ backgroundColor: "var(--blob-1)" }}
         />
         <div
-          className="absolute top-1/3 right-[-120px] w-[480px] h-[480px] rounded-full blur-[130px]"
+          className="absolute top-1/3 right-[-120px] w-[420px] h-[420px] rounded-full blur-[130px]"
           style={{ backgroundColor: "var(--blob-2)" }}
         />
         <div
-          className="absolute -bottom-32 left-1/3 w-[440px] h-[440px] rounded-full blur-[120px]"
+          className="absolute -bottom-32 left-1/3 w-[380px] h-[380px] rounded-full blur-[120px]"
           style={{ backgroundColor: "var(--blob-3)" }}
         />
       </div>
 
-      <div className="relative z-10 h-full flex flex-col max-w-[1280px] mx-auto">
+      <div className="relative z-10 h-full flex flex-col">
         <TopBar
           activeTab={activeTab}
           onSelectTab={(tab) => {
             setActiveTab(tab);
             setSelectedApp(null);
           }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onServiceStarted={() => void refreshSnapshots()}
           connState={connState}
           status={status}
           fwStatus={fwStatus}
@@ -269,112 +275,108 @@ function MainApp() {
           unreadAlerts={alertsResp?.unread_count ?? 0}
         />
 
-        <main className="flex-1 px-4 py-3 flex flex-col gap-3 min-h-0 overflow-y-auto overflow-x-hidden">
-          {showAutostartPrompt && (
-            <div className="glass-card rounded-xl px-5 py-3.5 flex items-center justify-between gap-4 flex-wrap">
-              <div>
-                <p className="text-[13px] font-semibold">Start Nettle at login?</p>
-                <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  Launch hidden in the system tray on sign-in so Windows alert notifications work
-                  even when the window is closed.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
+        {/* Slim edge-to-edge alert strips when needed */}
+        {showAutostartPrompt && (
+          <div
+            className="px-4 py-1.5 border-b flex items-center justify-between gap-3 text-[11px] shrink-0"
+            style={{
+              borderColor: "var(--glass-border)",
+              backgroundColor: "color-mix(in srgb, var(--accent) 10%, transparent)",
+            }}
+          >
+            <span>
+              <strong>Start Nettle at login?</strong> Launch hidden in tray so Windows alert toasts work automatically.
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAutostartPrompt(false);
+                  handleUpdateSettings({ ...settings, autostart_prompted: true });
+                }}
+                className="px-2.5 py-0.5 rounded glass-subtle cursor-pointer"
+              >
+                Not now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAutostartPrompt(false);
+                  handleUpdateSettings({ ...settings, autostart_prompted: true });
+                  invoke("set_autostart_enabled", { enabled: true }).catch(() => {});
+                }}
+                className="px-2.5 py-0.5 rounded font-medium cursor-pointer"
+                style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+              >
+                Enable
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!demoMode && connState.kind !== "connected" && (
+          <div
+            role="status"
+            className="px-4 py-1.5 border-b flex items-center justify-between gap-3 text-[11px] shrink-0"
+            style={{
+              borderColor: "var(--glass-border)",
+              backgroundColor:
+                connState.kind === "token_permission_error"
+                  ? "color-mix(in srgb, var(--status-warn) 12%, transparent)"
+                  : "color-mix(in srgb, var(--status-err) 12%, transparent)",
+            }}
+          >
+            <span>
+              <strong>
+                {connState.kind === "token_permission_error"
+                  ? "API Token Permission Error:"
+                  : "Service not running:"}
+              </strong>{" "}
+              <span style={{ color: "var(--text-secondary)" }}>
+                {connState.message} — retrying automatically.
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {connState.kind === "service_not_running" && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowAutostartPrompt(false);
-                    handleUpdateSettings({ ...settings, autostart_prompted: true });
+                  onClick={async () => {
+                    try {
+                      await invoke("start_local_service");
+                      setTimeout(() => void refreshSnapshots(), 1500);
+                    } catch {
+                      // UAC cancelled
+                    }
                   }}
-                  className="px-3 py-1.5 rounded-lg text-[12px] glass-subtle cursor-pointer"
-                >
-                  Not now
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAutostartPrompt(false);
-                    handleUpdateSettings({ ...settings, autostart_prompted: true });
-                    invoke("set_autostart_enabled", { enabled: true }).catch(() => {});
-                  }}
-                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
+                  className="px-2.5 py-0.5 rounded font-medium cursor-pointer"
                   style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
                 >
-                  Enable (Recommended)
+                  Start Service
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={refreshSnapshots}
+                className="px-2.5 py-0.5 rounded glass-subtle cursor-pointer"
+              >
+                Retry
+              </button>
             </div>
-          )}
-          {!demoMode && connState.kind !== "connected" && (
-            <div
-              role="status"
-              className="glass-card rounded-xl px-5 py-3.5 flex items-center justify-between gap-4"
-              style={{
-                borderColor:
-                  connState.kind === "token_permission_error"
-                    ? "var(--status-warn)"
-                    : "var(--status-err)",
-              }}
-            >
-              <div>
-                <p className="text-[14px] font-semibold">
-                  {connState.kind === "token_permission_error"
-                    ? "API Token Permission Error"
-                    : "Service not running"}
-                </p>
-                <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  {connState.message} — retrying automatically in the background.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {connState.kind === "service_not_running" && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await invoke("start_local_service");
-                        setTimeout(() => {
-                          void refreshSnapshots();
-                        }, 1500);
-                      } catch {
-                        // user cancelled UAC
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
-                    style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
-                  >
-                    Start Service
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={refreshSnapshots}
-                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
-                >
-                  Retry now
-                </button>
-              </div>
-            </div>
-          )}
+          </div>
+        )}
 
-          {trayPaused && (
-            <div className="glass-subtle rounded-xl px-4 py-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Live updates are paused from the system tray menu.
-            </div>
-          )}
+        {trayPaused && (
+          <div
+            className="px-4 py-1 border-b text-[11px] shrink-0"
+            style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
+          >
+            Live updates are paused from the system tray menu.
+          </div>
+        )}
 
-          {activeTab === "graph" && (
-            <GraphView
-              apps={apps}
-              latestTick={latestTick}
-              paused={paused}
-              connected={connState.kind === "connected" || demoMode}
-              themeKey={themeKey}
-              onSelectApp={handleSelectApp}
-            />
-          )}
-
-          {activeTab === "apps" &&
+        {/* Active Workspace */}
+        <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {activeTab === "traffic" &&
             (selectedApp ? (
               <AppDetailView
                 app={selectedApp}
@@ -382,26 +384,37 @@ function MainApp() {
                 onBack={() => setSelectedApp(null)}
               />
             ) : (
-              <AppsView
+              <TrafficView
                 apps={apps}
+                latestTick={latestTick}
+                alerts={alertsResp?.alerts ?? []}
+                paused={paused}
+                connected={connState.kind === "connected" || demoMode}
+                themeKey={themeKey}
+                onSelectApp={handleSelectApp}
+                onSelectAlert={handleSelectAlertFromGraph}
+              />
+            ))}
+
+          {activeTab === "protect" &&
+            (selectedApp ? (
+              <AppDetailView
+                app={selectedApp}
+                themeKey={themeKey}
+                onBack={() => setSelectedApp(null)}
+              />
+            ) : (
+              <FirewallAppsView
+                apps={apps}
+                fwStatus={fwStatus}
                 rules={fwRules}
+                logs={fwLogs}
                 onSelectApp={setSelectedApp}
-                onFirewallChanged={refreshFirewall}
+                onRefresh={refreshFirewall}
               />
             ))}
 
           {activeTab === "connections" && <ConnectionsView apps={apps} />}
-
-          {activeTab === "usage" && <UsageView themeKey={themeKey} />}
-
-          {activeTab === "firewall" && (
-            <FirewallView
-              fwStatus={fwStatus}
-              rules={fwRules}
-              logs={fwLogs}
-              onRefresh={refreshFirewall}
-            />
-          )}
 
           {activeTab === "alerts" && (
             <AlertsView
@@ -421,17 +434,17 @@ function MainApp() {
               onSelectAlertId={setSelectedAlertId}
             />
           )}
-
-          {activeTab === "settings" && (
-            <SettingsView
-              settings={settings}
-              osReduceTransparency={osReduceTransparency}
-              status={status}
-              onUpdateSettings={handleUpdateSettings}
-            />
-          )}
         </main>
       </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        osReduceTransparency={osReduceTransparency}
+        status={status}
+        onUpdateSettings={handleUpdateSettings}
+      />
     </div>
   );
 }

@@ -4,7 +4,7 @@ export function CountryFlag({ code }: { code: string | null | undefined }) {
   const clean = code?.trim();
   if (!clean || clean === "unknown") {
     return (
-      <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+      <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
         unknown
       </span>
     );
@@ -16,7 +16,7 @@ export function CountryFlag({ code }: { code: string | null | undefined }) {
         className={`fi fi-${clean.toLowerCase()} rounded-[2px] shrink-0`}
         aria-hidden="true"
       />
-      <span className="text-[12px] uppercase">{clean}</span>
+      <span className="text-[11px] uppercase">{clean}</span>
     </span>
   );
 }

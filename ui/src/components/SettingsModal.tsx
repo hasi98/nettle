@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useState } from "react";
+import type {
+  AlertSettings,
+  AppAlertPrefRow,
+  EnrichmentStatus,
+  ServiceStatus,
+  ThemeMode,
+  UiSettings,
+} from "../types";
+import { formatBytes } from "../utils/format";
+
+type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "about";
+
+const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
+  { id: "general", label: "General" },
+  { id: "appearance", label: "Appearance" },
+  { id: "alerts", label: "Alerts & Detection" },
+  { id: "privacy", label: "Privacy & GeoIP" },
+  { id: "about", label: "About" },
+];
+
+export function SettingsModal({
+  open,
+  onClose,
+  settings,
+  osReduceTransparency,
+  status,
+  onUpdateSettings,
+}: {
+  open: boolean;
+  onClose: () => void;
+  settings: UiSettings;
+  osReduceTransparency: boolean;
+  status: ServiceStatus | null;
+  onUpdateSettings: (next: UiSettings) => void;
+}) {
+  const [section, setSection] = useState<SettingsSection>("general");
+  const [enrichment, setEnrichment] = useState<EnrichmentStatus | null>(null);
+  const [dlHint, setDlHint] = useState<string | null>(null);
+  const [alertSettings, setAlertSettings] = useState<AlertSettings | null>(null);
+  const [mutedApps, setMutedApps] = useState<AppAlertPrefRow[]>([]);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [learningResetMsg, setLearningResetMsg] = useState<string | null>(null);
+
+  const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
+
+  const loadData = useCallback(() => {
+    invoke<EnrichmentStatus>("get_enrichment_status")
+      .then(setEnrichment)
+      .catch(() => setEnrichment(null));
+    invoke<AlertSettings>("get_alert_settings")
+      .then(setAlertSettings)
+      .catch(() => {});
+    invoke<AppAlertPrefRow[]>("get_muted_apps")
+      .then(setMutedApps)
+      .catch(() => {});
+    invoke<boolean>("get_autostart_enabled")
+      .then(setAutostartEnabled)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (open) loadData();
+  }, [open, loadData]);
+
+  if (!open) return null;
+
+  const updateAlertSettings = async (next: AlertSettings) => {
+    setAlertSettings(next);
+    try {
+      const saved = await invoke<AlertSettings>("save_alert_settings", { settings: next });
+      setAlertSettings(saved);
+    } catch {
+      // ignore
+    }
+  };
+
+  const formatDbDate = (epoch: number | null | undefined) =>
+    epoch ? new Date(epoch * 1000).toLocaleDateString() : "Not installed";
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+      onClick={onClose}
+    >
+      <div
+        className="glass-card rounded-lg w-[680px] h-[470px] flex flex-col overflow-hidden shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Title Strip */}
+        <div
+          className="h-9 px-3.5 flex items-center justify-between border-b shrink-0"
+          style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
+        >
+          <span className="text-[12px] font-semibold">Settings</span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 cursor-pointer text-[13px]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Left Sidebar + Content */}
+        <div className="flex-1 flex min-h-0">
+          <aside
+            className="w-[168px] border-r py-2 flex flex-col gap-0.5 shrink-0"
+            style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
+          >
+            {SECTIONS.map((s) => {
+              const active = section === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSection(s.id)}
+                  className="w-full text-left px-3.5 py-2 text-[12px] font-medium cursor-pointer transition-colors"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)",
+                          color: "var(--accent-text)",
+                          borderRight: "2px solid var(--accent)",
+                        }
+                      : { color: "var(--text-secondary)" }
+                  }
+                >
+                  {s.label}
+                </button>
+              );
+            })}
+          </aside>
+
+          <div className="flex-1 p-5 overflow-y-auto text-[12px] flex flex-col gap-4">
+            {section === "general" && (
+              <>
+                <h2 className="text-[14px] font-semibold">General</h2>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autostartEnabled}
+                    onChange={async (e) => {
+                      const next = await invoke<boolean>("set_autostart_enabled", {
+                        enabled: e.target.checked,
+                      });
+                      setAutostartEnabled(next);
+                    }}
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Run Nettle at Windows startup (hidden in tray)</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Delivers alert notifications even when the main window is closed.
+                    </div>
+                  </div>
+                </label>
+
+                <div className="border-t pt-3 flex flex-col gap-2" style={{ borderColor: "var(--glass-border)" }}>
+                  <div className="font-medium">Traffic baseline learning</div>
+                  <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    New-host alerts are suppressed during the 7-day learning period while Nettle learns normal destinations.
+                  </p>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await invoke("reset_learning");
+                        setLearningResetMsg("Learning period reset to 7 days from now.");
+                      }}
+                      className="px-3 py-1 rounded text-[11px] font-medium glass-subtle cursor-pointer hover:bg-white/10"
+                    >
+                      Reset learning period
+                    </button>
+                    {learningResetMsg && (
+                      <span className="text-[11px]" style={{ color: "var(--accent-text)" }}>
+                        {learningResetMsg}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {section === "appearance" && (
+              <>
+                <h2 className="text-[14px] font-semibold">Appearance</h2>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Theme
+                  </span>
+                  <div className="inline-flex self-start items-center gap-1 p-0.5 rounded-md glass-subtle">
+                    {(["dark", "light", "system"] as ThemeMode[]).map((mode) => {
+                      const active = settings.theme === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onUpdateSettings({ ...settings, theme: mode })}
+                          className="px-3 py-1 rounded text-[11px] font-medium capitalize cursor-pointer"
+                          style={
+                            active
+                              ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                              : { color: "var(--text-secondary)" }
+                          }
+                        >
+                          {mode}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={effectiveReduce}
+                    onChange={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        reduce_transparency: !settings.reduce_transparency,
+                      })
+                    }
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Reduce transparency</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Swap frosted glass surfaces for solid backgrounds
+                      {osReduceTransparency ? " (enabled by Windows settings)" : ""}.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.window_vibrancy}
+                    onChange={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        window_vibrancy: !settings.window_vibrancy,
+                      })
+                    }
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Window vibrancy (Mica / Acrylic)</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Optional native OS blur (Mica on Win 11, Acrylic on Win 10). Default OFF.
+                    </div>
+                  </div>
+                </label>
+              </>
+            )}
+
+            {section === "alerts" && (
+              <>
+                <h2 className="text-[14px] font-semibold">Alerts &amp; Detection</h2>
+                {alertSettings ? (
+                  <>
+                    <div className="divide-y" style={{ borderColor: "var(--glass-border)" }}>
+                      {(
+                        [
+                          {
+                            label: "First activity of a new app",
+                            hk: "history_first_app",
+                            tk: "toast_first_app",
+                          },
+                          {
+                            label: "New hosts for a known app (daily digest)",
+                            hk: "history_new_hosts",
+                            tk: "toast_new_hosts",
+                          },
+                          {
+                            label: "Bandwidth spikes",
+                            hk: "history_spike",
+                            tk: "toast_spike",
+                          },
+                        ] as const
+                      ).map((item) => (
+                        <div key={item.hk} className="py-2 flex items-center justify-between gap-3">
+                          <span>{item.label}</span>
+                          <div className="flex items-center gap-3 text-[11px] shrink-0">
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={alertSettings[item.hk]}
+                                onChange={(e) =>
+                                  updateAlertSettings({
+                                    ...alertSettings,
+                                    [item.hk]: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              <span>History</span>
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={alertSettings[item.tk]}
+                                onChange={(e) =>
+                                  updateAlertSettings({
+                                    ...alertSettings,
+                                    [item.tk]: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              <span>Toast</span>
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-2 border-t text-[11px]" style={{ borderColor: "var(--glass-border)" }}>
+                      <label className="flex items-center justify-between gap-2">
+                        <span style={{ color: "var(--text-secondary)" }}>New app floor (KB)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={Math.round(alertSettings.first_app_min_bytes / 1024)}
+                          onChange={(e) =>
+                            updateAlertSettings({
+                              ...alertSettings,
+                              first_app_min_bytes: Math.max(1, Number(e.target.value) || 1) * 1024,
+                            })
+                          }
+                          className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span style={{ color: "var(--text-secondary)" }}>Spike multiplier (× p95)</span>
+                        <input
+                          type="number"
+                          min={1.5}
+                          step={0.5}
+                          value={alertSettings.spike_multiplier}
+                          onChange={(e) =>
+                            updateAlertSettings({
+                              ...alertSettings,
+                              spike_multiplier: Math.max(1.5, Number(e.target.value) || 5),
+                            })
+                          }
+                          className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span style={{ color: "var(--text-secondary)" }}>Download spike (MB/10m)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={Math.round(alertSettings.spike_min_down_bytes / (1024 * 1024))}
+                          onChange={(e) =>
+                            updateAlertSettings({
+                              ...alertSettings,
+                              spike_min_down_bytes:
+                                Math.max(1, Number(e.target.value) || 200) * 1024 * 1024,
+                            })
+                          }
+                          className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span style={{ color: "var(--text-secondary)" }}>Upload spike (MB/10m)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={Math.round(alertSettings.spike_min_up_bytes / (1024 * 1024))}
+                          onChange={(e) =>
+                            updateAlertSettings({
+                              ...alertSettings,
+                              spike_min_up_bytes:
+                                Math.max(1, Number(e.target.value) || 50) * 1024 * 1024,
+                            })
+                          }
+                          className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
+                        />
+                      </label>
+                    </div>
+
+                    {mutedApps.length > 0 && (
+                      <div className="pt-2 border-t flex flex-col gap-1.5" style={{ borderColor: "var(--glass-border)" }}>
+                        <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                          Muted apps
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {mutedApps.map((m) => (
+                            <span
+                              key={m.app_id}
+                              className="glass-subtle rounded px-2 py-0.5 text-[11px] inline-flex items-center gap-1.5"
+                            >
+                              {m.app_name}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await invoke("set_app_muted", { appId: m.app_id, muted: false });
+                                  loadData();
+                                }}
+                                className="underline cursor-pointer"
+                                style={{ color: "var(--accent-text)" }}
+                              >
+                                Unmute
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Alert configuration unavailable while service is offline.
+                  </p>
+                )}
+              </>
+            )}
+
+            {section === "privacy" && (
+              <>
+                <h2 className="text-[14px] font-semibold">Privacy &amp; Enrichment</h2>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.reverse_dns_enabled}
+                    onChange={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        reverse_dns_enabled: !settings.reverse_dns_enabled,
+                      })
+                    }
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Look up DNS names for hosts (reverse DNS)</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Falls back to your system DNS resolver for IPs without a local DNS query.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.geoip_auto_download}
+                    onChange={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        geoip_auto_download: !settings.geoip_auto_download,
+                      })
+                    }
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Automatic monthly GeoIP database updates</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      City DB: {formatDbDate(enrichment?.geoip.city_db_date)} · ASN DB:{" "}
+                      {formatDbDate(enrichment?.geoip.asn_db_date)}
+                    </div>
+                  </div>
+                </label>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      loadData();
+                      setDlHint(
+                        "Run 'nettle-service download-geoip' as Administrator, or place dbip-city-lite.mmdb and dbip-asn-lite.mmdb in %ProgramData%\\Nettle\\geo\\.",
+                      );
+                    }}
+                    className="px-3 py-1 rounded text-[11px] font-medium glass-subtle cursor-pointer"
+                  >
+                    Check GeoIP instructions
+                  </button>
+                  {dlHint && (
+                    <p className="text-[11px] mt-1.5" style={{ color: "var(--accent-text)" }}>
+                      {dlHint}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+
+            {section === "about" && (
+              <>
+                <h2 className="text-[14px] font-semibold">About Nettle</h2>
+                <p style={{ color: "var(--text-secondary)" }}>
+                  Nettle Network Monitor · Licensed under GPL-3.0-or-later.
+                </p>
+                <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  IP Geolocation and ASN data by{" "}
+                  <a
+                    href="https://db-ip.com"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline"
+                    style={{ color: "var(--accent-text)" }}
+                  >
+                    DB-IP.com
+                  </a>{" "}
+                  (CC BY 4.0) · Country flag icons by flag-icons (MIT).
+                </p>
+                {status && (
+                  <div className="glass-subtle rounded p-3 text-[11px] flex flex-col gap-1 tabular-nums">
+                    <div>Service version: v{status.version}</div>
+                    <div>Uptime: {status.uptime_secs}s</div>
+                    <div>Database size: {formatBytes(status.db_size_bytes)}</div>
+                    <div>Dropped ETW events: {status.dropped_events}</div>
+                    {enrichment && (
+                      <div>
+                        DNS cache: {enrichment.dns_cache_size} · rDNS cache:{" "}
+                        {enrichment.rdns_cache_size} (dropped {enrichment.dropped_lookups})
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div
+          className="h-11 px-4 border-t flex items-center justify-end shrink-0"
+          style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1 rounded text-[11px] font-semibold cursor-pointer"
+            style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

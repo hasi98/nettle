@@ -1,30 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
 import { NettleLogo } from "./NettleLogo";
 
-export type NavTab =
-  | "graph"
-  | "apps"
-  | "connections"
-  | "usage"
-  | "firewall"
-  | "alerts"
-  | "settings";
+export type NavTab = "traffic" | "protect" | "connections" | "alerts";
 
 const NAV_TABS: Array<{ id: NavTab; label: string }> = [
-  { id: "graph", label: "Graph" },
-  { id: "apps", label: "Apps" },
+  { id: "traffic", label: "Traffic Monitor" },
+  { id: "protect", label: "Firewall" },
   { id: "connections", label: "Connections" },
-  { id: "usage", label: "Usage" },
-  { id: "firewall", label: "Firewall" },
   { id: "alerts", label: "Alerts" },
 ];
+
+function TabIcon({ id }: { id: NavTab }) {
+  switch (id) {
+    case "traffic":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <path d="M3 17l5-7 4 4 4-8 5 11H3z" strokeLinejoin="round" />
+        </svg>
+      );
+    case "protect":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" strokeLinejoin="round" />
+        </svg>
+      );
+    case "connections":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <circle cx="6" cy="12" r="2.5" />
+          <circle cx="18" cy="6" r="2.5" />
+          <circle cx="18" cy="18" r="2.5" />
+          <path d="M8.3 10.9l7.4-3.8M8.3 13.1l7.4 3.8" />
+        </svg>
+      );
+    case "alerts":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0-6 6c0 4.5 6 12 6 12s6-7.5 6-12a6 6 0 0 0-6-6z" />
+          <circle cx="12" cy="9" r="2" />
+        </svg>
+      );
+  }
+}
 
 export function TopBar({
   activeTab,
   onSelectTab,
+  onOpenSettings,
+  onServiceStarted,
   connState,
   status,
   fwStatus,
@@ -33,6 +60,8 @@ export function TopBar({
 }: {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  onOpenSettings: () => void;
+  onServiceStarted: () => void;
   connState: ConnectionStateEvent;
   status: ServiceStatus | null;
   fwStatus?: FirewallStatus | null;
@@ -56,18 +85,18 @@ export function TopBar({
     fwStatus.drift.length === 0;
 
   const statusLabel = demoMode
-    ? "Demo mode"
+    ? "Demo"
     : !isConnected
-      ? "Service not running"
+      ? "Offline"
       : !status?.capture_running
-        ? "Connected (idle)"
+        ? "Idle"
         : fwStatus && !fwStatus.active_profile_enabled
-          ? "Firewall off"
+          ? "FW Off"
           : fwHasWarning
-            ? "Firewall warning"
+            ? "Warning"
             : fwHealthy
               ? "Protected"
-              : "Monitoring";
+              : "Active";
 
   const statusColor = demoMode
     ? "var(--status-ok)"
@@ -80,29 +109,38 @@ export function TopBar({
   return (
     <header
       data-tauri-drag-region
-      className="glass-strip h-12 px-4 flex items-center justify-between sticky top-0 z-20 select-none"
+      className="glass-strip h-12 px-3.5 flex items-center justify-between shrink-0 z-20 select-none"
     >
-      <div data-tauri-drag-region className="flex items-center gap-2">
+      {/* Left: Brand + compact state */}
+      <div data-tauri-drag-region className="flex items-center gap-2 min-w-[155px]">
         <div
           data-tauri-drag-region
-          className="w-6 h-6 rounded-md flex items-center justify-center"
+          className="w-6 h-6 rounded-md flex items-center justify-center shrink-0"
           style={{
-            backgroundColor: "color-mix(in srgb, var(--accent) 22%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--accent) 40%, transparent)",
+            backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--accent) 36%, transparent)",
             color: "var(--accent-text)",
           }}
         >
-          <NettleLogo size={16} />
+          <NettleLogo size={14} />
         </div>
-        <span data-tauri-drag-region className="text-[14px] font-semibold tracking-tight">
-          Nettle
-        </span>
+        <div data-tauri-drag-region className="flex flex-col leading-tight">
+          <span data-tauri-drag-region className="text-[12px] font-semibold tracking-tight">
+            Nettle
+          </span>
+          <span
+            data-tauri-drag-region
+            className="text-[10px] inline-flex items-center gap-1"
+            style={{ color: statusColor }}
+          >
+            <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ backgroundColor: statusColor }} />
+            {statusLabel}
+          </span>
+        </div>
       </div>
 
-      <nav
-        aria-label="Primary navigation"
-        className="flex items-center gap-1 p-0.5 rounded-[10px] glass-subtle"
-      >
+      {/* Center: Compact GlassWire-style icon + label tabs */}
+      <nav aria-label="Primary navigation" className="flex items-center gap-1">
         {NAV_TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -111,25 +149,27 @@ export function TopBar({
               type="button"
               onClick={() => onSelectTab(tab.id)}
               aria-current={active ? "page" : undefined}
-              className="px-2.5 py-1 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer"
+              className="relative px-3 py-1.5 rounded-md flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer"
               style={
                 active
-                  ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                  ? {
+                      backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)",
+                      color: "var(--accent-text)",
+                    }
                   : { color: "var(--text-secondary)" }
               }
             >
+              <TabIcon id={tab.id} />
               <span>{tab.label}</span>
               {tab.id === "alerts" && unreadAlerts > 0 && (
                 <span
-                  className="ml-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-semibold tabular-nums"
+                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold tabular-nums"
                   style={{
-                    backgroundColor: active
-                      ? "color-mix(in srgb, var(--on-accent) 22%, transparent)"
-                      : "color-mix(in srgb, var(--accent) 25%, transparent)",
-                    color: active ? "var(--on-accent)" : "var(--accent-text)",
+                    backgroundColor: "var(--status-err)",
+                    color: "#fff",
                   }}
                 >
-                  {unreadAlerts}
+                  {unreadAlerts > 99 ? "99+" : unreadAlerts}
                 </span>
               )}
             </button>
@@ -137,62 +177,64 @@ export function TopBar({
         })}
       </nav>
 
-      <div className="flex items-center gap-2">
-        <div
-          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium"
-          style={{
-            backgroundColor: `color-mix(in srgb, ${statusColor} 15%, transparent)`,
-            border: `1px solid color-mix(in srgb, ${statusColor} 35%, transparent)`,
-            color: statusColor,
-          }}
-        >
-          <span
-            className="w-1.5 h-1.5 rounded-full"
-            style={{ backgroundColor: statusColor }}
-          />
-          <span>{statusLabel}</span>
-        </div>
+      {/* Right: Service start (if offline) + Settings + Window Controls */}
+      <div className="flex items-center justify-end gap-1.5 min-w-[155px]">
+        {!demoMode && connState.kind === "service_not_running" && (
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await invoke("start_local_service");
+                setTimeout(onServiceStarted, 1500);
+              } catch {
+                // UAC cancelled
+              }
+            }}
+            className="px-2 py-1 rounded text-[10px] font-semibold cursor-pointer"
+            style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+          >
+            Start Service
+          </button>
+        )}
 
         <button
           type="button"
           aria-label="Settings"
-          onClick={() => onSelectTab("settings")}
-          className="w-8 h-8 rounded-full glass-subtle flex items-center justify-center cursor-pointer transition-colors"
-          style={
-            activeTab === "settings"
-              ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
-              : { color: "var(--text-secondary)" }
-          }
+          title="Settings"
+          onClick={onOpenSettings}
+          className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-white/10 cursor-pointer transition-colors"
+          style={{ color: "var(--text-secondary)" }}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.11H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
           </svg>
         </button>
 
-        <div className="flex items-center gap-1 pl-1.5 ml-0.5 border-l border-[var(--glass-border)]">
+        <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--glass-border)]">
           <button
             type="button"
             aria-label="Minimize"
             title="Minimize"
             onClick={() => void getCurrentWindow().minimize()}
-            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+            className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
             style={{ color: "var(--text-secondary)" }}
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <path d="M2 6h8" strokeLinecap="round" />
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <line x1="2" y1="6" x2="10" y2="6" />
             </svg>
           </button>
           <button
             type="button"
             aria-label="Close to tray"
-            title="Hide to tray"
+            title="Close to tray"
             onClick={() => void getCurrentWindow().close()}
-            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-red-500/20 hover:text-red-400 transition-colors cursor-pointer"
+            className="w-6 h-6 rounded flex items-center justify-center hover:bg-red-500/20 hover:text-red-400 transition-colors cursor-pointer"
             style={{ color: "var(--text-secondary)" }}
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" strokeLinecap="round" />
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <line x1="2.5" y1="2.5" x2="9.5" y2="9.5" />
+              <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
             </svg>
           </button>
         </div>
