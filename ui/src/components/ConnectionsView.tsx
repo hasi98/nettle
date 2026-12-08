@@ -234,7 +234,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                       <tr
                         key={g.key}
                         onClick={() => setExpandedKey(isExpanded ? null : g.key)}
-                        className="border-b cursor-pointer hover:bg-white/5"
+                        className="border-b cursor-pointer row-hover"
                         style={{ borderColor: "var(--glass-border)" }}
                       >
                         <td className="px-3.5 py-1.5 text-[12px] font-medium truncate">
@@ -311,7 +311,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                     return (
                       <tr
                         key={`${c.app_id}-${c.id}`}
-                        className="border-b last:border-b-0 hover:bg-white/5 transition-colors"
+                        className="border-b last:border-b-0 row-hover"
                         style={{ borderColor: "var(--glass-border)" }}
                       >
                         <td className="px-3 py-1.5 text-[11px] font-medium truncate" title={c.appName}>

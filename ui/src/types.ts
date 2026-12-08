@@ -114,9 +114,11 @@ export interface EnrichmentStatus {
 }
 
 export type ThemeMode = "dark" | "light" | "system";
+export type AccentColor = "emerald" | "ocean" | "indigo" | "teal" | "amber" | "rose";
 
 export interface UiSettings {
   theme: ThemeMode;
+  accent_color?: AccentColor;
   reduce_transparency: boolean;
   window_vibrancy: boolean;
   reverse_dns_enabled: boolean;

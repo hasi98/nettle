@@ -212,7 +212,7 @@ function BreakdownColumn({
                     <button
                       type="button"
                       onClick={item.onClick}
-                      className="w-full text-left px-1 py-0.5 rounded hover:bg-white/5 cursor-pointer transition-colors"
+                      className="w-full text-left px-1 py-0.5 rounded row-hover cursor-pointer"
                     >
                       {rowContent}
                     </button>

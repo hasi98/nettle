@@ -18,6 +18,23 @@ pub enum ThemeMode {
     System,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentColor {
+    Emerald,
+    Ocean,
+    Indigo,
+    Teal,
+    Amber,
+    Rose,
+}
+
+impl Default for AccentColor {
+    fn default() -> Self {
+        Self::Emerald
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -25,6 +42,8 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSettings {
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub accent_color: AccentColor,
     pub reduce_transparency: bool,
     /// Optional native blur (Mica on Windows 11, Acrylic on Windows 10). Default OFF.
     pub window_vibrancy: bool,
@@ -42,6 +61,7 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
+            accent_color: AccentColor::Emerald,
             reduce_transparency: false,
             window_vibrancy: false,
             reverse_dns_enabled: true,

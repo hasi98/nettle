@@ -66,6 +66,7 @@ function MainApp() {
 
   const [settings, setSettings] = useState<UiSettings>({
     theme: "dark",
+    accent_color: "emerald",
     reduce_transparency: false,
     window_vibrancy: false,
     reverse_dns_enabled: true,
@@ -83,7 +84,8 @@ function MainApp() {
   const [fwLogs, setFwLogs] = useState<FwLogRow[]>([]);
 
   const isDark = resolveIsDark(settings.theme);
-  const themeKey = isDark ? "dark" : "light";
+  const accentColor = settings.accent_color ?? "emerald";
+  const themeKey = `${isDark ? "dark" : "light"}-${accentColor}`;
 
   useEffect(() => {
     document.body.classList.add("nettle-app-bg");
@@ -92,10 +94,11 @@ function MainApp() {
     } else {
       document.documentElement.setAttribute("data-theme", "light");
     }
+    document.documentElement.setAttribute("data-accent", accentColor);
 
     const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
     document.documentElement.classList.toggle("reduce-transparency", effectiveReduce);
-  }, [isDark, settings.reduce_transparency, osReduceTransparency]);
+  }, [isDark, accentColor, settings.reduce_transparency, osReduceTransparency]);
 
   useEffect(() => {
     invoke<UiSettings>("get_ui_settings")

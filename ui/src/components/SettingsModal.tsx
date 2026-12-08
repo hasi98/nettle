@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import type {
+  AccentColor,
   AlertSettings,
   AppAlertPrefRow,
   EnrichmentStatus,
@@ -11,6 +12,15 @@ import type {
   UiSettings,
 } from "../types";
 import { formatBytes } from "../utils/format";
+
+const ACCENT_THEMES: Array<{ id: AccentColor; label: string; swatch: string }> = [
+  { id: "emerald", label: "Emerald", swatch: "#5fa37a" },
+  { id: "ocean", label: "Ocean", swatch: "#4c93d4" },
+  { id: "indigo", label: "Indigo", swatch: "#7f7ce0" },
+  { id: "teal", label: "Teal", swatch: "#3ca8a4" },
+  { id: "amber", label: "Amber", swatch: "#d49342" },
+  { id: "rose", label: "Rose", swatch: "#cf6b84" },
+];
 
 export type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "about";
 
@@ -122,7 +132,7 @@ export function SettingsModal({
         {/* Draggable Title Strip */}
         <div
           onMouseDown={startDrag}
-          className="h-9 px-3.5 flex items-center justify-between border-b shrink-0 cursor-move select-none"
+          className="h-9 px-3.5 flex items-center justify-between border-b shrink-0 cursor-default select-none"
           style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
         >
           <span className="text-[12px] font-semibold">Settings</span>
@@ -242,6 +252,39 @@ export function SettingsModal({
                           }
                         >
                           {mode}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Accent Color
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ACCENT_THEMES.map((c) => {
+                      const active = (settings.accent_color ?? "emerald") === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ ...settings, accent_color: c.id })}
+                          className="px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer glass-subtle transition-all"
+                          style={
+                            active
+                              ? {
+                                  borderColor: c.swatch,
+                                  boxShadow: `0 0 0 1px ${c.swatch}`,
+                                }
+                              : undefined
+                          }
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: c.swatch }}
+                          />
+                          <span>{c.label}</span>
                         </button>
                       );
                     })}

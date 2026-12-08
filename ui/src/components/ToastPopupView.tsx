@@ -85,6 +85,7 @@ export function ToastPopupView() {
       const isDark = resolveIsDark(s.theme);
       if (isDark) document.documentElement.removeAttribute("data-theme");
       else document.documentElement.setAttribute("data-theme", "light");
+      document.documentElement.setAttribute("data-accent", s.accent_color ?? "emerald");
       document.documentElement.classList.toggle("reduce-transparency", s.reduce_transparency);
     };
 
@@ -124,7 +125,7 @@ export function ToastPopupView() {
 
   return (
     <div
-      className="w-screen h-screen p-1.5"
+      className="w-screen h-screen"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -137,7 +138,7 @@ export function ToastPopupView() {
             void invoke("open_alert_from_toast", { alertId: payload.alert_id });
           }
         }}
-        className="glass-card rounded-lg w-full h-full px-3 py-2 flex items-center gap-3 shadow-2xl cursor-pointer relative overflow-hidden"
+        className="glass-card rounded-lg w-full h-full px-3 py-2 flex items-center gap-3 cursor-pointer relative overflow-hidden"
       >
         <ToastBadge kind={payload.kind} severity={payload.severity} />
 

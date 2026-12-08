@@ -269,7 +269,7 @@ export function FirewallAppsView({
     <tr
       key={app.exe_path}
       onClick={() => onSelectApp(app)}
-      className="border-b last:border-b-0 cursor-pointer hover:bg-white/5 transition-colors"
+      className="border-b last:border-b-0 cursor-pointer row-hover"
       style={{ borderColor: "var(--glass-border)" }}
     >
       <td className="px-3.5 py-1.5">
@@ -574,7 +574,7 @@ export function FirewallAppsView({
                   rules.map((r) => (
                     <tr
                       key={r.id}
-                      className="border-b last:border-b-0 hover:bg-white/5"
+                      className="border-b last:border-b-0 row-hover"
                       style={{ borderColor: "var(--glass-border)" }}
                     >
                       <td className="px-3.5 py-2">

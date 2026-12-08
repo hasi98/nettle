@@ -223,7 +223,7 @@ export function AppDetailView({
                 </tr>
               ) : (
                 connections.map((c) => (
-                  <tr key={c.id} className="border-b last:border-b-0 hover:bg-white/5" style={{ borderColor: "var(--glass-border)" }}>
+                  <tr key={c.id} className="border-b last:border-b-0 row-hover" style={{ borderColor: "var(--glass-border)" }}>
                     <td className="px-3.5 py-1.5 text-[11px] truncate" title={c.remote_addr}>
                       <span>{c.domain ?? c.remote_addr}</span>
                       {c.domain_is_hint && (
@@ -271,7 +271,7 @@ export function AppDetailView({
                 </tr>
               ) : (
                 domains.map((d) => (
-                  <tr key={d.domain} className="border-b last:border-b-0 hover:bg-white/5" style={{ borderColor: "var(--glass-border)" }}>
+                  <tr key={d.domain} className="border-b last:border-b-0 row-hover" style={{ borderColor: "var(--glass-border)" }}>
                     <td className="px-3.5 py-1.5 text-[11px] font-medium truncate">{d.domain}</td>
                     <td className="px-2.5 py-1.5">
                       <CountryFlag code={d.country_code} />

@@ -18,7 +18,8 @@
         "height": 640,
         "resizable": false,
         "maximizable": false,
-        "decorations": false
+        "decorations": false,
+        "shadow": true
       },
       {
         "label": "tray-popup",
@@ -45,7 +46,8 @@
         "visible": false,
         "skipTaskbar": true,
         "alwaysOnTop": true,
-        "focusable": false
+        "focusable": false,
+        "shadow": false
       }
     ],
     "security": {
