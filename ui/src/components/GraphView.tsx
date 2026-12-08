@@ -51,12 +51,14 @@ export function GraphView({
   apps,
   latestTick,
   paused,
+  connected,
   themeKey,
   onSelectApp,
 }: {
   apps: AppSummary[];
   latestTick: LiveTick | null;
   paused: boolean;
+  connected: boolean;
   themeKey: string;
   onSelectApp: (app: AppSummary) => void;
 }) {
@@ -105,8 +107,15 @@ export function GraphView({
   }, []);
 
   useEffect(() => {
+    if (!connected) return;
     loadUsage(range);
-  }, [loadUsage, range]);
+    const interval = setInterval(() => {
+      if (!paused) {
+        loadUsage(range);
+      }
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [loadUsage, range, connected, paused]);
 
   const bucketSeconds = useMemo(
     () => resolutionToSeconds(usage?.resolution),

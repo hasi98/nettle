@@ -373,6 +373,7 @@ function MainApp() {
               apps={apps}
               latestTick={latestTick}
               paused={paused}
+              connected={connState.kind === "connected" || demoMode}
               themeKey={themeKey}
               onSelectApp={handleSelectApp}
             />
