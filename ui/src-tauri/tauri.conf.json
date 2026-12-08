@@ -32,6 +32,20 @@
         "visible": false,
         "skipTaskbar": true,
         "alwaysOnTop": true
+      },
+      {
+        "label": "alert-toast",
+        "title": "Nettle Alert",
+        "url": "index.html?view=toast",
+        "width": 360,
+        "height": 96,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "visible": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focusable": false
       }
     ],
     "security": {

@@ -122,6 +122,7 @@ export interface UiSettings {
   reverse_dns_enabled: boolean;
   geoip_auto_download: boolean;
   autostart_prompted: boolean;
+  desktop_notifications_enabled: boolean;
 }
 
 export type AlertKind = "first-app" | "new-hosts" | "spike";

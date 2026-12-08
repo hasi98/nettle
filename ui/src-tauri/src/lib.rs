@@ -308,6 +308,7 @@ fn save_ui_settings(app: AppHandle, settings: UiSettings, is_dark: bool) -> Resu
     if let Some(win) = app.get_webview_window("main") {
         apply_window_vibrancy(&win, settings.window_vibrancy, is_dark);
     }
+    let _ = app.emit("nettle:ui-settings-changed", &settings);
     Ok(())
 }
 
@@ -333,6 +334,31 @@ fn open_main_window(app: AppHandle, flags: State<'_, RuntimeFlags>) {
         flags.window_active.store(true, Ordering::SeqCst);
         let _ = app.emit("nettle:window-active", true);
     }
+}
+
+#[tauri::command]
+fn hide_alert_toast(app: AppHandle) {
+    if let Some(toast) = app.get_webview_window("alert-toast") {
+        let _ = toast.hide();
+    }
+}
+
+#[tauri::command]
+fn open_notification_settings(app: AppHandle, flags: State<'_, RuntimeFlags>) {
+    if let Some(toast) = app.get_webview_window("alert-toast") {
+        let _ = toast.hide();
+    }
+    open_main_window(app.clone(), flags);
+    let _ = app.emit("nettle:open-notification-settings", ());
+}
+
+#[tauri::command]
+fn open_alert_from_toast(app: AppHandle, flags: State<'_, RuntimeFlags>, alert_id: Option<i64>) {
+    if let Some(toast) = app.get_webview_window("alert-toast") {
+        let _ = toast.hide();
+    }
+    open_main_window(app.clone(), flags);
+    let _ = app.emit("nettle:open-alert", alert_id);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -447,6 +473,9 @@ pub fn run() {
             get_os_reduce_transparency,
             is_demo_mode,
             open_main_window,
+            hide_alert_toast,
+            open_notification_settings,
+            open_alert_from_toast,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

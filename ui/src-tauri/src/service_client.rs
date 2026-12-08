@@ -14,7 +14,6 @@ use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HOST};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -974,6 +973,35 @@ fn should_toast(kind: &str, settings: &AlertSettings) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToastPayload {
+    pub alert_id: Option<i64>,
+    pub kind: String,
+    pub severity: String,
+    pub app_name: Option<String>,
+    pub exe_path: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub data_json: String,
+}
+
+fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
+    let _ = app.emit("nettle:show-toast", payload);
+    if let Some(win) = app.get_webview_window("alert-toast") {
+        if let Ok(Some(monitor)) = win.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let area = monitor.work_area();
+            let toast_w = (360.0 * scale).round() as i32;
+            let toast_h = (96.0 * scale).round() as i32;
+            let margin = (16.0 * scale).round() as i32;
+            let x = area.position.x + area.size.width as i32 - toast_w - margin;
+            let y = area.position.y + area.size.height as i32 - toast_h - margin;
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        let _ = win.show();
+    }
+}
+
 pub fn spawn_alerts_ws_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         if demo::is_demo_mode() {
@@ -1015,16 +1043,27 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                                 Some(Ok(Message::Text(text))) => {
                                     if let Ok(alert) = serde_json::from_str::<AlertRow>(&text) {
                                         let _ = app.emit("nettle:alert-created", &alert);
+                                        let ui_settings = crate::settings::load_settings();
+                                        if !ui_settings.desktop_notifications_enabled {
+                                            continue;
+                                        }
                                         let settings = client.get_alert_settings().await.unwrap_or_default();
                                         if should_toast(&alert.kind, &settings)
                                             && limiter.record_or_fold(Instant::now())
                                         {
-                                            let _ = app
-                                                .notification()
-                                                .builder()
-                                                .title(&alert.title)
-                                                .body(&alert.body)
-                                                .show();
+                                            show_desktop_toast(
+                                                &app,
+                                                &ToastPayload {
+                                                    alert_id: Some(alert.id),
+                                                    kind: alert.kind.clone(),
+                                                    severity: alert.severity.clone(),
+                                                    app_name: alert.app_name.clone(),
+                                                    exe_path: alert.exe_path.clone(),
+                                                    title: alert.title.clone(),
+                                                    body: alert.body.clone(),
+                                                    data_json: alert.data_json.clone(),
+                                                },
+                                            );
                                         }
                                     }
                                 }
@@ -1033,13 +1072,23 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                             }
                         }
                         _ = flush_tick.tick() => {
-                            if let Some(n) = limiter.take_folded(Instant::now()) {
-                                let _ = app
-                                    .notification()
-                                    .builder()
-                                    .title(format!("{n} more Nettle alerts"))
-                                    .body("Open Nettle to review recent network alerts.")
-                                    .show();
+                            let ui_settings = crate::settings::load_settings();
+                            if ui_settings.desktop_notifications_enabled
+                                && let Some(n) = limiter.take_folded(Instant::now())
+                            {
+                                show_desktop_toast(
+                                    &app,
+                                    &ToastPayload {
+                                        alert_id: None,
+                                        kind: "digest".to_string(),
+                                        severity: "info".to_string(),
+                                        app_name: Some("Nettle".to_string()),
+                                        exe_path: None,
+                                        title: format!("{n} more network alerts"),
+                                        body: "Click to open Nettle and review recent alerts.".to_string(),
+                                        data_json: "{}".to_string(),
+                                    },
+                                );
                             }
                         }
                     }

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for main and tray-popup windows",
-  "windows": ["main", "tray-popup"],
+  "description": "Capability for main, tray-popup, and alert-toast windows",
+  "windows": ["main", "tray-popup", "alert-toast"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

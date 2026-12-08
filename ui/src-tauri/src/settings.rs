@@ -34,6 +34,8 @@ pub struct UiSettings {
     pub geoip_auto_download: bool,
     #[serde(default)]
     pub autostart_prompted: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notifications_enabled: bool,
 }
 
 impl Default for UiSettings {
@@ -45,6 +47,7 @@ impl Default for UiSettings {
             reverse_dns_enabled: true,
             geoip_auto_download: true,
             autostart_prompted: false,
+            desktop_notifications_enabled: true,
         }
     }
 }

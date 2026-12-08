@@ -12,18 +12,19 @@ import type {
 } from "../types";
 import { formatBytes } from "../utils/format";
 
-type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "about";
+export type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "about";
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
-  { id: "alerts", label: "Alerts & Detection" },
+  { id: "alerts", label: "Alerts & Notifications" },
   { id: "privacy", label: "Privacy & GeoIP" },
   { id: "about", label: "About" },
 ];
 
 export function SettingsModal({
   open,
+  initialSection = "general",
   onClose,
   settings,
   osReduceTransparency,
@@ -31,13 +32,15 @@ export function SettingsModal({
   onUpdateSettings,
 }: {
   open: boolean;
+  initialSection?: SettingsSection;
   onClose: () => void;
   settings: UiSettings;
   osReduceTransparency: boolean;
   status: ServiceStatus | null;
   onUpdateSettings: (next: UiSettings) => void;
 }) {
-  const [section, setSection] = useState<SettingsSection>("general");
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [enrichment, setEnrichment] = useState<EnrichmentStatus | null>(null);
   const [dlHint, setDlHint] = useState<string | null>(null);
   const [alertSettings, setAlertSettings] = useState<AlertSettings | null>(null);
@@ -63,8 +66,30 @@ export function SettingsModal({
   }, []);
 
   useEffect(() => {
-    if (open) loadData();
-  }, [open, loadData]);
+    if (open) {
+      setSection(initialSection);
+      setOffset({ x: 0, y: 0 });
+      loadData();
+    }
+  }, [open, initialSection, loadData]);
+
+  const startDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    const startX = e.clientX - offset.x;
+    const startY = e.clientY - offset.y;
+    const onMove = (ev: MouseEvent) => {
+      const nextX = Math.max(-140, Math.min(140, ev.clientX - startX));
+      const nextY = Math.max(-75, Math.min(75, ev.clientY - startY));
+      setOffset({ x: nextX, y: nextY });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   if (!open) return null;
 
@@ -91,11 +116,13 @@ export function SettingsModal({
     >
       <div
         className="glass-card rounded-lg w-[680px] h-[470px] flex flex-col overflow-hidden shadow-2xl"
+        style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Title Strip */}
+        {/* Draggable Title Strip */}
         <div
-          className="h-9 px-3.5 flex items-center justify-between border-b shrink-0"
+          onMouseDown={startDrag}
+          className="h-9 px-3.5 flex items-center justify-between border-b shrink-0 cursor-move select-none"
           style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
         >
           <span className="text-[12px] font-semibold">Settings</span>
@@ -266,10 +293,57 @@ export function SettingsModal({
 
             {section === "alerts" && (
               <>
-                <h2 className="text-[14px] font-semibold">Alerts &amp; Detection</h2>
+                <h2 className="text-[14px] font-semibold">Alerts &amp; Notifications</h2>
+
+                {/* Master desktop notifications switch */}
+                <div
+                  className="glass-subtle rounded-md p-3 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="font-semibold">Desktop popup notifications</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      {settings.desktop_notifications_enabled
+                        ? "Show Nettle popups at the bottom-right of your screen for enabled categories."
+                        : "All desktop popup notifications are turned off."}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.desktop_notifications_enabled}
+                    aria-label="Enable desktop popup notifications"
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        desktop_notifications_enabled: !settings.desktop_notifications_enabled,
+                      })
+                    }
+                    className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors"
+                    style={{
+                      backgroundColor: settings.desktop_notifications_enabled
+                        ? "var(--accent)"
+                        : "var(--glass-subtle-bg)",
+                      border: "1px solid var(--glass-border)",
+                    }}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                        settings.desktop_notifications_enabled ? "translate-x-4" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 {alertSettings ? (
                   <>
-                    <div className="divide-y divide-[var(--glass-border)]" style={{ borderColor: "var(--glass-border)" }}>
+                    <div
+                      className={`divide-y divide-[var(--glass-border)] transition-opacity ${
+                        settings.desktop_notifications_enabled
+                          ? ""
+                          : "opacity-40 pointer-events-none"
+                      }`}
+                      style={{ borderColor: "var(--glass-border)" }}
+                    >
                       {(
                         [
                           {
@@ -295,6 +369,7 @@ export function SettingsModal({
                             <label className="flex items-center gap-1.5 cursor-pointer">
                               <input
                                 type="checkbox"
+                                disabled={!settings.desktop_notifications_enabled}
                                 checked={alertSettings[item.hk]}
                                 onChange={(e) =>
                                   updateAlertSettings({
@@ -309,6 +384,7 @@ export function SettingsModal({
                             <label className="flex items-center gap-1.5 cursor-pointer">
                               <input
                                 type="checkbox"
+                                disabled={!settings.desktop_notifications_enabled}
                                 checked={alertSettings[item.tk]}
                                 onChange={(e) =>
                                   updateAlertSettings({
@@ -318,7 +394,7 @@ export function SettingsModal({
                                 }
                                 className="accent-[var(--accent)]"
                               />
-                              <span>Toast</span>
+                              <span>Popup</span>
                             </label>
                           </div>
                         </div>

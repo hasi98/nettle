@@ -93,6 +93,14 @@ body,
   font-family: "Inter", system-ui, -apple-system, sans-serif;
   font-size: 12px;
   color: var(--text-primary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 body.nettle-app-bg {

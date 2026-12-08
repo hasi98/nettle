@@ -24,7 +24,8 @@ import { FirewallAppsView } from "./components/FirewallAppsView";
 import { AppDetailView } from "./components/AppDetailView";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { AlertsView } from "./components/AlertsView";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { ToastPopupView } from "./components/ToastPopupView";
 import { TrayPopupView } from "./components/TrayPopupView";
 
 function resolveIsDark(mode: UiSettings["theme"]): boolean {
@@ -34,11 +35,12 @@ function resolveIsDark(mode: UiSettings["theme"]): boolean {
 }
 
 export function App() {
-  const isTrayPopup =
-    new URLSearchParams(window.location.search).get("view") === "tray";
-
-  if (isTrayPopup) {
+  const viewParam = new URLSearchParams(window.location.search).get("view");
+  if (viewParam === "tray") {
     return <TrayPopupView />;
+  }
+  if (viewParam === "toast") {
+    return <ToastPopupView />;
   }
 
   return <MainApp />;
@@ -47,6 +49,7 @@ export function App() {
 function MainApp() {
   const [activeTab, setActiveTab] = useState<NavTab>("traffic");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [selectedApp, setSelectedApp] = useState<AppSummary | null>(null);
   const [connState, setConnState] = useState<ConnectionStateEvent>({
     kind: "service_not_running",
@@ -68,6 +71,7 @@ function MainApp() {
     reverse_dns_enabled: true,
     geoip_auto_download: true,
     autostart_prompted: true,
+    desktop_notifications_enabled: true,
   });
   const [osReduceTransparency, setOsReduceTransparency] = useState(false);
   const [alertsResp, setAlertsResp] = useState<AlertsResponse | null>(null);
@@ -207,6 +211,17 @@ function MainApp() {
     const unlistenFw = listen("nettle:firewall-changed", () => {
       void refreshFirewall();
     });
+    const unlistenNotifSettings = listen("nettle:open-notification-settings", () => {
+      setSettingsSection("alerts");
+      setSettingsOpen(true);
+    });
+    const unlistenOpenAlert = listen<number | null>("nettle:open-alert", (ev) => {
+      setActiveTab("alerts");
+      setSelectedApp(null);
+      if (typeof ev.payload === "number") {
+        setSelectedAlertId(ev.payload);
+      }
+    });
 
     const interval = setInterval(() => {
       if (!paused) {
@@ -223,6 +238,8 @@ function MainApp() {
       unlistenAlert.then((fn) => fn());
       unlistenAway.then((fn) => fn());
       unlistenFw.then((fn) => fn());
+      unlistenNotifSettings.then((fn) => fn());
+      unlistenOpenAlert.then((fn) => fn());
     };
   }, [paused, refreshSnapshots, refreshFirewall]);
 
@@ -269,7 +286,10 @@ function MainApp() {
             setActiveTab(tab);
             setSelectedApp(null);
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsSection("general");
+            setSettingsOpen(true);
+          }}
           onServiceStarted={() => void refreshSnapshots()}
           connState={connState}
           status={status}
@@ -442,6 +462,7 @@ function MainApp() {
 
       <SettingsModal
         open={settingsOpen}
+        initialSection={settingsSection}
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         osReduceTransparency={osReduceTransparency}
