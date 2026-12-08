@@ -269,7 +269,7 @@ export function SettingsModal({
                 <h2 className="text-[14px] font-semibold">Alerts &amp; Detection</h2>
                 {alertSettings ? (
                   <>
-                    <div className="divide-y" style={{ borderColor: "var(--glass-border)" }}>
+                    <div className="divide-y divide-[var(--glass-border)]" style={{ borderColor: "var(--glass-border)" }}>
                       {(
                         [
                           {

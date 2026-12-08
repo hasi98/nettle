@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--glass-border);
+  }
+}
+
 :root {
   color-scheme: dark;
   --bg-gradient: linear-gradient(135deg, #0d1210 0%, #111a16 55%, #14211b 100%);

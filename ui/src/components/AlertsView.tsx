@@ -414,7 +414,7 @@ export function AlertsView({
               </h2>
 
               <div
-                className="glass-card rounded-md overflow-hidden divide-y"
+                className="glass-card rounded-md overflow-hidden divide-y divide-[var(--glass-border)]"
                 style={{ borderColor: "var(--glass-border)" }}
               >
                 {group.items.map((a) => {

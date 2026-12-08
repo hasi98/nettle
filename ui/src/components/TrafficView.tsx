@@ -3,6 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { feature } from "topojson-client";
+import worldAtlas from "world-atlas/countries-110m.json";
 import type { AlertRow, AppSummary, GroupRow, LiveTick, UsageResponse } from "../types";
 import {
   appColor,
@@ -15,9 +17,9 @@ import {
   type TimeRangeKey,
 } from "../utils/format";
 import { AppIcon } from "./AppIcon";
-import { CountryFlag } from "./CountryFlag";
+import { CountryFlag, countryDisplayName } from "./CountryFlag";
 
-type SubMode = "graph" | "breakdown" | "usage";
+type SubMode = "graph" | "breakdown" | "map" | "usage";
 type UsageDays = 7 | 30 | 90;
 
 const RANGES: Array<{ key: TimeRangeKey; label: string }> = [
@@ -26,6 +28,48 @@ const RANGES: Array<{ key: TimeRangeKey; label: string }> = [
   { key: "24h", label: "24 Hours" },
   { key: "7d", label: "7 Days" },
 ];
+
+const MAP_NAME_ALIASES: Record<string, string> = {
+  US: "United States of America",
+  GB: "United Kingdom",
+  RU: "Russia",
+  KR: "South Korea",
+  KP: "North Korea",
+  VN: "Vietnam",
+  TW: "Taiwan",
+  CZ: "Czechia",
+  CD: "Dem. Rep. Congo",
+  CG: "Congo",
+  CF: "Central African Rep.",
+  SS: "S. Sudan",
+  DO: "Dominican Rep.",
+  BA: "Bosnia and Herz.",
+  IR: "Iran",
+  SY: "Syria",
+  LA: "Laos",
+  BO: "Bolivia",
+  VE: "Venezuela",
+  TZ: "Tanzania",
+  MD: "Moldova",
+  CI: "Côte d'Ivoire",
+};
+
+let worldMapRegistered = false;
+function ensureWorldMapRegistered() {
+  if (worldMapRegistered) return;
+  const topo = worldAtlas as unknown as Parameters<typeof feature>[0] & {
+    objects: { countries: Parameters<typeof feature>[1] };
+  };
+  const geo = feature(topo, topo.objects.countries);
+  echarts.registerMap("world", geo as Parameters<typeof echarts.registerMap>[1]);
+  worldMapRegistered = true;
+}
+
+function toMapCountryName(code: string | null | undefined): string | null {
+  const clean = code?.trim().toUpperCase();
+  if (!clean || clean === "UNKNOWN") return null;
+  return MAP_NAME_ALIASES[clean] ?? countryDisplayName(clean);
+}
 
 function xAxisIntervalMs(range: TimeRangeKey): number {
   switch (range) {
@@ -176,7 +220,7 @@ export function TrafficView({
   });
   const [loading, setLoading] = useState(false);
 
-  // Breakdown groups
+  // Breakdown / Map groups
   const [hostGroups, setHostGroups] = useState<GroupRow[]>([]);
   const [portGroups, setPortGroups] = useState<GroupRow[]>([]);
   const [countryGroups, setCountryGroups] = useState<GroupRow[]>([]);
@@ -192,8 +236,13 @@ export function TrafficView({
   const chartConfiguredRef = useRef(false);
   const onSelectAlertRef = useRef(onSelectAlert);
   onSelectAlertRef.current = onSelectAlert;
+
+  const mapChartEl = useRef<HTMLDivElement | null>(null);
+  const mapChartRef = useRef<echarts.ECharts | null>(null);
+
   const usageChartEl = useRef<HTMLDivElement | null>(null);
   const usageChartRef = useRef<echarts.ECharts | null>(null);
+
   const liveSeriesRef = useRef<{ bandPoints: Map<string, Array<[number, number]>> }>({
     bandPoints: new Map(),
   });
@@ -220,14 +269,20 @@ export function TrafficView({
       });
       setUsage(resp);
 
-      if (subMode === "breakdown") {
+      if (subMode === "breakdown" || subMode === "map") {
         const [hosts, ports, countries] = await Promise.all([
-          invoke<GroupRow[]>("get_groups", { by: "host", from, to, appId: appParam }).catch(() => []),
-          invoke<GroupRow[]>("get_groups", { by: "port", from, to, appId: appParam }).catch(() => []),
+          subMode === "breakdown"
+            ? invoke<GroupRow[]>("get_groups", { by: "host", from, to, appId: appParam }).catch(() => [])
+            : Promise.resolve([] as GroupRow[]),
+          subMode === "breakdown"
+            ? invoke<GroupRow[]>("get_groups", { by: "port", from, to, appId: appParam }).catch(() => [])
+            : Promise.resolve([] as GroupRow[]),
           invoke<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
         ]);
-        setHostGroups(hosts);
-        setPortGroups(ports);
+        if (subMode === "breakdown") {
+          setHostGroups(hosts);
+          setPortGroups(ports);
+        }
         setCountryGroups(countries);
       }
     } catch {
@@ -255,8 +310,20 @@ export function TrafficView({
       invoke<UsageResponse>("get_usage", { from, to, resolution: "1d", appId: appParam }).catch(() => null),
       invoke<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
       invoke<GroupRow[]>("get_groups", { by: "asn", from, to, appId: appParam }).catch(() => []),
-    ]).then(([u, c, n]) => {
-      setHistUsage(u);
+    ]).then(async ([u, c, n]) => {
+      // If 1d rollups haven't populated yet on first day, fall back to last 24h 1h resolution
+      const hasDailyPoints = Boolean(u?.series?.some((s) => s.points.length > 0));
+      if (!hasDailyPoints) {
+        const fallback = await invoke<UsageResponse>("get_usage", {
+          from: to - 86400,
+          to,
+          resolution: "1h",
+          appId: appParam,
+        }).catch(() => null);
+        setHistUsage(fallback ?? u);
+      } else {
+        setHistUsage(u);
+      }
       setTopCountries((c ?? []).slice(0, 10));
       setTopNetworks((n ?? []).slice(0, 10));
     });
@@ -272,7 +339,7 @@ export function TrafficView({
     [usage, direction, bucketSeconds],
   );
 
-  // Initialize Graph ECharts instance when in graph sub-mode
+  // Initialize Graph ECharts instance
   useEffect(() => {
     if (subMode !== "graph" || !chartEl.current) return;
     chartConfiguredRef.current = false;
@@ -299,31 +366,61 @@ export function TrafficView({
     };
   }, [subMode]);
 
-  // Alert markers inside window
+  // Cluster nearby alert markers so pins never pile up on top of each other
   const windowAlertMarkers = useMemo(() => {
-    return alerts
+    const inWindow = alerts
       .filter((a) => a.created_at >= windowBounds.from && a.created_at <= windowBounds.to)
-      .slice(0, 20)
-      .map((a) => ({
-        name: a.title,
-        alertId: a.id,
-        coord: [a.created_at * 1000, 0] as [number, number],
-        value: a.kind === "first-app" ? "New" : a.kind === "spike" ? "!" : "•",
+      .sort((a, b) => a.created_at - b.created_at);
+
+    if (inWindow.length === 0) return [];
+    const clusterGap = Math.max(45, Math.round((windowBounds.to - windowBounds.from) * 0.03));
+
+    const clusters: Array<{ items: AlertRow[]; centerTs: number }> = [];
+    for (const a of inWindow) {
+      const last = clusters[clusters.length - 1];
+      if (last && a.created_at - last.items[0].created_at <= clusterGap) {
+        last.items.push(a);
+        last.centerTs = Math.round(
+          last.items.reduce((s, x) => s + x.created_at, 0) / last.items.length,
+        );
+      } else {
+        clusters.push({ items: [a], centerTs: a.created_at });
+      }
+    }
+
+    return clusters.slice(-16).map((c) => {
+      const latest = c.items[c.items.length - 1];
+      const hasHigh = c.items.some((x) => x.severity === "high");
+      const hasWarn = c.items.some((x) => x.severity === "warning");
+      const summaryName =
+        c.items.length === 1
+          ? latest.title
+          : `${c.items.length} alerts (${latest.title})`;
+      const label =
+        c.items.length > 1
+          ? String(c.items.length)
+          : latest.kind === "first-app"
+            ? "New"
+            : latest.kind === "spike"
+              ? "!"
+              : "•";
+
+      return {
+        name: summaryName,
+        alertId: latest.id,
+        coord: [c.centerTs * 1000, 0] as [number, number],
+        value: label,
         itemStyle: {
-          color:
-            a.severity === "high"
-              ? "#d67373"
-              : a.severity === "warning"
-                ? "#d4a359"
-                : "#5fa37a",
+          color: hasHigh ? "#d67373" : hasWarn ? "#d4a359" : "#5fa37a",
         },
-      }));
+      };
+    });
   }, [alerts, windowBounds]);
 
   // Populate graph data
   useEffect(() => {
     const chart = chartRef.current;
-    if (subMode !== "graph" || !chart) return;
+    if (subMode !== "graph" || !chart || chart.isDisposed()) return;
 
     const styles = getComputedStyle(document.documentElement);
     const axisColor = styles.getPropertyValue("--axis-color").trim() || "#84928c";
@@ -463,12 +560,107 @@ export function TrafficView({
     });
   }, [subMode, latestTick, paused, range, direction, stacked.bands, filterAppId, apps]);
 
+  // World Map setup & data
+  useEffect(() => {
+    if (subMode !== "map" || !mapChartEl.current) return;
+    ensureWorldMapRegistered();
+    const chart = echarts.init(mapChartEl.current);
+    mapChartRef.current = chart;
+    const ro = new ResizeObserver(() => {
+      if (!chart.isDisposed()) chart.resize();
+    });
+    ro.observe(mapChartEl.current);
+    return () => {
+      ro.disconnect();
+      chart.dispose();
+      mapChartRef.current = null;
+    };
+  }, [subMode]);
+
+  useEffect(() => {
+    const chart = mapChartRef.current;
+    if (subMode !== "map" || !chart || chart.isDisposed()) return;
+
+    const styles = getComputedStyle(document.documentElement);
+    const accent = styles.getPropertyValue("--accent").trim() || "#5fa37a";
+    const isLight = themeKey === "light";
+    const landBase = isLight ? "#e1e9e4" : "#1d2722";
+    const landBorder = isLight ? "#c6d3cb" : "rgba(255,255,255,0.12)";
+    const textPrimary = styles.getPropertyValue("--text-primary").trim() || "#e2e6ea";
+
+    const mapData = countryGroups
+      .map((g) => {
+        const name = toMapCountryName(g.country_code ?? g.key);
+        if (!name) return null;
+        return {
+          name,
+          value: g.bytes_down + g.bytes_up,
+          down: g.bytes_down,
+          up: g.bytes_up,
+          conns: g.connection_count,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const maxVal = Math.max(1024, ...mapData.map((d) => d.value));
+
+    chart.setOption(
+      {
+        animation: false,
+        tooltip: {
+          trigger: "item",
+          textStyle: { fontSize: 11 },
+          formatter: (params: unknown) => {
+            const p = params as {
+              name: string;
+              data?: { value?: number; down?: number; up?: number; conns?: number };
+            };
+            if (!p.data || typeof p.data.value !== "number") {
+              return `${p.name}: No traffic`;
+            }
+            return `<strong>${p.name}</strong><br/>Total: ${formatBytes(p.data.value)}<br/>↓ ${formatBytes(p.data.down ?? 0)} · ↑ ${formatBytes(p.data.up ?? 0)}<br/>Connections: ${p.data.conns ?? 0}`;
+          },
+        },
+        visualMap: {
+          min: 0,
+          max: maxVal,
+          show: false,
+          inRange: {
+            color: [isLight ? "#a6d3b8" : "#2e5c42", accent],
+          },
+        },
+        series: [
+          {
+            name: "Traffic by country",
+            type: "map",
+            map: "world",
+            roam: true,
+            zoom: 1.15,
+            itemStyle: {
+              areaColor: landBase,
+              borderColor: landBorder,
+              borderWidth: 0.6,
+            },
+            emphasis: {
+              label: { show: false },
+              itemStyle: { areaColor: accent, borderColor: textPrimary },
+            },
+            data: mapData,
+          },
+        ],
+      },
+      true,
+    );
+  }, [subMode, countryGroups, themeKey]);
+
   // Usage bar chart setup
   useEffect(() => {
     if (subMode !== "usage" || !usageChartEl.current) return;
     const chart = echarts.init(usageChartEl.current);
     usageChartRef.current = chart;
-    const ro = new ResizeObserver(() => chart.resize());
+    const ro = new ResizeObserver(() => {
+      if (!chart.isDisposed()) chart.resize();
+    });
     ro.observe(usageChartEl.current);
     return () => {
       ro.disconnect();
@@ -498,19 +690,20 @@ export function TrafficView({
 
   useEffect(() => {
     const chart = usageChartRef.current;
-    if (subMode !== "usage" || !chart) return;
+    if (subMode !== "usage" || !chart || chart.isDisposed()) return;
     const styles = getComputedStyle(document.documentElement);
     const axisColor = styles.getPropertyValue("--axis-color").trim() || "#84928c";
     const gridColor = styles.getPropertyValue("--grid-color").trim() || "rgba(255,255,255,0.06)";
     const accent = styles.getPropertyValue("--accent").trim() || "#5fa37a";
+    const resRange: TimeRangeKey = histUsage?.resolution === "1h" ? "24h" : "7d";
 
     chart.setOption({
       animation: false,
-      tooltip: { trigger: "axis", textStyle: { fontSize: 11 } },
+      tooltip: { trigger: "axis", textStyle: { fontSize: 11 }, valueFormatter: (v: unknown) => formatBytes(Number(v ?? 0)) },
       grid: { left: 50, right: 12, top: 14, bottom: 24 },
       xAxis: {
         type: "category",
-        data: dailyTotals.map((d) => formatTimestamp(d.ts, "7d")),
+        data: dailyTotals.map((d) => formatTimestamp(d.ts, resRange)),
         axisLabel: { color: axisColor, fontSize: 10 },
       },
       yAxis: {
@@ -523,7 +716,7 @@ export function TrafficView({
         { name: "Upload", type: "bar", stack: "day", itemStyle: { color: accent }, data: dailyTotals.map((d) => d.up) },
       ],
     });
-  }, [subMode, dailyTotals, themeKey]);
+  }, [subMode, dailyTotals, histUsage?.resolution, themeKey]);
 
   const breakdownApps = useMemo(() => {
     return (usage?.series ?? [])
@@ -543,6 +736,28 @@ export function TrafficView({
       .sort((a, b) => b.bytes - a.bytes);
   }, [usage, apps, onSelectApp]);
 
+  const usageTopApps = useMemo(() => {
+    const fromHist = (histUsage?.series ?? [])
+      .map((s) => ({
+        key: s.exe_path,
+        name: s.name,
+        bytes: s.points.reduce((acc, p) => acc + p.bytes_down + p.bytes_up, 0),
+      }))
+      .filter((a) => a.bytes > 0);
+    if (fromHist.length > 0) {
+      return fromHist.sort((a, b) => b.bytes - a.bytes).slice(0, 10);
+    }
+    return apps
+      .map((a) => ({
+        key: a.exe_path,
+        name: a.name,
+        bytes: a.today_bytes_down + a.today_bytes_up,
+      }))
+      .filter((a) => a.bytes > 0)
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 10);
+  }, [histUsage, apps]);
+
   const activeAppsCount = useMemo(
     () => apps.filter((a) => a.down_bps + a.up_bps > 0).length,
     [apps],
@@ -554,7 +769,7 @@ export function TrafficView({
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      {/* Sub-toolbar matching GlassWire (Filter left, [Graph | Breakdown | Usage] center, Range right) */}
+      {/* Sub-toolbar */}
       <div
         className="h-10 px-4 border-b flex items-center justify-between gap-3 shrink-0 relative"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
@@ -644,7 +859,7 @@ export function TrafficView({
           )}
         </div>
 
-        {/* Center: 3-mode icon switcher */}
+        {/* Center: 4-mode icon switcher (Graph | Breakdown | Global Map | Usage) */}
         <div
           className="inline-flex items-center rounded-full p-0.5 glass-subtle"
           role="tablist"
@@ -656,7 +871,7 @@ export function TrafficView({
             aria-selected={subMode === "graph"}
             title="Live Graph"
             onClick={() => setSubMode("graph")}
-            className="px-3 py-1 rounded-full cursor-pointer transition-colors"
+            className="px-2.5 py-1 rounded-full cursor-pointer transition-colors"
             style={
               subMode === "graph"
                 ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -673,7 +888,7 @@ export function TrafficView({
             aria-selected={subMode === "breakdown"}
             title="Apps / Hosts / Traffic / Countries"
             onClick={() => setSubMode("breakdown")}
-            className="px-3 py-1 rounded-full cursor-pointer transition-colors"
+            className="px-2.5 py-1 rounded-full cursor-pointer transition-colors"
             style={
               subMode === "breakdown"
                 ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -689,10 +904,29 @@ export function TrafficView({
           <button
             type="button"
             role="tab"
+            aria-selected={subMode === "map"}
+            title="Global Traffic Map"
+            onClick={() => setSubMode("map")}
+            className="px-2.5 py-1 rounded-full cursor-pointer transition-colors"
+            style={
+              subMode === "map"
+                ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                : { color: "var(--text-secondary)" }
+            }
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <ellipse cx="12" cy="12" rx="4" ry="9" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={subMode === "usage"}
-            title="Daily Usage & Networks"
+            title="Usage History & Top Networks"
             onClick={() => setSubMode("usage")}
-            className="px-3 py-1 rounded-full cursor-pointer transition-colors"
+            className="px-2.5 py-1 rounded-full cursor-pointer transition-colors"
             style={
               subMode === "usage"
                 ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
@@ -751,7 +985,7 @@ export function TrafficView({
       </div>
 
       {/* Main Canvas */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
         {subMode === "graph" && (
           <div className="flex-1 min-h-0 px-2 pt-1" style={{ backgroundColor: "var(--chart-surface)" }}>
             <div ref={chartEl} className="w-full h-full" />
@@ -760,7 +994,7 @@ export function TrafficView({
 
         {subMode === "breakdown" && (
           <div
-            className="flex-1 min-h-0 grid grid-cols-4 divide-x overflow-hidden"
+            className="flex-1 min-h-0 grid grid-cols-4 divide-x divide-[var(--glass-border)] overflow-hidden"
             style={{ borderColor: "var(--glass-border)" }}
           >
             <BreakdownColumn
@@ -775,7 +1009,7 @@ export function TrafficView({
                 label: g.label,
                 bytes: g.bytes_down + g.bytes_up,
                 color: "var(--accent)",
-                icon: <CountryFlag code={g.country_code} />,
+                icon: <CountryFlag code={g.country_code} showCode={false} />,
               }))}
               emptyText="No hosts recorded."
             />
@@ -793,22 +1027,52 @@ export function TrafficView({
               title="Countries"
               items={countryGroups.map((g) => ({
                 key: g.key,
-                label: g.label,
+                label: countryDisplayName(g.country_code ?? g.key),
                 bytes: g.bytes_down + g.bytes_up,
                 color: "#6C8799",
-                icon: <CountryFlag code={g.country_code ?? g.key} />,
+                icon: <CountryFlag code={g.country_code ?? g.key} showCode={false} />,
               }))}
               emptyText="No country data."
             />
           </div>
         )}
 
+        {subMode === "map" && (
+          <div className="flex-1 min-h-0 relative" style={{ backgroundColor: "var(--chart-surface)" }}>
+            <div ref={mapChartEl} className="w-full h-full" />
+            {countryGroups.length > 0 && (
+              <div className="absolute left-3 bottom-3 glass-card rounded-md px-3 py-2 text-[11px] flex flex-col gap-1 min-w-[190px] max-w-[230px]">
+                <span className="text-[10px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                  Top Regions ({RANGES.find((r) => r.key === range)?.label})
+                </span>
+                {countryGroups.slice(0, 5).map((g) => (
+                  <div key={g.key} className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <CountryFlag code={g.country_code ?? g.key} showCode={false} />
+                      <span className="truncate">{countryDisplayName(g.country_code ?? g.key)}</span>
+                    </span>
+                    <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
+                      {formatBytes(g.bytes_down + g.bytes_up)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {subMode === "usage" && (
           <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
-            <div className="h-[205px] px-3 py-2 border-b shrink-0" style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--chart-surface)" }}>
+            <div
+              className="h-[200px] px-3 py-2 border-b shrink-0"
+              style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--chart-surface)" }}
+            >
               <div ref={usageChartEl} className="w-full h-full" />
             </div>
-            <div className="flex-1 min-h-0 grid grid-cols-3 divide-x" style={{ borderColor: "var(--glass-border)" }}>
+            <div
+              className="flex-1 min-h-0 grid grid-cols-3 divide-x divide-[var(--glass-border)]"
+              style={{ borderColor: "var(--glass-border)" }}
+            >
               <div className="p-3 overflow-y-auto">
                 <h3 className="text-[11px] font-semibold mb-2" style={{ color: "var(--text-secondary)" }}>
                   Top Countries ({usageDays}d)
@@ -818,9 +1082,12 @@ export function TrafficView({
                 ) : (
                   <ul className="flex flex-col gap-1.5 text-[11px]">
                     {topCountries.map((c) => (
-                      <li key={c.key} className="flex items-center justify-between">
-                        <CountryFlag code={c.country_code ?? c.key} />
-                        <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                      <li key={c.key} className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <CountryFlag code={c.country_code ?? c.key} showCode={false} />
+                          <span className="truncate">{countryDisplayName(c.country_code ?? c.key)}</span>
+                        </span>
+                        <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
                           {formatBytes(c.bytes_down + c.bytes_up)}
                         </span>
                       </li>
@@ -853,27 +1120,19 @@ export function TrafficView({
                 <h3 className="text-[11px] font-semibold mb-2" style={{ color: "var(--text-secondary)" }}>
                   Top Apps ({usageDays}d)
                 </h3>
-                {histUsage?.series.length ? (
+                {usageTopApps.length > 0 ? (
                   <ul className="flex flex-col gap-1.5 text-[11px]">
-                    {[...histUsage.series]
-                      .map((s) => ({
-                        key: s.exe_path,
-                        name: s.name,
-                        bytes: s.points.reduce((acc, p) => acc + p.bytes_down + p.bytes_up, 0),
-                      }))
-                      .sort((a, b) => b.bytes - a.bytes)
-                      .slice(0, 10)
-                      .map((a) => (
-                        <li key={a.key} className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            <AppIcon exePath={a.key} name={a.name} size={14} />
-                            <span className="truncate">{a.name}</span>
-                          </span>
-                          <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
-                            {formatBytes(a.bytes)}
-                          </span>
-                        </li>
-                      ))}
+                    {usageTopApps.map((a) => (
+                      <li key={a.key} className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <AppIcon exePath={a.key} name={a.name} size={14} />
+                          <span className="truncate">{a.name}</span>
+                        </span>
+                        <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
+                          {formatBytes(a.bytes)}
+                        </span>
+                      </li>
+                    ))}
                   </ul>
                 ) : (
                   <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>No usage rollup yet.</p>
@@ -884,12 +1143,11 @@ export function TrafficView({
         )}
       </div>
 
-      {/* Bottom Compact Transport & Gauge Strip (GlassWire footer style) */}
+      {/* Bottom Compact Transport & Gauge Strip */}
       <footer
         className="h-[62px] px-5 border-t flex items-center justify-between gap-6 shrink-0"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
       >
-        {/* Left cluster: Down total + Arc Total + Up total */}
         <div className="flex items-center gap-5">
           <div className="flex items-center gap-2">
             <div className="text-right tabular-nums leading-tight">
@@ -902,27 +1160,27 @@ export function TrafficView({
           </div>
 
           {/* Center Arc Gauge */}
-          <div className="relative flex flex-col items-center justify-end w-[84px] h-[42px]">
-            <svg viewBox="0 0 84 44" className="w-[84px] h-[42px]" aria-hidden="true">
+          <div className="relative flex flex-col items-center justify-end w-[98px] h-[44px]">
+            <svg viewBox="0 0 98 46" className="w-[98px] h-[44px]" aria-hidden="true">
               <path
-                d="M 8 40 A 34 34 0 0 1 76 40"
+                d="M 9 41 A 40 40 0 0 1 89 41"
                 fill="none"
                 stroke="var(--glass-border)"
-                strokeWidth="5"
+                strokeWidth="4.5"
                 strokeLinecap="round"
               />
               <path
-                d="M 8 40 A 34 34 0 0 1 76 40"
+                d="M 9 41 A 40 40 0 0 1 89 41"
                 fill="none"
                 stroke="var(--accent)"
-                strokeWidth="5"
+                strokeWidth="4.5"
                 strokeLinecap="round"
-                strokeDasharray="107"
-                strokeDashoffset={totalRangeBytes > 0 ? 18 : 95}
+                strokeDasharray="126"
+                strokeDashoffset={totalRangeBytes > 0 ? 22 : 112}
               />
             </svg>
-            <div className="absolute bottom-0 text-center leading-none">
-              <div className="text-[12px] font-bold tabular-nums">
+            <div className="absolute bottom-[2px] text-center leading-none">
+              <div className="text-[11px] font-bold tabular-nums">
                 {formatBytes(totalRangeBytes)}
               </div>
             </div>
@@ -939,7 +1197,6 @@ export function TrafficView({
           </div>
         </div>
 
-        {/* Right cluster: Down vs Up balance bar + active app summary */}
         <div
           className="flex-1 max-w-[380px] pl-5 border-l flex flex-col gap-1.5 text-[11px]"
           style={{ borderColor: "var(--glass-border)" }}
