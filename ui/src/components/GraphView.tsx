@@ -301,10 +301,10 @@ export function GraphView({
       stacked.timestamps[0] > windowBounds.from + Math.max(120, rangeToSeconds(range) * 0.1));
 
   return (
-    <div className="flex-1 flex flex-col gap-5 min-h-0">
+    <div className="flex-1 flex flex-col gap-3.5 min-h-0">
       {/* Top 3 Stat Cards */}
-      <section className="grid grid-cols-3 gap-5 shrink-0" aria-label="Live network summary">
-        <article className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-2">
+      <section className="grid grid-cols-3 gap-3.5 shrink-0" aria-label="Live network summary">
+        <article className="glass-card rounded-2xl p-3.5 flex flex-col justify-between gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
               Download
@@ -314,16 +314,16 @@ export function GraphView({
             </span>
           </div>
           <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[30px] font-bold tracking-tight tabular-nums">
+            <span className="text-[24px] font-bold tracking-tight tabular-nums">
               {formatRate(latestTick?.total_down_bps ?? 0)}
             </span>
-            <span className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
               {formatBytes(stacked.totalDown)} in range
             </span>
           </div>
         </article>
 
-        <article className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-2">
+        <article className="glass-card rounded-2xl p-3.5 flex flex-col justify-between gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
               Upload
@@ -333,16 +333,16 @@ export function GraphView({
             </span>
           </div>
           <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[30px] font-bold tracking-tight tabular-nums">
+            <span className="text-[24px] font-bold tracking-tight tabular-nums">
               {formatRate(latestTick?.total_up_bps ?? 0)}
             </span>
-            <span className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
               {formatBytes(stacked.totalUp)} in range
             </span>
           </div>
         </article>
 
-        <article className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-2">
+        <article className="glass-card rounded-2xl p-3.5 flex flex-col justify-between gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
               Active apps
@@ -353,10 +353,10 @@ export function GraphView({
             />
           </div>
           <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[30px] font-bold tracking-tight tabular-nums">
+            <span className="text-[24px] font-bold tracking-tight tabular-nums">
               {activeAppsCount}
             </span>
-            <span className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
               {apps.length} seen today
             </span>
           </div>

@@ -1025,7 +1025,6 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                                                 .title(&alert.title)
                                                 .body(&alert.body)
                                                 .show();
-                                            let _ = app.emit("nettle:toast-alert-id", alert.id);
                                         }
                                     }
                                 }

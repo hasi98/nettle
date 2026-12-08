@@ -202,10 +202,6 @@ function MainApp() {
     const unlistenAway = listen<AwaySummary>("nettle:away-summary", (ev) => {
       setAwaySummary(ev.payload);
     });
-    const unlistenToastAlert = listen<number>("nettle:toast-alert-id", (ev) => {
-      setSelectedAlertId(ev.payload);
-      setActiveTab("alerts");
-    });
     const unlistenFw = listen("nettle:firewall-changed", () => {
       void refreshFirewall();
     });
@@ -224,7 +220,6 @@ function MainApp() {
       unlistenPaused.then((fn) => fn());
       unlistenAlert.then((fn) => fn());
       unlistenAway.then((fn) => fn());
-      unlistenToastAlert.then((fn) => fn());
       unlistenFw.then((fn) => fn());
     };
   }, [paused, refreshSnapshots, refreshFirewall]);
@@ -274,7 +269,7 @@ function MainApp() {
           unreadAlerts={alertsResp?.unread_count ?? 0}
         />
 
-        <main className="flex-1 p-6 flex flex-col gap-5 min-h-0">
+        <main className="flex-1 p-4 flex flex-col gap-3.5 min-h-0">
           {showAutostartPrompt && (
             <div className="glass-card rounded-xl px-5 py-3.5 flex items-center justify-between gap-4 flex-wrap">
               <div>

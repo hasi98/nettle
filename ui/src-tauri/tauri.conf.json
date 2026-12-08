@@ -14,10 +14,11 @@
       {
         "label": "main",
         "title": "Nettle",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 960,
-        "minHeight": 640
+        "width": 980,
+        "height": 640,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false
       },
       {
         "label": "tray-popup",
