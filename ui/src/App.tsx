@@ -331,13 +331,34 @@ function MainApp() {
                   {connState.message} — retrying automatically in the background.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={refreshSnapshots}
-                className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
-              >
-                Retry now
-              </button>
+              <div className="flex items-center gap-2">
+                {connState.kind === "service_not_running" && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await invoke("start_local_service");
+                        setTimeout(() => {
+                          void refreshSnapshots();
+                        }, 1500);
+                      } catch {
+                        // user cancelled UAC
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+                  >
+                    Start Service
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={refreshSnapshots}
+                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium glass-subtle cursor-pointer"
+                >
+                  Retry now
+                </button>
+              </div>
             </div>
           )}
 

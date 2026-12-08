@@ -228,6 +228,68 @@ async fn get_firewall_log(client: State<'_, NettleClient>) -> Result<Vec<FwLogRo
 }
 
 #[tauri::command]
+fn start_local_service() -> Result<String, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    let svc_installed = std::process::Command::new("sc")
+        .args(["query", "Nettle"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    let (exe, args) = if svc_installed {
+        ("sc.exe".to_string(), "start Nettle".to_string())
+    } else {
+        let sibling = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("nettle-service.exe")))
+            .filter(|p| p.exists())
+            .or_else(|| {
+                let pf = std::path::PathBuf::from(r"C:\Program Files\Nettle\nettle-service.exe");
+                pf.exists().then_some(pf)
+            })
+            .ok_or_else(|| {
+                "Could not find nettle-service.exe next to ui.exe or in C:\\Program Files\\Nettle."
+                    .to_string()
+            })?;
+        (sibling.to_string_lossy().to_string(), "run-console".to_string())
+    };
+
+    let verb_w = to_wide("runas");
+    let exe_w = to_wide(&exe);
+    let args_w = to_wide(&args);
+
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(args_w.as_ptr()),
+            None,
+            SW_HIDE,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        return Err(format!(
+            "Elevation was cancelled or failed (ShellExecuteW code {}).",
+            res.0 as isize
+        ));
+    }
+    Ok(if svc_installed {
+        "Starting Nettle service...".to_string()
+    } else {
+        "Launched nettle-service.exe in background...".to_string()
+    })
+}
+
+#[tauri::command]
 async fn get_app_icon(exe_path: String) -> Option<String> {
     tokio::task::spawn_blocking(move || icons::get_app_icon_data_uri(&exe_path))
         .await
@@ -378,6 +440,7 @@ pub fn run() {
             remove_drift_rule,
             panic_firewall,
             get_firewall_log,
+            start_local_service,
             get_app_icon,
             get_ui_settings,
             save_ui_settings,
