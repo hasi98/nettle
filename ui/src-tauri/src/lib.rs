@@ -5,6 +5,7 @@ mod icons;
 mod service_client;
 mod settings;
 mod tray;
+mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -361,6 +362,21 @@ fn open_alert_from_toast(app: AppHandle, flags: State<'_, RuntimeFlags>, alert_i
     let _ = app.emit("nettle:open-alert", alert_id);
 }
 
+#[tauri::command]
+async fn check_for_updates() -> Result<updater::UpdateCheckResult, String> {
+    updater::check_for_updates().await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    download_url: String,
+    asset_name: String,
+    sha256sums_url: Option<String>,
+) -> Result<(), String> {
+    updater::download_and_install_update(app, download_url, asset_name, sha256sums_url).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let paused_live = Arc::new(AtomicBool::new(false));
@@ -476,6 +492,8 @@ pub fn run() {
             hide_alert_toast,
             open_notification_settings,
             open_alert_from_toast,
+            check_for_updates,
+            download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

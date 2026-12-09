@@ -656,9 +656,9 @@ export function TrafficView({
     const styles = getComputedStyle(document.documentElement);
     const accent = styles.getPropertyValue("--accent").trim() || "#5fa37a";
     const isLight = themeKey.startsWith("light");
-    const landBase = isLight ? mixHex("#ffffff", accent, 0.09) : mixHex("#161d19", accent, 0.14);
-    const landBorder = isLight ? mixHex("#ffffff", accent, 0.2) : "rgba(255,255,255,0.12)";
-    const rangeLow = isLight ? mixHex("#ffffff", accent, 0.3) : mixHex("#161d19", accent, 0.38);
+    const landBase = isLight ? mixHex("#d7e2dc", accent, 0.24) : mixHex("#161d19", accent, 0.14);
+    const landBorder = isLight ? mixHex("#b4c6bc", accent, 0.34) : "rgba(255,255,255,0.12)";
+    const rangeLow = isLight ? mixHex("#c4dcd0", accent, 0.45) : mixHex("#161d19", accent, 0.38);
     const textPrimary = styles.getPropertyValue("--text-primary").trim() || "#e2e6ea";
 
     const mapData = countryGroups
@@ -712,7 +712,7 @@ export function TrafficView({
             itemStyle: {
               areaColor: landBase,
               borderColor: landBorder,
-              borderWidth: 0.6,
+              borderWidth: 0.8,
             },
             emphasis: {
               label: { show: false },

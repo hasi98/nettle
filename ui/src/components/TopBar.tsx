@@ -51,22 +51,26 @@ export function TopBar({
   activeTab,
   onSelectTab,
   onOpenSettings,
+  onOpenUpdates,
   onServiceStarted,
   connState,
   status,
   fwStatus,
   demoMode,
   unreadAlerts = 0,
+  updateVersion = null,
 }: {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenSettings: () => void;
+  onOpenUpdates?: () => void;
   onServiceStarted: () => void;
   connState: ConnectionStateEvent;
   status: ServiceStatus | null;
   fwStatus?: FirewallStatus | null;
   demoMode: boolean;
   unreadAlerts?: number;
+  updateVersion?: string | null;
 }) {
   const isConnected = connState.kind === "connected";
   const fwHasWarning =
@@ -174,8 +178,23 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Right: Service start (if offline) + Settings + Window Controls */}
+      {/* Right: Update pill / Service start + Settings + Window Controls */}
       <div className="flex items-center justify-end gap-1.5 min-w-[155px]">
+        {updateVersion && onOpenUpdates && (
+          <button
+            type="button"
+            onClick={onOpenUpdates}
+            title={`Nettle v${updateVersion} is available`}
+            className="px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)",
+              border: "1px solid color-mix(in srgb, var(--accent) 45%, transparent)",
+              color: "var(--accent-text)",
+            }}
+          >
+            Update v{updateVersion}
+          </button>
+        )}
         {!demoMode && connState.kind === "service_not_running" && (
           <button
             type="button"

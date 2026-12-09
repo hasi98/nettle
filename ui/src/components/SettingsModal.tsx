@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import type {
   AccentColor,
@@ -10,6 +11,8 @@ import type {
   ServiceStatus,
   ThemeMode,
   UiSettings,
+  UpdateCheckResult,
+  UpdateProgressEvent,
 } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -22,13 +25,14 @@ const ACCENT_THEMES: Array<{ id: AccentColor; label: string; swatch: string }> =
   { id: "rose", label: "Rose", swatch: "#cf6b84" },
 ];
 
-export type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "about";
+export type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "updates" | "about";
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
   { id: "alerts", label: "Alerts & Notifications" },
   { id: "privacy", label: "Privacy & GeoIP" },
+  { id: "updates", label: "Updates" },
   { id: "about", label: "About" },
 ];
 
@@ -39,6 +43,8 @@ export function SettingsModal({
   settings,
   osReduceTransparency,
   status,
+  availableUpdate,
+  onUpdateChecked,
   onUpdateSettings,
 }: {
   open: boolean;
@@ -47,6 +53,8 @@ export function SettingsModal({
   settings: UiSettings;
   osReduceTransparency: boolean;
   status: ServiceStatus | null;
+  availableUpdate?: UpdateCheckResult | null;
+  onUpdateChecked?: (res: UpdateCheckResult) => void;
   onUpdateSettings: (next: UiSettings) => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -57,6 +65,11 @@ export function SettingsModal({
   const [mutedApps, setMutedApps] = useState<AppAlertPrefRow[]>([]);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [learningResetMsg, setLearningResetMsg] = useState<string | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(availableUpdate ?? null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
 
@@ -79,9 +92,52 @@ export function SettingsModal({
     if (open) {
       setSection(initialSection);
       setOffset({ x: 0, y: 0 });
+      if (availableUpdate) setUpdateResult(availableUpdate);
       loadData();
     }
-  }, [open, initialSection, loadData]);
+  }, [open, initialSection, availableUpdate, loadData]);
+
+  useEffect(() => {
+    if (!open) return;
+    const unlisten = listen<UpdateProgressEvent>("nettle:update-progress", (ev) => {
+      setUpdateProgress(ev.payload);
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [open]);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await invoke<UpdateCheckResult>("check_for_updates");
+      setUpdateResult(res);
+      onUpdateChecked?.(res);
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateResult?.installer_url || !updateResult?.installer_name) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ stage: "downloading", downloaded: 0, total: updateResult.installer_size, percent: 0 });
+    try {
+      await invoke("download_and_install_update", {
+        downloadUrl: updateResult.installer_url,
+        assetName: updateResult.installer_name,
+        sha256sumsUrl: updateResult.sha256sums_url,
+      });
+    } catch (err) {
+      setUpdateError(String(err));
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+    }
+  };
 
   const startDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
@@ -654,6 +710,172 @@ export function SettingsModal({
                     </p>
                   )}
                 </div>
+              </>
+            )}
+
+            {section === "updates" && (
+              <>
+                <h2 className="text-[14px] font-semibold">Software Updates</h2>
+
+                <div className="glass-subtle rounded-md p-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold">
+                      Nettle v{updateResult?.current_version ?? status?.version ?? "0.1.0"}
+                    </div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Updates are fetched from{" "}
+                      <a
+                        href="https://github.com/hasi98/nettle/releases"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline"
+                        style={{ color: "var(--accent-text)" }}
+                      >
+                        github.com/hasi98/nettle
+                      </a>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingUpdate || installingUpdate}
+                    onClick={handleCheckUpdates}
+                    className="px-3 py-1 rounded text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+                  >
+                    {checkingUpdate ? "Checking..." : "Check for updates"}
+                  </button>
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.auto_check_updates ?? true}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        ...settings,
+                        auto_check_updates: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Automatically check for updates on startup</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Checks GitHub Releases in the background when Nettle launches.
+                    </div>
+                  </div>
+                </label>
+
+                {updateError && (
+                  <div
+                    className="rounded-md p-2.5 text-[11px] border"
+                    style={{
+                      borderColor: "var(--status-err)",
+                      color: "var(--status-err)",
+                      backgroundColor: "color-mix(in srgb, var(--status-err) 10%, transparent)",
+                    }}
+                  >
+                    {updateError}
+                  </div>
+                )}
+
+                {updateResult && !updateResult.update_available && (
+                  <div className="glass-subtle rounded-md p-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    {updateResult.no_releases_yet
+                      ? `No published releases found on GitHub yet (running v${updateResult.current_version}).`
+                      : `You're up to date — Nettle v${updateResult.current_version} is the latest release.`}
+                  </div>
+                )}
+
+                {updateResult && updateResult.update_available && (
+                  <div
+                    className="glass-subtle rounded-md p-3.5 flex flex-col gap-2.5 border"
+                    style={{ borderColor: "var(--accent)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[13px] font-semibold" style={{ color: "var(--accent-text)" }}>
+                          Update available: v{updateResult.latest_version}
+                        </div>
+                        <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                          {updateResult.release_name}
+                          {updateResult.installer_size
+                            ? ` · ${formatBytes(updateResult.installer_size)}`
+                            : ""}
+                          {updateResult.sha256sums_url ? " · SHA-256 verified" : ""}
+                        </div>
+                      </div>
+                      <a
+                        href={updateResult.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] underline shrink-0"
+                        style={{ color: "var(--accent-text)" }}
+                      >
+                        Release notes
+                      </a>
+                    </div>
+
+                    {updateResult.release_notes && (
+                      <pre
+                        className="text-[10px] whitespace-pre-wrap max-h-24 overflow-y-auto p-2 rounded bg-black/10"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {updateResult.release_notes}
+                      </pre>
+                    )}
+
+                    {updateProgress && (
+                      <div className="flex flex-col gap-1 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="capitalize">
+                            {updateProgress.stage === "downloading"
+                              ? "Downloading installer..."
+                              : updateProgress.stage === "verifying"
+                                ? "Verifying SHA-256 checksum..."
+                                : "Launching installer..."}
+                          </span>
+                          <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                            {updateProgress.percent != null ? `${updateProgress.percent}%` : formatBytes(updateProgress.downloaded)}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full overflow-hidden bg-black/15">
+                          <div
+                            className="h-full transition-all"
+                            style={{
+                              width: `${updateProgress.percent ?? 100}%`,
+                              backgroundColor: "var(--accent)",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2">
+                      {updateResult.installer_url ? (
+                        <button
+                          type="button"
+                          disabled={installingUpdate}
+                          onClick={handleInstallUpdate}
+                          className="px-3 py-1 rounded text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+                        >
+                          {installingUpdate ? "Updating..." : "Download & Install Update"}
+                        </button>
+                      ) : (
+                        <a
+                          href={updateResult.release_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3 py-1 rounded text-[11px] font-semibold"
+                          style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+                        >
+                          Open GitHub Release
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             )}
 

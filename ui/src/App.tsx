@@ -15,6 +15,7 @@ import type {
   LiveTick,
   ServiceStatus,
   UiSettings,
+  UpdateCheckResult,
 } from "./types";
 
 const EMPTY_ALERTS: AlertRow[] = [];
@@ -74,7 +75,9 @@ function MainApp() {
     autostart_prompted: true,
     desktop_notifications_enabled: true,
     notification_duration_secs: 7,
+    auto_check_updates: true,
   });
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [osReduceTransparency, setOsReduceTransparency] = useState(false);
   const [alertsResp, setAlertsResp] = useState<AlertsResponse | null>(null);
   const [awaySummary, setAwaySummary] = useState<AwaySummary | null>(null);
@@ -107,6 +110,13 @@ function MainApp() {
         setSettings(s);
         if (!s.autostart_prompted) {
           setShowAutostartPrompt(true);
+        }
+        if (s.auto_check_updates ?? true) {
+          invoke<UpdateCheckResult>("check_for_updates")
+            .then((res) => {
+              if (res.update_available) setAvailableUpdate(res);
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -294,12 +304,17 @@ function MainApp() {
             setSettingsSection("general");
             setSettingsOpen(true);
           }}
+          onOpenUpdates={() => {
+            setSettingsSection("updates");
+            setSettingsOpen(true);
+          }}
           onServiceStarted={() => void refreshSnapshots()}
           connState={connState}
           status={status}
           fwStatus={fwStatus}
           demoMode={demoMode}
           unreadAlerts={alertsResp?.unread_count ?? 0}
+          updateVersion={availableUpdate?.update_available ? availableUpdate.latest_version : null}
         />
 
         {/* Slim edge-to-edge alert strips when needed */}
@@ -471,6 +486,8 @@ function MainApp() {
         settings={settings}
         osReduceTransparency={osReduceTransparency}
         status={status}
+        availableUpdate={availableUpdate}
+        onUpdateChecked={(res) => setAvailableUpdate(res.update_available ? res : null)}
         onUpdateSettings={handleUpdateSettings}
       />
     </div>

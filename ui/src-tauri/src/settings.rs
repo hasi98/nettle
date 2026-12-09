@@ -61,6 +61,8 @@ pub struct UiSettings {
     pub desktop_notifications_enabled: bool,
     #[serde(default = "default_toast_secs")]
     pub notification_duration_secs: u32,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for UiSettings {
@@ -75,6 +77,7 @@ impl Default for UiSettings {
             autostart_prompted: false,
             desktop_notifications_enabled: true,
             notification_duration_secs: 7,
+            auto_check_updates: true,
         }
     }
 }

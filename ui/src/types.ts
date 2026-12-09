@@ -126,6 +126,29 @@ export interface UiSettings {
   autostart_prompted: boolean;
   desktop_notifications_enabled: boolean;
   notification_duration_secs?: number;
+  auto_check_updates?: boolean;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  no_releases_yet: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  published_at: string | null;
+  installer_name: string | null;
+  installer_url: string | null;
+  installer_size: number | null;
+  sha256sums_url: string | null;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "verifying" | "launching";
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
 }
 
 export type AlertKind = "first-app" | "new-hosts" | "spike";
