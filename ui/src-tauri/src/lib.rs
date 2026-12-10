@@ -130,6 +130,28 @@ async fn save_alert_settings(
 }
 
 #[tauri::command]
+async fn get_data_plan(
+    client: State<'_, NettleClient>,
+) -> Result<service_client::DataPlanStatus, String> {
+    client.get_data_plan().await
+}
+
+#[tauri::command]
+async fn save_data_plan(
+    client: State<'_, NettleClient>,
+    config: service_client::DataPlanConfig,
+) -> Result<service_client::DataPlanStatus, String> {
+    client.save_data_plan(&config).await
+}
+
+#[tauri::command]
+async fn reset_data_plan(
+    client: State<'_, NettleClient>,
+) -> Result<service_client::DataPlanStatus, String> {
+    client.reset_data_plan().await
+}
+
+#[tauri::command]
 async fn reset_learning(client: State<'_, NettleClient>) -> Result<(), String> {
     client.reset_learning().await
 }
@@ -169,17 +191,30 @@ async fn get_firewall_rules(client: State<'_, NettleClient>) -> Result<Vec<FwRul
 }
 
 #[tauri::command]
+async fn get_related_apps(
+    client: State<'_, NettleClient>,
+    app_id: i64,
+) -> Result<Vec<service_client::RelatedAppExe>, String> {
+    client.get_related_apps(app_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn create_firewall_rule(
     client: State<'_, NettleClient>,
     app_id: i64,
+    exe_path: Option<String>,
+    app_name: Option<String>,
     direction: String,
     action: String,
     duration: serde_json::Value,
     source: Option<String>,
-) -> Result<FwRuleRow, String> {
+) -> Result<service_client::CreateRuleResult, String> {
     client
         .create_firewall_rule(
             app_id,
+            exe_path.as_deref(),
+            app_name.as_deref(),
             &direction,
             &action,
             duration,
@@ -326,40 +361,93 @@ fn is_demo_mode() -> bool {
 #[tauri::command]
 fn open_main_window(app: AppHandle, flags: State<'_, RuntimeFlags>) {
     if let Some(popup) = app.get_webview_window("tray-popup") {
-        let _ = popup.hide();
+        let _ = popup.close();
     }
+    ensure_main_window(&app, &flags.window_active);
+}
+
+pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
-        flags.window_active.store(true, Ordering::SeqCst);
+        window_active.store(true, Ordering::SeqCst);
         let _ = app.emit("nettle:window-active", true);
+        return false;
     }
+
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        app,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Nettle")
+    .inner_size(980.0, 640.0)
+    .resizable(false)
+    .maximizable(false)
+    .decorations(false)
+    .shadow(true)
+    .center()
+    .build()
+    {
+        let initial = load_settings();
+        if initial.window_vibrancy {
+            let dark = initial.theme != ThemeMode::Light;
+            apply_window_vibrancy(&win, true, dark);
+        }
+        let _ = win.set_focus();
+        window_active.store(true, Ordering::SeqCst);
+        let _ = app.emit("nettle:window-active", true);
+        return true;
+    }
+    false
 }
 
 #[tauri::command]
 fn hide_alert_toast(app: AppHandle) {
     if let Some(toast) = app.get_webview_window("alert-toast") {
-        let _ = toast.hide();
+        let _ = toast.close();
     }
 }
 
 #[tauri::command]
 fn open_notification_settings(app: AppHandle, flags: State<'_, RuntimeFlags>) {
     if let Some(toast) = app.get_webview_window("alert-toast") {
-        let _ = toast.hide();
+        let _ = toast.close();
     }
-    open_main_window(app.clone(), flags);
-    let _ = app.emit("nettle:open-notification-settings", ());
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.close();
+    }
+    let freshly_created = ensure_main_window(&app, &flags.window_active);
+    if freshly_created {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let _ = handle.emit("nettle:open-notification-settings", ());
+        });
+    } else {
+        let _ = app.emit("nettle:open-notification-settings", ());
+    }
 }
 
 #[tauri::command]
 fn open_alert_from_toast(app: AppHandle, flags: State<'_, RuntimeFlags>, alert_id: Option<i64>) {
     if let Some(toast) = app.get_webview_window("alert-toast") {
-        let _ = toast.hide();
+        let _ = toast.close();
     }
-    open_main_window(app.clone(), flags);
-    let _ = app.emit("nettle:open-alert", alert_id);
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.close();
+    }
+    let freshly_created = ensure_main_window(&app, &flags.window_active);
+    if freshly_created {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let _ = handle.emit("nettle:open-alert", alert_id);
+        });
+    } else {
+        let _ = app.emit("nettle:open-alert", alert_id);
+    }
 }
 
 #[tauri::command]
@@ -407,7 +495,7 @@ pub fn run() {
                     apply_window_vibrancy(&win, true, dark);
                 }
                 if start_hidden {
-                    let _ = win.hide();
+                    let _ = win.close();
                     active_setup.store(false, Ordering::SeqCst);
                 }
             }
@@ -419,9 +507,9 @@ pub fn run() {
         .on_window_event(move |window, event| {
             if window.label() == "main" {
                 match event {
-                    WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        let _ = window.hide();
+                    WindowEvent::CloseRequested { .. } => {
+                        // Allow the main WebView2 window to close & destroy completely to free RAM;
+                        // the tray app stays alive via RunEvent::ExitRequested below.
                         active_events.store(false, Ordering::SeqCst);
                         let _ = window.app_handle().emit("nettle:window-active", false);
                         let handle = window.app_handle().clone();
@@ -451,7 +539,7 @@ pub fn run() {
             } else if window.label() == "tray-popup"
                 && let WindowEvent::Focused(false) = event
             {
-                let _ = window.hide();
+                let _ = window.close();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -469,12 +557,16 @@ pub fn run() {
             get_muted_apps,
             get_alert_settings,
             save_alert_settings,
+            get_data_plan,
+            save_data_plan,
+            reset_data_plan,
             reset_learning,
             record_ui_seen,
             get_autostart_enabled,
             set_autostart_enabled,
             get_firewall_status,
             get_firewall_rules,
+            get_related_apps,
             create_firewall_rule,
             set_firewall_rule_enabled,
             delete_firewall_rule,
@@ -495,6 +587,14 @@ pub fn run() {
             check_for_updates,
             download_and_install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

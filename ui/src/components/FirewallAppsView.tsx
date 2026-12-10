@@ -2,11 +2,31 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AppSummary, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
+import type { AppSummary, ConnectionRow, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
 import { getBlockRefusal } from "../utils/firewall";
 import { formatBytes, formatRate } from "../utils/format";
 import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
+
+interface CloseConnectionsReport {
+  matched_pids: number;
+  attempted: number;
+  closed: number;
+  failed: number;
+}
+
+interface CreateRuleResult {
+  rule: FwRuleRow;
+  closed_connections: CloseConnectionsReport | null;
+}
+
+interface PostBlockWatch {
+  appId: number;
+  appName: string;
+  baselineBytes: number;
+  blockedAtSec: number;
+  expiresAtMs: number;
+}
 
 type SubTab = "apps" | "rules";
 type FilterChip = "all" | "active" | "blocked";
@@ -42,8 +62,65 @@ export function FirewallAppsView({
   const [confirmPanic, setConfirmPanic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [blockNotice, setBlockNotice] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
+  const [postBlockWatch, setPostBlockWatch] = useState<PostBlockWatch | null>(null);
+  const [leakWarning, setLeakWarning] = useState<{
+    appName: string;
+    bytesDelta: number;
+    hosts: string[];
+  } | null>(null);
   const [isHoveringTable, setIsHoveringTable] = useState(false);
   const frozenOrderRef = useRef<{ active: string[]; idle: string[] } | null>(null);
+
+  useEffect(() => {
+    if (!postBlockWatch) return;
+    const remaining = postBlockWatch.expiresAtMs - Date.now();
+    if (remaining <= 0) {
+      setPostBlockWatch(null);
+      return;
+    }
+    const timer = setTimeout(() => setPostBlockWatch(null), remaining);
+    return () => clearTimeout(timer);
+  }, [postBlockWatch]);
+
+  useEffect(() => {
+    if (!postBlockWatch || Date.now() > postBlockWatch.expiresAtMs) return;
+    const target = apps.find((a) => a.app_id === postBlockWatch.appId);
+    if (!target) return;
+    const curBytes = target.today_bytes_down + target.today_bytes_up;
+    const delta = curBytes - postBlockWatch.baselineBytes;
+    if (delta <= 0) return;
+
+    let cancelled = false;
+    invoke<ConnectionRow[]>("get_connections", { appId: postBlockWatch.appId, day: null })
+      .then((conns) => {
+        if (cancelled) return;
+        const activeAfter = conns.filter((c) => c.last_seen >= postBlockWatch.blockedAtSec);
+        const hostSet = new Set<string>();
+        for (const c of activeAfter) {
+          hostSet.add(`${c.domain ?? c.remote_addr}:${c.remote_port}`);
+          if (hostSet.size >= 6) break;
+        }
+        setLeakWarning({
+          appName: postBlockWatch.appName,
+          bytesDelta: delta,
+          hosts: Array.from(hostSet),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLeakWarning({
+            appName: postBlockWatch.appName,
+            bytesDelta: delta,
+            hosts: [],
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apps, postBlockWatch]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) setSortAsc(!sortAsc);
@@ -248,10 +325,10 @@ export function FirewallAppsView({
     return (
       <button
         type="button"
-        title={`Allowed ${dir === "in" ? "inbound" : "outbound"} — click to block`}
+        title={`Allowed ${dir === "in" ? "inbound" : "outbound"} — click to block (defaults to both directions)`}
         onClick={(e) => {
           e.stopPropagation();
-          setModalApp({ app, direction: dir });
+          setModalApp({ app, direction: "both" });
         }}
         className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer whitespace-nowrap hover:brightness-110"
         style={{
@@ -436,6 +513,55 @@ export function FirewallAppsView({
               </span>
             </div>
           ))}
+        </div>
+      )}
+
+      {blockNotice && (
+        <div
+          className="px-4 py-1.5 border-b text-[11px] flex items-center justify-between gap-2 shrink-0"
+          style={{
+            borderColor: "var(--glass-border)",
+            backgroundColor:
+              blockNotice.tone === "warn"
+                ? "color-mix(in srgb, var(--status-warn) 10%, transparent)"
+                : "color-mix(in srgb, var(--accent) 10%, transparent)",
+            color: blockNotice.tone === "warn" ? "var(--status-warn)" : "var(--accent-text)",
+          }}
+        >
+          <span>{blockNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setBlockNotice(null)}
+            className="text-[10px] opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {leakWarning && (
+        <div
+          className="px-4 py-1.5 border-b text-[11px] flex items-center justify-between gap-2 shrink-0"
+          style={{
+            borderColor: "var(--glass-border)",
+            backgroundColor: "color-mix(in srgb, var(--status-err) 12%, transparent)",
+            color: "var(--status-err)",
+          }}
+        >
+          <span className="truncate">
+            Warning: {leakWarning.appName} still sent/received {formatBytes(leakWarning.bytesDelta)} within 10s of blocking
+            {leakWarning.hosts.length > 0
+              ? ` (${leakWarning.hosts.join(", ")})`
+              : " (non-IPv4-TCP / UDP / QUIC flow may persist until restart)"}
+            .
+          </span>
+          <button
+            type="button"
+            onClick={() => setLeakWarning(null)}
+            className="text-[10px] opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            ✕
+          </button>
         </div>
       )}
 
@@ -688,29 +814,88 @@ export function FirewallAppsView({
 
       {modalApp && (
         <BlockConfirmModal
+          appId={modalApp.app.app_id}
           appName={modalApp.app.name}
           exePath={modalApp.app.exe_path}
           initialDirection={modalApp.direction}
           onCancel={() => setModalApp(null)}
-          onConfirm={async (direction, duration) => {
-            if (direction === "out" || direction === "both") {
-              await invoke("create_firewall_rule", {
-                appId: modalApp.app.app_id,
-                direction: "out",
-                action: "block",
-                duration,
-                source: "user",
+          onConfirm={async (direction, duration, selectedHelpers) => {
+            const targets: Array<{ appId: number; exePath: string | null; appName: string | null }> = [
+              { appId: modalApp.app.app_id, exePath: null, appName: null },
+              ...selectedHelpers.map((h) => ({
+                appId: h.app_id ?? 0,
+                exePath: h.exe_path,
+                appName: h.name,
+              })),
+            ];
+            const results: CreateRuleResult[] = [];
+            for (const target of targets) {
+              if (direction === "out" || direction === "both") {
+                results.push(
+                  await invoke<CreateRuleResult>("create_firewall_rule", {
+                    appId: target.appId,
+                    exePath: target.exePath,
+                    appName: target.appName,
+                    direction: "out",
+                    action: "block",
+                    duration,
+                    source: "user",
+                  }),
+                );
+              }
+              if (direction === "in" || direction === "both") {
+                results.push(
+                  await invoke<CreateRuleResult>("create_firewall_rule", {
+                    appId: target.appId,
+                    exePath: target.exePath,
+                    appName: target.appName,
+                    direction: "in",
+                    action: "block",
+                    duration,
+                    source: "user",
+                  }),
+                );
+              }
+            }
+
+            const closedTotal = results.reduce(
+              (sum, r) => sum + (r.closed_connections?.closed ?? 0),
+              0,
+            );
+            const failedTotal = results.reduce(
+              (sum, r) => sum + (r.closed_connections?.failed ?? 0),
+              0,
+            );
+            const matchedPids = results.reduce(
+              (max, r) => Math.max(max, r.closed_connections?.matched_pids ?? 0),
+              0,
+            );
+
+            if (failedTotal > 0) {
+              setBlockNotice({
+                text: `Blocked ${modalApp.app.name}. Some connections may continue until the app restarts.`,
+                tone: "warn",
+              });
+            } else if (closedTotal > 0 || matchedPids === 0) {
+              setBlockNotice({
+                text: `Blocked ${modalApp.app.name}. ${closedTotal} connection${closedTotal === 1 ? "" : "s"} closed.`,
+                tone: "ok",
+              });
+            } else {
+              setBlockNotice({
+                text: `Blocked ${modalApp.app.name}. Some connections may continue until the app restarts.`,
+                tone: "warn",
               });
             }
-            if (direction === "in" || direction === "both") {
-              await invoke("create_firewall_rule", {
-                appId: modalApp.app.app_id,
-                direction: "in",
-                action: "block",
-                duration,
-                source: "user",
-              });
-            }
+
+            setLeakWarning(null);
+            setPostBlockWatch({
+              appId: modalApp.app.app_id,
+              appName: modalApp.app.name,
+              baselineBytes: modalApp.app.today_bytes_down + modalApp.app.today_bytes_up,
+              blockedAtSec: Math.floor(Date.now() / 1000),
+              expiresAtMs: Date.now() + 10_000,
+            });
             setModalApp(null);
             onRefresh();
           }}

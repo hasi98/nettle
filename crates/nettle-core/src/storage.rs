@@ -176,6 +176,29 @@ CREATE TABLE fw_log (
 CREATE INDEX idx_fw_log_ts ON fw_log(ts);
 "#;
 
+const MIGRATION_V5_SQL: &str = r#"
+CREATE TABLE alerts_v5 (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL CHECK (kind IN ('first-app', 'new-hosts', 'spike', 'data-plan')),
+    severity     TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'high')),
+    app_id       INTEGER REFERENCES apps(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    data_json    TEXT NOT NULL DEFAULT '{}',
+    dedupe_key   TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    read_at      INTEGER,
+    dismissed_at INTEGER
+);
+INSERT INTO alerts_v5 (id, kind, severity, app_id, title, body, data_json, dedupe_key, created_at, read_at, dismissed_at)
+SELECT id, kind, severity, app_id, title, body, data_json, dedupe_key, created_at, read_at, dismissed_at FROM alerts;
+DROP TABLE alerts;
+ALTER TABLE alerts_v5 RENAME TO alerts;
+CREATE UNIQUE INDEX idx_alerts_dedupe_key ON alerts(dedupe_key);
+CREATE INDEX idx_alerts_created_at ON alerts(created_at);
+CREATE INDEX idx_alerts_unread ON alerts(read_at, dismissed_at, created_at);
+"#;
+
 pub fn normalize_ip(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => v4.to_string(),
@@ -185,6 +208,38 @@ pub fn normalize_ip(ip: IpAddr) -> String {
             } else {
                 v6.to_string()
             }
+        }
+    }
+}
+
+pub fn is_local_or_lan_ip(ip_str: &str) -> bool {
+    let Ok(ip) = ip_str.trim().parse::<IpAddr>() else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                    || v4.is_unspecified();
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 ULA
+                || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
         }
     }
 }
@@ -477,14 +532,22 @@ pub struct AlertQuery {
     pub limit: usize,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AlertSettings {
     pub history_first_app: bool,
     pub history_new_hosts: bool,
     pub history_spike: bool,
+    #[serde(default = "default_true")]
+    pub history_data_plan: bool,
     pub toast_first_app: bool,
     pub toast_new_hosts: bool,
     pub toast_spike: bool,
+    #[serde(default = "default_true")]
+    pub toast_data_plan: bool,
     pub first_app_min_bytes: u64,
     pub first_app_debounce_secs: i64,
     pub new_host_baseline_days: i64,
@@ -501,9 +564,11 @@ impl Default for AlertSettings {
             history_first_app: true,
             history_new_hosts: true,
             history_spike: true,
+            history_data_plan: true,
             toast_first_app: true,
             toast_new_hosts: false,
             toast_spike: true,
+            toast_data_plan: true,
             first_app_min_bytes: 10 * 1024,
             first_app_debounce_secs: 60,
             new_host_baseline_days: 7,
@@ -514,6 +579,57 @@ impl Default for AlertSettings {
             spike_min_history_days: 3,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataPlanConfig {
+    pub enabled: bool,
+    pub limit_bytes: u64,
+    /// "daily" | "weekly" | "monthly" | "custom"
+    pub cycle: String,
+    /// 1..=31 for monthly, 0..=6 (Sun..Sat) for weekly
+    pub reset_day: u32,
+    /// Manual override / reset timestamp (UTC secs)
+    pub custom_start_ts: i64,
+    /// Already used bytes before Nettle started counting in this cycle
+    pub offset_bytes: u64,
+    pub warn_pct_1: u8,
+    pub warn_pct_2: u8,
+    pub warn_at_100: bool,
+    #[serde(default = "default_true")]
+    pub exclude_lan: bool,
+    pub updated_at: i64,
+}
+
+impl Default for DataPlanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            limit_bytes: 100 * 1024 * 1024 * 1024, // 100 GB
+            cycle: "monthly".to_string(),
+            reset_day: 1,
+            custom_start_ts: 0,
+            offset_bytes: 0,
+            warn_pct_1: 75,
+            warn_pct_2: 90,
+            warn_at_100: true,
+            exclude_lan: true,
+            updated_at: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DataPlanStatus {
+    pub config: DataPlanConfig,
+    pub cycle_start_ts: i64,
+    pub cycle_end_ts: Option<i64>,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+    pub used_bytes: u64,
+    pub remaining_bytes: u64,
+    pub overage_bytes: u64,
+    pub used_pct: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -668,6 +784,92 @@ pub fn local_tz_offset_secs() -> i64 {
 /// Returns the UTC unix timestamp corresponding to local midnight for `utc_ts`.
 pub fn local_midnight_utc(utc_ts: i64, tz_offset_secs: i64) -> i64 {
     (utc_ts + tz_offset_secs).div_euclid(86400) * 86400 - tz_offset_secs
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y, m as u32, d as u32)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let m = m as i64;
+    let d = d as i64;
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+            if leap { 29 } else { 28 }
+        }
+        _ => 30,
+    }
+}
+
+/// Computes `(cycle_start_ts, cycle_end_ts)` in UTC seconds for the active Data Plan cycle.
+pub fn compute_data_plan_cycle(
+    cfg: &DataPlanConfig,
+    now_utc: i64,
+    tz_offset_secs: i64,
+) -> (i64, Option<i64>) {
+    let today_start = local_midnight_utc(now_utc, tz_offset_secs);
+    let (natural_start, next_end) = match cfg.cycle.as_str() {
+        "daily" => (today_start, Some(today_start + 86400)),
+        "weekly" => {
+            // 1970-01-01 was Thursday (dow = 4).
+            let local_days = (now_utc + tz_offset_secs).div_euclid(86400);
+            let dow = (local_days + 4).rem_euclid(7); // 0=Sun..6=Sat
+            let target_dow = (cfg.reset_day % 7) as i64;
+            let diff = (dow - target_dow).rem_euclid(7);
+            let start = today_start - diff * 86400;
+            (start, Some(start + 7 * 86400))
+        }
+        "monthly" => {
+            let local_days = (now_utc + tz_offset_secs).div_euclid(86400);
+            let (year, month, day) = civil_from_days(local_days);
+            let reset_day = cfg.reset_day.clamp(1, 31);
+            let this_dim = days_in_month(year, month);
+            let this_reset_day = reset_day.min(this_dim);
+
+            let (start_y, start_m, start_d, end_y, end_m) = if day >= this_reset_day {
+                let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+                (year, month, this_reset_day, ny, nm)
+            } else {
+                let (py, pm) = if month == 1 { (year - 1, 12) } else { (year, month - 1) };
+                let prev_dim = days_in_month(py, pm);
+                (py, pm, reset_day.min(prev_dim), year, month)
+            };
+            let end_d = reset_day.min(days_in_month(end_y, end_m));
+            let start_utc = days_from_civil(start_y, start_m, start_d) * 86400 - tz_offset_secs;
+            let end_utc = days_from_civil(end_y, end_m, end_d) * 86400 - tz_offset_secs;
+            (start_utc, Some(end_utc))
+        }
+        _ => (cfg.custom_start_ts.max(0), None),
+    };
+
+    let effective_start = if cfg.custom_start_ts > natural_start && cfg.custom_start_ts <= now_utc {
+        cfg.custom_start_ts
+    } else {
+        natural_start
+    };
+    (effective_start, next_end)
 }
 
 pub struct Database {
@@ -1274,6 +1476,190 @@ impl Database {
         Ok(series)
     }
 
+    /// Reads usage series and merges any unrolled recent `usage_1m` buckets (such as the
+    /// in-progress current hour or current local day) into `OneHour` / `OneDay` queries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_usage_with_live(
+        &self,
+        from: i64,
+        to: i64,
+        resolution: UsageResolution,
+        app_id: Option<i64>,
+        max_points: usize,
+        now_utc: i64,
+        tz_offset_secs: i64,
+    ) -> Result<Vec<AppUsageSeries>, UsageQueryError> {
+        if resolution == UsageResolution::OneMinute {
+            return self.read_usage(from, to, resolution, app_id, max_points);
+        }
+
+        let mut base = self.read_usage(from, to, resolution, app_id, max_points)?;
+
+        let (live_from, bucket_expr, needs_tz) = match resolution {
+            UsageResolution::OneHour => {
+                let current_hour_ts = now_utc.div_euclid(3600) * 3600;
+                let max_rolled_hour: Option<i64> = self.conn.query_row(
+                    "SELECT MAX(hour_ts) FROM usage_1h WHERE hour_ts < ?1",
+                    params![current_hour_ts],
+                    |row| row.get(0),
+                )?;
+                let live_from = max_rolled_hour
+                    .map(|h| h + 3600)
+                    .unwrap_or(i64::MIN)
+                    .max(from);
+                (live_from, "(u.minute_ts / 3600) * 3600", false)
+            }
+            UsageResolution::OneDay => {
+                let current_local_day_ts = local_midnight_utc(now_utc, tz_offset_secs);
+                let max_rolled_day: Option<i64> = self.conn.query_row(
+                    "SELECT MAX(day_ts) FROM usage_1d WHERE day_ts < ?1",
+                    params![current_local_day_ts],
+                    |row| row.get(0),
+                )?;
+                let live_from = max_rolled_day
+                    .map(|d| d + 86400)
+                    .unwrap_or(i64::MIN)
+                    .max(from);
+                (
+                    live_from,
+                    "(((u.minute_ts + ?1) / 86400) * 86400) - ?1",
+                    true,
+                )
+            }
+            UsageResolution::OneMinute => unreachable!(),
+        };
+
+        if live_from > to {
+            return Ok(base);
+        }
+
+        let existing_count: usize = base.iter().map(|s| s.points.len()).sum();
+        let remaining_points = max_points.saturating_sub(existing_count);
+        let limit = (remaining_points + 1) as i64;
+
+        let live_rows: Vec<(i64, String, String, UsagePoint)> = if needs_tz {
+            let sql = if app_id.is_some() {
+                format!(
+                    "SELECT a.id, a.name, a.exe_path,
+                            {bucket_expr} AS bucket_ts,
+                            SUM(u.bytes_down), SUM(u.bytes_up)
+                     FROM usage_1m u
+                     JOIN apps a ON a.id = u.app_id
+                     WHERE u.minute_ts >= ?2 AND u.minute_ts <= ?3 AND u.app_id = ?4
+                     GROUP BY a.id, bucket_ts
+                     ORDER BY bucket_ts ASC, a.id ASC
+                     LIMIT ?5"
+                )
+            } else {
+                format!(
+                    "SELECT a.id, a.name, a.exe_path,
+                            {bucket_expr} AS bucket_ts,
+                            SUM(u.bytes_down), SUM(u.bytes_up)
+                     FROM usage_1m u
+                     JOIN apps a ON a.id = u.app_id
+                     WHERE u.minute_ts >= ?2 AND u.minute_ts <= ?3
+                     GROUP BY a.id, bucket_ts
+                     ORDER BY bucket_ts ASC, a.id ASC
+                     LIMIT ?4"
+                )
+            };
+            let mut stmt = self.conn.prepare(&sql)?;
+            let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, UsagePoint)> {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    UsagePoint {
+                        ts: row.get(3)?,
+                        bytes_down: row.get::<_, i64>(4)?.max(0) as u64,
+                        bytes_up: row.get::<_, i64>(5)?.max(0) as u64,
+                    },
+                ))
+            };
+            if let Some(aid) = app_id {
+                stmt.query_map(params![tz_offset_secs, live_from, to, aid, limit], map_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                stmt.query_map(params![tz_offset_secs, live_from, to, limit], map_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        } else {
+            let sql = if app_id.is_some() {
+                format!(
+                    "SELECT a.id, a.name, a.exe_path,
+                            {bucket_expr} AS bucket_ts,
+                            SUM(u.bytes_down), SUM(u.bytes_up)
+                     FROM usage_1m u
+                     JOIN apps a ON a.id = u.app_id
+                     WHERE u.minute_ts >= ?1 AND u.minute_ts <= ?2 AND u.app_id = ?3
+                     GROUP BY a.id, bucket_ts
+                     ORDER BY bucket_ts ASC, a.id ASC
+                     LIMIT ?4"
+                )
+            } else {
+                format!(
+                    "SELECT a.id, a.name, a.exe_path,
+                            {bucket_expr} AS bucket_ts,
+                            SUM(u.bytes_down), SUM(u.bytes_up)
+                     FROM usage_1m u
+                     JOIN apps a ON a.id = u.app_id
+                     WHERE u.minute_ts >= ?1 AND u.minute_ts <= ?2
+                     GROUP BY a.id, bucket_ts
+                     ORDER BY bucket_ts ASC, a.id ASC
+                     LIMIT ?3"
+                )
+            };
+            let mut stmt = self.conn.prepare(&sql)?;
+            let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, UsagePoint)> {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    UsagePoint {
+                        ts: row.get(3)?,
+                        bytes_down: row.get::<_, i64>(4)?.max(0) as u64,
+                        bytes_up: row.get::<_, i64>(5)?.max(0) as u64,
+                    },
+                ))
+            };
+            if let Some(aid) = app_id {
+                stmt.query_map(params![live_from, to, aid, limit], map_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                stmt.query_map(params![live_from, to, limit], map_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+
+        if existing_count + live_rows.len() > max_points {
+            return Err(UsageQueryError::TooManyPoints);
+        }
+
+        let mut by_app: HashMap<i64, AppUsageSeries> =
+            base.drain(..).map(|s| (s.app_id, s)).collect();
+        for (aid, name, exe_path, pt) in live_rows {
+            let entry = by_app.entry(aid).or_insert_with(|| AppUsageSeries {
+                app_id: aid,
+                name,
+                exe_path,
+                points: Vec::new(),
+            });
+            if let Some(existing_pt) = entry.points.iter_mut().find(|p| p.ts == pt.ts) {
+                existing_pt.bytes_down = existing_pt.bytes_down.saturating_add(pt.bytes_down);
+                existing_pt.bytes_up = existing_pt.bytes_up.saturating_add(pt.bytes_up);
+            } else {
+                entry.points.push(pt);
+            }
+        }
+
+        let mut series: Vec<AppUsageSeries> = by_app.into_values().collect();
+        for s in &mut series {
+            s.points.sort_by_key(|p| p.ts);
+        }
+        series.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.app_id.cmp(&b.app_id)));
+        Ok(series)
+    }
+
     pub fn read_connections(
         &self,
         app_id: i64,
@@ -1534,6 +1920,11 @@ impl Database {
                         settings.history_spike = b;
                     }
                 }
+                "history_data_plan" => {
+                    if let Ok(b) = v.parse() {
+                        settings.history_data_plan = b;
+                    }
+                }
                 "toast_first_app" => {
                     if let Ok(b) = v.parse() {
                         settings.toast_first_app = b;
@@ -1547,6 +1938,11 @@ impl Database {
                 "toast_spike" => {
                     if let Ok(b) = v.parse() {
                         settings.toast_spike = b;
+                    }
+                }
+                "toast_data_plan" => {
+                    if let Ok(b) = v.parse() {
+                        settings.toast_data_plan = b;
                     }
                 }
                 "first_app_min_bytes" => {
@@ -1601,13 +1997,15 @@ impl Database {
         now_utc: i64,
     ) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
-        let pairs: [(&str, String); 14] = [
+        let pairs: [(&str, String); 16] = [
             ("history_first_app", s.history_first_app.to_string()),
             ("history_new_hosts", s.history_new_hosts.to_string()),
             ("history_spike", s.history_spike.to_string()),
+            ("history_data_plan", s.history_data_plan.to_string()),
             ("toast_first_app", s.toast_first_app.to_string()),
             ("toast_new_hosts", s.toast_new_hosts.to_string()),
             ("toast_spike", s.toast_spike.to_string()),
+            ("toast_data_plan", s.toast_data_plan.to_string()),
             ("first_app_min_bytes", s.first_app_min_bytes.to_string()),
             (
                 "first_app_debounce_secs",
@@ -1640,6 +2038,256 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn read_data_plan_config(&self) -> Result<DataPlanConfig, StorageError> {
+        let mut cfg = DataPlanConfig::default();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value, updated_at FROM alert_settings WHERE key LIKE 'data_plan_%'")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (k, v, updated_at) = row?;
+            cfg.updated_at = cfg.updated_at.max(updated_at);
+            match k.as_str() {
+                "data_plan_enabled" => {
+                    if let Ok(b) = v.parse() {
+                        cfg.enabled = b;
+                    }
+                }
+                "data_plan_limit_bytes" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.limit_bytes = n;
+                    }
+                }
+                "data_plan_cycle" => {
+                    if matches!(v.as_str(), "daily" | "weekly" | "monthly" | "custom") {
+                        cfg.cycle = v;
+                    }
+                }
+                "data_plan_reset_day" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.reset_day = n;
+                    }
+                }
+                "data_plan_custom_start_ts" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.custom_start_ts = n;
+                    }
+                }
+                "data_plan_offset_bytes" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.offset_bytes = n;
+                    }
+                }
+                "data_plan_warn_pct_1" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.warn_pct_1 = n;
+                    }
+                }
+                "data_plan_warn_pct_2" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.warn_pct_2 = n;
+                    }
+                }
+                "data_plan_warn_at_100" => {
+                    if let Ok(b) = v.parse() {
+                        cfg.warn_at_100 = b;
+                    }
+                }
+                "data_plan_exclude_lan" => {
+                    if let Ok(b) = v.parse() {
+                        cfg.exclude_lan = b;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(cfg)
+    }
+
+    pub fn write_data_plan_config(
+        &mut self,
+        cfg: &DataPlanConfig,
+        now_utc: i64,
+    ) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        let cycle = match cfg.cycle.as_str() {
+            "daily" | "weekly" | "monthly" | "custom" => cfg.cycle.as_str(),
+            _ => "monthly",
+        };
+        let pairs: [(&str, String); 10] = [
+            ("data_plan_enabled", cfg.enabled.to_string()),
+            ("data_plan_limit_bytes", cfg.limit_bytes.to_string()),
+            ("data_plan_cycle", cycle.to_string()),
+            ("data_plan_reset_day", cfg.reset_day.to_string()),
+            ("data_plan_custom_start_ts", cfg.custom_start_ts.to_string()),
+            ("data_plan_offset_bytes", cfg.offset_bytes.to_string()),
+            ("data_plan_warn_pct_1", cfg.warn_pct_1.to_string()),
+            ("data_plan_warn_pct_2", cfg.warn_pct_2.to_string()),
+            ("data_plan_warn_at_100", cfg.warn_at_100.to_string()),
+            ("data_plan_exclude_lan", cfg.exclude_lan.to_string()),
+        ];
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO alert_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )?;
+            for (k, v) in &pairs {
+                stmt.execute(params![k, v, now_utc])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn read_data_plan_status(
+        &self,
+        now_utc: i64,
+        tz_offset_secs: i64,
+    ) -> Result<DataPlanStatus, StorageError> {
+        let config = self.read_data_plan_config()?;
+        let (cycle_start_ts, cycle_end_ts) =
+            compute_data_plan_cycle(&config, now_utc, tz_offset_secs);
+
+        let (mut bytes_down, mut bytes_up) =
+            self.sum_usage_since(cycle_start_ts, now_utc, tz_offset_secs)?;
+        if config.exclude_lan {
+            let (lan_down, lan_up) =
+                self.sum_lan_usage_since(cycle_start_ts, now_utc, tz_offset_secs)?;
+            bytes_down = bytes_down.saturating_sub(lan_down);
+            bytes_up = bytes_up.saturating_sub(lan_up);
+        }
+        let used_bytes = bytes_down
+            .saturating_add(bytes_up)
+            .saturating_add(config.offset_bytes);
+        let remaining_bytes = config.limit_bytes.saturating_sub(used_bytes);
+        let overage_bytes = used_bytes.saturating_sub(config.limit_bytes);
+        let used_pct = if config.limit_bytes > 0 {
+            (used_bytes as f64 / config.limit_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        Ok(DataPlanStatus {
+            config,
+            cycle_start_ts,
+            cycle_end_ts,
+            bytes_down,
+            bytes_up,
+            used_bytes,
+            remaining_bytes,
+            overage_bytes,
+            used_pct,
+        })
+    }
+
+    fn sum_usage_since(
+        &self,
+        from_ts: i64,
+        to_ts: i64,
+        tz_offset_secs: i64,
+    ) -> Result<(u64, u64), StorageError> {
+        if from_ts > to_ts {
+            return Ok((0, 0));
+        }
+        let current_local_day_ts = local_midnight_utc(to_ts, tz_offset_secs);
+        let max_rolled_day: Option<i64> = self.conn.query_row(
+            "SELECT MAX(day_ts) FROM usage_1d WHERE day_ts < ?1",
+            params![current_local_day_ts],
+            |row| row.get(0),
+        )?;
+
+        let mut total_down = 0u64;
+        let mut total_up = 0u64;
+        let mut live_from = from_ts;
+
+        if let Some(max_d) = max_rolled_day {
+            let first_full_day = {
+                let day_start = local_midnight_utc(from_ts, tz_offset_secs);
+                if day_start == from_ts {
+                    day_start
+                } else {
+                    day_start + 86400
+                }
+            };
+            if first_full_day <= max_d {
+                let (d_down, d_up): (i64, i64) = self.conn.query_row(
+                    "SELECT COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0)
+                     FROM usage_1d WHERE day_ts >= ?1 AND day_ts <= ?2",
+                    params![first_full_day, max_d],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                total_down = total_down.saturating_add(d_down.max(0) as u64);
+                total_up = total_up.saturating_add(d_up.max(0) as u64);
+
+                if from_ts < first_full_day {
+                    let (h_down, h_up): (i64, i64) = self.conn.query_row(
+                        "SELECT COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0)
+                         FROM usage_1m WHERE minute_ts >= ?1 AND minute_ts < ?2",
+                        params![from_ts, first_full_day],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    total_down = total_down.saturating_add(h_down.max(0) as u64);
+                    total_up = total_up.saturating_add(h_up.max(0) as u64);
+                }
+                live_from = (max_d + 86400).max(from_ts);
+            }
+        }
+
+        if live_from <= to_ts {
+            let (m_down, m_up): (i64, i64) = self.conn.query_row(
+                "SELECT COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0)
+                 FROM usage_1m WHERE minute_ts >= ?1 AND minute_ts <= ?2",
+                params![live_from, to_ts],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            total_down = total_down.saturating_add(m_down.max(0) as u64);
+            total_up = total_up.saturating_add(m_up.max(0) as u64);
+        }
+
+        Ok((total_down, total_up))
+    }
+
+    fn sum_lan_usage_since(
+        &self,
+        from_ts: i64,
+        to_ts: i64,
+        tz_offset_secs: i64,
+    ) -> Result<(u64, u64), StorageError> {
+        if from_ts > to_ts {
+            return Ok((0, 0));
+        }
+        let start_day = local_midnight_utc(from_ts, tz_offset_secs);
+        let mut stmt = self.conn.prepare(
+            "SELECT remote_addr, COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0)
+             FROM connections
+             WHERE day_ts >= ?1 AND last_seen >= ?2 AND first_seen <= ?3
+             GROUP BY remote_addr",
+        )?;
+        let rows = stmt.query_map(params![start_day, from_ts, to_ts], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut lan_down = 0u64;
+        let mut lan_up = 0u64;
+        for row in rows {
+            let (ip_str, d, u) = row?;
+            if is_local_or_lan_ip(&ip_str) {
+                lan_down = lan_down.saturating_add(d.max(0) as u64);
+                lan_up = lan_up.saturating_add(u.max(0) as u64);
+            }
+        }
+        Ok((lan_down, lan_up))
     }
 
     pub fn is_app_muted(&self, app_id: i64) -> Result<bool, StorageError> {
@@ -2252,6 +2900,44 @@ impl Database {
             .optional()?)
     }
 
+    pub fn read_all_app_infos(&self) -> Result<Vec<AppInfoRow>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, exe_path, name FROM apps ORDER BY name ASC, id ASC")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AppInfoRow {
+                    id: r.get(0)?,
+                    exe_path: r.get(1)?,
+                    name: r.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn ensure_app_for_exe(
+        &mut self,
+        exe_path: &str,
+        name: &str,
+        now_utc: i64,
+    ) -> Result<AppInfoRow, StorageError> {
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO apps (exe_path, name, sha256, first_seen, last_seen)
+             VALUES (?1, ?2, NULL, ?3, ?3)
+             ON CONFLICT(exe_path) DO UPDATE SET
+                 last_seen = MAX(apps.last_seen, excluded.last_seen)
+             RETURNING id",
+            params![exe_path, name, now_utc],
+            |r| r.get(0),
+        )?;
+        Ok(AppInfoRow {
+            id,
+            exe_path: exe_path.to_string(),
+            name: name.to_string(),
+        })
+    }
+
     pub fn find_app_by_exe_path(&self, exe_path: &str) -> Result<Option<AppInfoRow>, StorageError> {
         Ok(self
             .conn
@@ -2597,6 +3283,13 @@ fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V4_SQL)?;
         tx.pragma_update(None, "user_version", 4i64)?;
+        tx.commit()?;
+    }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < 5 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V5_SQL)?;
+        tx.pragma_update(None, "user_version", 5i64)?;
         tx.commit()?;
     }
     Ok(())
@@ -3220,7 +3913,7 @@ mod tests {
         let ver: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 4);
+        assert_eq!(ver, 5);
 
         let mut db = Database { conn };
         let app_id: i64 = db
@@ -3258,5 +3951,43 @@ mod tests {
             .run_maintenance(100 + 200 * 86400, 0, &RetentionConfig::default())
             .unwrap();
         assert!(stats.pruned_fw_log >= 1);
+    }
+
+    #[test]
+    fn read_usage_with_live_includes_current_hour_and_day() {
+        let mut db = Database::open_in_memory().unwrap();
+        let day1_ts = 86400 * 10;
+        let day2_ts = 86400 * 11;
+        let now_utc = day2_ts + 3600 + 900;
+
+        let mut b = FlushBatch::default();
+        b.apps.insert(
+            "C:\\app.exe".to_string(),
+            AppBatchEntry {
+                name: "app.exe".to_string(),
+                sha256: None,
+                first_seen: day1_ts + 23 * 3600,
+                last_seen: now_utc,
+            },
+        );
+        b.usage_1m.insert(("C:\\app.exe".to_string(), day1_ts + 23 * 3600), (100, 10));
+        b.usage_1m.insert(("C:\\app.exe".to_string(), day2_ts + 60), (200, 20));
+        b.usage_1m.insert(("C:\\app.exe".to_string(), day2_ts + 3600 + 60), (300, 30));
+        db.flush_batch(&b, 500).unwrap();
+        db.run_maintenance(now_utc, 0, &RetentionConfig::default()).unwrap();
+
+        let hourly = db
+            .read_usage_with_live(day1_ts, now_utc, UsageResolution::OneHour, None, 1000, now_utc, 0)
+            .unwrap();
+        assert_eq!(hourly.len(), 1);
+        assert_eq!(hourly[0].points.iter().map(|p| p.bytes_down).sum::<u64>(), 600);
+        assert_eq!(hourly[0].points.len(), 3);
+
+        let daily = db
+            .read_usage_with_live(day1_ts, now_utc, UsageResolution::OneDay, None, 1000, now_utc, 0)
+            .unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].points.iter().map(|p| p.bytes_down).sum::<u64>(), 600);
+        assert_eq!(daily[0].points.len(), 2);
     }
 }

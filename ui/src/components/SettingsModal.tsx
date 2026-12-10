@@ -7,6 +7,9 @@ import type {
   AccentColor,
   AlertSettings,
   AppAlertPrefRow,
+  DataPlanConfig,
+  DataPlanCycle,
+  DataPlanStatus,
   EnrichmentStatus,
   ServiceStatus,
   ThemeMode,
@@ -17,19 +20,20 @@ import type {
 import { formatBytes } from "../utils/format";
 
 const ACCENT_THEMES: Array<{ id: AccentColor; label: string; swatch: string }> = [
-  { id: "emerald", label: "Emerald", swatch: "#5fa37a" },
-  { id: "ocean", label: "Ocean", swatch: "#4c93d4" },
-  { id: "indigo", label: "Indigo", swatch: "#7f7ce0" },
-  { id: "teal", label: "Teal", swatch: "#3ca8a4" },
-  { id: "amber", label: "Amber", swatch: "#d49342" },
-  { id: "rose", label: "Rose", swatch: "#cf6b84" },
+  { id: "emerald", label: "Emerald", swatch: "#22c55e" },
+  { id: "ocean", label: "Ocean", swatch: "#3b82f6" },
+  { id: "indigo", label: "Indigo", swatch: "#818cf8" },
+  { id: "teal", label: "Teal", swatch: "#14b8a6" },
+  { id: "amber", label: "Amber", swatch: "#f59e0b" },
+  { id: "rose", label: "Rose", swatch: "#f43f5e" },
 ];
 
-export type SettingsSection = "general" | "appearance" | "alerts" | "privacy" | "updates" | "about";
+export type SettingsSection = "general" | "appearance" | "data-plan" | "alerts" | "privacy" | "updates" | "about";
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
+  { id: "data-plan", label: "Data Plan" },
   { id: "alerts", label: "Alerts & Notifications" },
   { id: "privacy", label: "Privacy & GeoIP" },
   { id: "updates", label: "Updates" },
@@ -45,6 +49,7 @@ export function SettingsModal({
   status,
   availableUpdate,
   onUpdateChecked,
+  onDataPlanChanged,
   onUpdateSettings,
 }: {
   open: boolean;
@@ -55,6 +60,7 @@ export function SettingsModal({
   status: ServiceStatus | null;
   availableUpdate?: UpdateCheckResult | null;
   onUpdateChecked?: (res: UpdateCheckResult) => void;
+  onDataPlanChanged?: (status: DataPlanStatus) => void;
   onUpdateSettings: (next: UiSettings) => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -62,6 +68,15 @@ export function SettingsModal({
   const [enrichment, setEnrichment] = useState<EnrichmentStatus | null>(null);
   const [dlHint, setDlHint] = useState<string | null>(null);
   const [alertSettings, setAlertSettings] = useState<AlertSettings | null>(null);
+  const [dataPlan, setDataPlan] = useState<DataPlanStatus | null>(null);
+  const [dataPlanError, setDataPlanError] = useState<string | null>(null);
+  const [dataPlanUnit, setDataPlanUnit] = useState<"GB" | "MB">("GB");
+  const [limitDraft, setLimitDraft] = useState("100");
+  const [resetDayDraft, setResetDayDraft] = useState("1");
+  const [offsetDraft, setOffsetDraft] = useState("0");
+  const [warn1Draft, setWarn1Draft] = useState("75");
+  const [warn2Draft, setWarn2Draft] = useState("90");
+  const [dataPlanSavedMsg, setDataPlanSavedMsg] = useState<string | null>(null);
   const [mutedApps, setMutedApps] = useState<AppAlertPrefRow[]>([]);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [learningResetMsg, setLearningResetMsg] = useState<string | null>(null);
@@ -80,6 +95,25 @@ export function SettingsModal({
     invoke<AlertSettings>("get_alert_settings")
       .then(setAlertSettings)
       .catch(() => {});
+    setDataPlanError(null);
+    invoke<DataPlanStatus>("get_data_plan")
+      .then((dp) => {
+        setDataPlan(dp);
+        setDataPlanError(null);
+        const gb = dp.config.limit_bytes / (1024 * 1024 * 1024);
+        const unit: "GB" | "MB" = gb >= 1 || dp.config.limit_bytes === 0 ? "GB" : "MB";
+        setDataPlanUnit(unit);
+        const mult = unit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024;
+        setLimitDraft(String(Math.max(1, Math.round(dp.config.limit_bytes / mult))));
+        setResetDayDraft(String(dp.config.reset_day));
+        setOffsetDraft(String(Math.round(dp.config.offset_bytes / (1024 * 1024))));
+        setWarn1Draft(String(dp.config.warn_pct_1));
+        setWarn2Draft(String(dp.config.warn_pct_2));
+      })
+      .catch((err) => {
+        setDataPlan(null);
+        setDataPlanError(String(err));
+      });
     invoke<AppAlertPrefRow[]>("get_muted_apps")
       .then(setMutedApps)
       .catch(() => {});
@@ -390,6 +424,363 @@ export function SettingsModal({
               </>
             )}
 
+            {section === "data-plan" && (
+              <>
+                <h2 className="text-[14px] font-semibold">Data Plan &amp; Bandwidth Counter</h2>
+                {dataPlan ? (
+                  <div className="flex flex-col gap-3">
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={dataPlan.config.enabled}
+                        onChange={async () => {
+                          const nextCfg: DataPlanConfig = {
+                            ...dataPlan.config,
+                            enabled: !dataPlan.config.enabled,
+                          };
+                          const saved = await invoke<DataPlanStatus>("save_data_plan", { config: nextCfg });
+                          setDataPlan(saved);
+                          onDataPlanChanged?.(saved);
+                        }}
+                        className="mt-0.5 accent-[var(--accent)]"
+                      />
+                      <div>
+                        <div className="font-medium">Enable data plan quota tracking</div>
+                        <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                          Tracks total download + upload in your billing cycle and notifies you as you approach the limit.
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={dataPlan.config.exclude_lan}
+                        onChange={async () => {
+                          const nextCfg: DataPlanConfig = {
+                            ...dataPlan.config,
+                            exclude_lan: !dataPlan.config.exclude_lan,
+                          };
+                          const saved = await invoke<DataPlanStatus>("save_data_plan", { config: nextCfg });
+                          setDataPlan(saved);
+                          onDataPlanChanged?.(saved);
+                        }}
+                        className="mt-0.5 accent-[var(--accent)]"
+                      />
+                      <div>
+                        <div className="font-medium">Ignore local / LAN traffic</div>
+                        <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                          Excludes private network, link-local, and multicast transfers from your data cap meter while still showing them in Traffic Monitor.
+                        </div>
+                      </div>
+                    </label>
+
+                    {/* Live Cycle Meter */}
+                    <div className="glass-subtle rounded-lg p-3 flex flex-col gap-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium">
+                          {formatBytes(dataPlan.used_bytes)} / {formatBytes(dataPlan.config.limit_bytes)}
+                        </span>
+                        <span
+                          className="tabular-nums font-medium"
+                          style={{
+                            color:
+                              dataPlan.used_pct >= 100
+                                ? "var(--status-err)"
+                                : dataPlan.used_pct >= dataPlan.config.warn_pct_1
+                                  ? "var(--status-warn)"
+                                  : "var(--accent-text)",
+                          }}
+                        >
+                          {dataPlan.overage_bytes > 0
+                            ? `Over by ${formatBytes(dataPlan.overage_bytes)}`
+                            : `${formatBytes(dataPlan.remaining_bytes)} left (${Math.min(100, dataPlan.used_pct).toFixed(1)}%)`}
+                        </span>
+                      </div>
+                      <div
+                        className="w-full h-2 rounded-full overflow-hidden"
+                        style={{ backgroundColor: "var(--glass-border)" }}
+                      >
+                        <div
+                          className="h-full transition-all"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, dataPlan.used_pct))}%`,
+                            backgroundColor:
+                              dataPlan.used_pct >= 100
+                                ? "var(--status-err)"
+                                : dataPlan.used_pct >= dataPlan.config.warn_pct_1
+                                  ? "var(--status-warn)"
+                                  : "var(--accent)",
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                        <span>
+                          Since {new Date(dataPlan.cycle_start_ts * 1000).toLocaleDateString()}
+                          {dataPlan.cycle_end_ts
+                            ? ` · Resets ${new Date(dataPlan.cycle_end_ts * 1000).toLocaleDateString()}`
+                            : " · One-time"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const reset = await invoke<DataPlanStatus>("reset_data_plan");
+                            setDataPlan(reset);
+                            onDataPlanChanged?.(reset);
+                            setDataPlanSavedMsg("Counter reset.");
+                            setTimeout(() => setDataPlanSavedMsg(null), 2000);
+                          }}
+                          className="px-2 py-0.5 rounded glass-subtle hover:bg-white/10 cursor-pointer"
+                        >
+                          Reset counter
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-[11px]">
+                      <label className="flex flex-col gap-1">
+                        <span style={{ color: "var(--text-secondary)" }}>Data limit</span>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="number"
+                            min={1}
+                            max={100000}
+                            value={limitDraft}
+                            onChange={(e) => setLimitDraft(e.target.value)}
+                            onBlur={async () => {
+                              const mult = dataPlanUnit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024;
+                              const maxVal = dataPlanUnit === "GB" ? 100000 : 100000 * 1024;
+                              const parsed = Math.min(maxVal, Math.max(1, Math.round(Number(limitDraft) || 1)));
+                              setLimitDraft(String(parsed));
+                              const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                                config: { ...dataPlan.config, limit_bytes: parsed * mult },
+                              });
+                              setDataPlan(saved);
+                              onDataPlanChanged?.(saved);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                            }}
+                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px]"
+                          />
+                          <select
+                            value={dataPlanUnit}
+                            onChange={async (e) => {
+                              const nextUnit = e.target.value as "GB" | "MB";
+                              setDataPlanUnit(nextUnit);
+                              const mult = nextUnit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024;
+                              const parsed = Math.max(1, Math.round(Number(limitDraft) || 1));
+                              const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                                config: { ...dataPlan.config, limit_bytes: parsed * mult },
+                              });
+                              setDataPlan(saved);
+                              onDataPlanChanged?.(saved);
+                            }}
+                            className="px-2 py-1.5 rounded-lg glass-subtle outline-none text-[11px] cursor-pointer"
+                          >
+                            <option value="GB">GB</option>
+                            <option value="MB">MB</option>
+                          </select>
+                        </div>
+                      </label>
+
+                      <label className="flex flex-col gap-1">
+                        <span style={{ color: "var(--text-secondary)" }}>Billing cycle</span>
+                        <select
+                          value={dataPlan.config.cycle}
+                          onChange={async (e) => {
+                            const cycle = e.target.value as DataPlanCycle;
+                            const nextReset = cycle === "weekly" ? 1 : cycle === "monthly" ? 1 : dataPlan.config.reset_day;
+                            setResetDayDraft(String(nextReset));
+                            const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                              config: {
+                                ...dataPlan.config,
+                                cycle,
+                                reset_day: nextReset,
+                              },
+                            });
+                            setDataPlan(saved);
+                            onDataPlanChanged?.(saved);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px] cursor-pointer"
+                        >
+                          <option value="monthly">Monthly</option>
+                          <option value="weekly">Weekly</option>
+                          <option value="daily">Daily</option>
+                          <option value="custom">One-time / Custom</option>
+                        </select>
+                      </label>
+
+                      {dataPlan.config.cycle === "monthly" && (
+                        <label className="flex flex-col gap-1">
+                          <span style={{ color: "var(--text-secondary)" }}>Reset day of month (1–31)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={31}
+                            value={resetDayDraft}
+                            onChange={(e) => setResetDayDraft(e.target.value)}
+                            onBlur={async () => {
+                              const d = Math.min(31, Math.max(1, Math.round(Number(resetDayDraft) || 1)));
+                              setResetDayDraft(String(d));
+                              const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                                config: { ...dataPlan.config, reset_day: d },
+                              });
+                              setDataPlan(saved);
+                              onDataPlanChanged?.(saved);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px]"
+                          />
+                        </label>
+                      )}
+
+                      {dataPlan.config.cycle === "weekly" && (
+                        <label className="flex flex-col gap-1">
+                          <span style={{ color: "var(--text-secondary)" }}>Reset day of week</span>
+                          <select
+                            value={dataPlan.config.reset_day % 7}
+                            onChange={async (e) => {
+                              const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                                config: { ...dataPlan.config, reset_day: Number(e.target.value) || 0 },
+                              });
+                              setDataPlan(saved);
+                              onDataPlanChanged?.(saved);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px] cursor-pointer"
+                          >
+                            <option value={0}>Sunday</option>
+                            <option value={1}>Monday</option>
+                            <option value={2}>Tuesday</option>
+                            <option value={3}>Wednesday</option>
+                            <option value={4}>Thursday</option>
+                            <option value={5}>Friday</option>
+                            <option value={6}>Saturday</option>
+                          </select>
+                        </label>
+                      )}
+
+                      <label className="flex flex-col gap-1">
+                        <span style={{ color: "var(--text-secondary)" }}>Already used offset (MB)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={offsetDraft}
+                          onChange={(e) => setOffsetDraft(e.target.value)}
+                          onBlur={async () => {
+                            const mb = Math.max(0, Math.round(Number(offsetDraft) || 0));
+                            setOffsetDraft(String(mb));
+                            const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                              config: { ...dataPlan.config, offset_bytes: mb * 1024 * 1024 },
+                            });
+                            setDataPlan(saved);
+                            onDataPlanChanged?.(saved);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="pt-2 border-t flex flex-col gap-2" style={{ borderColor: "var(--glass-border)" }}>
+                      <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                        Notification thresholds
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 text-[11px]">
+                        <label className="flex flex-col gap-1">
+                          <span style={{ color: "var(--text-secondary)" }}>First warning (%)</span>
+                          <input
+                            type="number"
+                            min={10}
+                            max={98}
+                            value={warn1Draft}
+                            onChange={(e) => setWarn1Draft(e.target.value)}
+                            onBlur={async () => {
+                              const v = Math.min(98, Math.max(10, Math.round(Number(warn1Draft) || 75)));
+                              setWarn1Draft(String(v));
+                              const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                                config: { ...dataPlan.config, warn_pct_1: v },
+                              });
+                              setDataPlan(saved);
+                              onDataPlanChanged?.(saved);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span style={{ color: "var(--text-secondary)" }}>Second warning (%)</span>
+                          <input
+                            type="number"
+                            min={10}
+                            max={99}
+                            value={warn2Draft}
+                            onChange={(e) => setWarn2Draft(e.target.value)}
+                            onBlur={async () => {
+                              const v = Math.min(99, Math.max(10, Math.round(Number(warn2Draft) || 90)));
+                              setWarn2Draft(String(v));
+                              const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                                config: { ...dataPlan.config, warn_pct_2: v },
+                              });
+                              setDataPlan(saved);
+                              onDataPlanChanged?.(saved);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg glass-subtle outline-none text-[12px]"
+                          />
+                        </label>
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={dataPlan.config.warn_at_100}
+                          onChange={async () => {
+                            const saved = await invoke<DataPlanStatus>("save_data_plan", {
+                              config: { ...dataPlan.config, warn_at_100: !dataPlan.config.warn_at_100 },
+                            });
+                            setDataPlan(saved);
+                            onDataPlanChanged?.(saved);
+                          }}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>Notify when 100% of limit is reached</span>
+                      </label>
+                      {dataPlanSavedMsg && (
+                        <span className="text-[11px]" style={{ color: "var(--accent-text)" }}>
+                          {dataPlanSavedMsg}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : dataPlanError ? (
+                  <div className="flex flex-col gap-2 text-[11px]">
+                    <p style={{ color: "var(--status-err)" }}>
+                      Could not load data plan settings: {dataPlanError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={loadData}
+                      className="self-start px-3 py-1 rounded glass-subtle hover:bg-white/10 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Loading data plan settings...
+                  </p>
+                )}
+              </>
+            )}
+
             {section === "alerts" && (
               <>
                 <h2 className="text-[14px] font-semibold">Alerts &amp; Notifications</h2>
@@ -502,6 +893,11 @@ export function SettingsModal({
                             label: "Bandwidth spikes",
                             hk: "history_spike",
                             tk: "toast_spike",
+                          },
+                          {
+                            label: "Data plan limits",
+                            hk: "history_data_plan",
+                            tk: "toast_data_plan",
                           },
                         ] as const
                       ).map((item) => (

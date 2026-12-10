@@ -204,6 +204,75 @@ pub fn read_api_token() -> Result<String, TokenError> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelatedAppExe {
+    pub app_id: Option<i64>,
+    pub name: String,
+    pub exe_path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseConnectionsReport {
+    pub matched_pids: usize,
+    pub attempted: usize,
+    pub closed: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRuleResult {
+    pub rule: FwRuleRow,
+    pub closed_connections: Option<CloseConnectionsReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataPlanConfig {
+    pub enabled: bool,
+    pub limit_bytes: u64,
+    pub cycle: String,
+    pub reset_day: u32,
+    pub custom_start_ts: i64,
+    pub offset_bytes: u64,
+    pub warn_pct_1: u8,
+    pub warn_pct_2: u8,
+    pub warn_at_100: bool,
+    #[serde(default = "default_true")]
+    pub exclude_lan: bool,
+    pub updated_at: i64,
+}
+
+impl Default for DataPlanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            limit_bytes: 100 * 1024 * 1024 * 1024,
+            cycle: "monthly".to_string(),
+            reset_day: 1,
+            custom_start_ts: 0,
+            offset_bytes: 0,
+            warn_pct_1: 75,
+            warn_pct_2: 90,
+            warn_at_100: true,
+            exclude_lan: true,
+            updated_at: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataPlanStatus {
+    pub config: DataPlanConfig,
+    pub cycle_start_ts: i64,
+    pub cycle_end_ts: Option<i64>,
+    pub bytes_down: u64,
+    pub bytes_up: u64,
+    pub used_bytes: u64,
+    pub remaining_bytes: u64,
+    pub overage_bytes: u64,
+    pub used_pct: f64,
+}
+
 pub struct NettleClient {
     http: reqwest::Client,
     port: u16,
@@ -479,6 +548,33 @@ impl NettleClient {
             .await
     }
 
+    pub async fn get_data_plan(&self) -> Result<DataPlanStatus, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_data_plan());
+        }
+        self.get_json("/v1/data-plan").await
+    }
+
+    pub async fn save_data_plan(&self, cfg: &DataPlanConfig) -> Result<DataPlanStatus, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_save_data_plan(cfg.clone()));
+        }
+        self.send_json(reqwest::Method::PUT, "/v1/data-plan", Some(cfg))
+            .await
+    }
+
+    pub async fn reset_data_plan(&self) -> Result<DataPlanStatus, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_reset_data_plan());
+        }
+        self.send_json::<serde_json::Value, DataPlanStatus>(
+            reqwest::Method::POST,
+            "/v1/data-plan/reset",
+            None,
+        )
+        .await
+    }
+
     pub async fn reset_learning(&self) -> Result<(), String> {
         if demo::is_demo_mode() {
             return Ok(());
@@ -531,32 +627,48 @@ impl NettleClient {
         Ok(r.rules)
     }
 
+    pub async fn get_related_apps(&self, app_id: i64) -> Result<Vec<RelatedAppExe>, String> {
+        if demo::is_demo_mode() {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        struct Resp {
+            related: Vec<RelatedAppExe>,
+        }
+        let r: Resp = self.get_json(&format!("/v1/apps/{app_id}/related")).await?;
+        Ok(r.related)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_firewall_rule(
         &self,
         app_id: i64,
+        exe_path: Option<&str>,
+        app_name: Option<&str>,
         direction: &str,
         action: &str,
         duration: serde_json::Value,
         source: &str,
-    ) -> Result<FwRuleRow, String> {
+    ) -> Result<CreateRuleResult, String> {
         if demo::is_demo_mode() {
-            return Ok(demo::demo_create_firewall_rule(app_id, direction, action));
-        }
-        #[derive(Deserialize)]
-        struct RuleResp {
-            rule: FwRuleRow,
+            return Ok(CreateRuleResult {
+                rule: demo::demo_create_firewall_rule(app_id, direction, action),
+                closed_connections: None,
+            });
         }
         let body = serde_json::json!({
             "app_id": app_id,
+            "exe_path": exe_path,
+            "app_name": app_name,
             "direction": direction,
             "action": action,
             "duration": duration,
             "source": source,
         });
-        let r: RuleResp = self
+        let r: CreateRuleResult = self
             .send_json(reqwest::Method::POST, "/v1/firewall/rules", Some(&body))
             .await?;
-        Ok(r.rule)
+        Ok(r)
     }
 
     pub async fn set_firewall_rule_enabled(
@@ -729,14 +841,22 @@ pub struct AlertsResponse {
     pub baseline_ends_at: i64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertSettings {
     pub history_first_app: bool,
     pub history_new_hosts: bool,
     pub history_spike: bool,
+    #[serde(default = "default_true")]
+    pub history_data_plan: bool,
     pub toast_first_app: bool,
     pub toast_new_hosts: bool,
     pub toast_spike: bool,
+    #[serde(default = "default_true")]
+    pub toast_data_plan: bool,
     pub first_app_min_bytes: u64,
     pub first_app_debounce_secs: i64,
     pub new_host_baseline_days: i64,
@@ -753,9 +873,11 @@ impl Default for AlertSettings {
             history_first_app: true,
             history_new_hosts: true,
             history_spike: true,
+            history_data_plan: true,
             toast_first_app: true,
             toast_new_hosts: false,
             toast_spike: true,
+            toast_data_plan: true,
             first_app_min_bytes: 10 * 1024,
             first_app_debounce_secs: 60,
             new_host_baseline_days: 7,
@@ -969,6 +1091,7 @@ fn should_toast(kind: &str, settings: &AlertSettings) -> bool {
         "first-app" => settings.toast_first_app,
         "new-hosts" => settings.toast_new_hosts,
         "spike" => settings.toast_spike,
+        "data-plan" => settings.toast_data_plan,
         _ => false,
     }
 }
@@ -985,20 +1108,50 @@ pub struct ToastPayload {
     pub data_json: String,
 }
 
+fn position_toast_window(win: &tauri::WebviewWindow) {
+    if let Ok(Some(monitor)) = win.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let toast_w = (360.0 * scale).round() as i32;
+        let toast_h = (96.0 * scale).round() as i32;
+        let margin = (16.0 * scale).round() as i32;
+        let x = area.position.x + area.size.width as i32 - toast_w - margin;
+        let y = area.position.y + area.size.height as i32 - toast_h - margin;
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
 fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
-    let _ = app.emit("nettle:show-toast", payload);
     if let Some(win) = app.get_webview_window("alert-toast") {
-        if let Ok(Some(monitor)) = win.primary_monitor() {
-            let scale = monitor.scale_factor();
-            let area = monitor.work_area();
-            let toast_w = (360.0 * scale).round() as i32;
-            let toast_h = (96.0 * scale).round() as i32;
-            let margin = (16.0 * scale).round() as i32;
-            let x = area.position.x + area.size.width as i32 - toast_w - margin;
-            let y = area.position.y + area.size.height as i32 - toast_h - margin;
-            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-        }
+        position_toast_window(&win);
         let _ = win.show();
+        let _ = app.emit("nettle:show-toast", payload);
+        return;
+    }
+
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        app,
+        "alert-toast",
+        tauri::WebviewUrl::App("index.html?view=toast".into()),
+    )
+    .title("Nettle Alert")
+    .inner_size(360.0, 96.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(false)
+    .shadow(false)
+    .build()
+    {
+        position_toast_window(&win);
+        let handle = app.clone();
+        let p = payload.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            let _ = handle.emit("nettle:show-toast", &p);
+        });
     }
 }
 

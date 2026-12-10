@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub fn setup_tray(
     app: &AppHandle,
@@ -50,13 +50,7 @@ pub fn setup_tray(
     builder
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                    active_for_menu.store(true, Ordering::SeqCst);
-                    let _ = app.emit("nettle:window-active", true);
-                }
+                crate::ensure_main_window(app, &active_for_menu);
             }
             "pause" => {
                 let next = !paused_for_menu.load(Ordering::SeqCst);
@@ -88,14 +82,25 @@ pub fn setup_tray(
             {
                 let app = tray.app_handle();
                 if let Some(popup) = app.get_webview_window("tray-popup") {
-                    let visible = popup.is_visible().unwrap_or(false);
-                    if visible {
-                        let _ = popup.hide();
-                    } else {
-                        let x = (position.x as i32 - 160).max(8);
-                        let y = (position.y as i32 - 232).max(8);
-                        let _ = popup.set_position(PhysicalPosition::new(x, y));
-                        let _ = popup.show();
+                    let _ = popup.close();
+                } else {
+                    let x = (position.x as i32 - 160).max(8) as f64;
+                    let y = (position.y as i32 - 232).max(8) as f64;
+                    if let Ok(popup) = tauri::WebviewWindowBuilder::new(
+                        app,
+                        "tray-popup",
+                        tauri::WebviewUrl::App("index.html?view=tray".into()),
+                    )
+                    .title("Nettle")
+                    .inner_size(320.0, 220.0)
+                    .resizable(false)
+                    .decorations(false)
+                    .transparent(true)
+                    .skip_taskbar(true)
+                    .always_on_top(true)
+                    .position(x, y)
+                    .build()
+                    {
                         let _ = popup.set_focus();
                     }
                 }

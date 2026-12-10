@@ -43,6 +43,8 @@ function headlineForKind(kind: string, fallbackTitle: string): string {
       return "Bandwidth spike";
     case "new-hosts":
       return "New destinations";
+    case "data-plan":
+      return "Data plan limit";
     default:
       return fallbackTitle;
   }
@@ -51,14 +53,15 @@ function headlineForKind(kind: string, fallbackTitle: string): string {
 function ToastBadge({ kind, severity }: { kind: string; severity: string }) {
   const isNew = kind === "first-app";
   const isSpike = kind === "spike";
+  const isPlan = kind === "data-plan";
   const bg = isNew
     ? "#4ea854"
-    : isSpike
+    : isSpike || isPlan
       ? severity === "high"
         ? "var(--status-err)"
         : "var(--status-warn)"
       : "var(--accent)";
-  const text = isNew ? "NEW" : isSpike ? "!" : kind === "new-hosts" ? "NET" : "•";
+  const text = isNew ? "NEW" : isSpike ? "!" : isPlan ? "DATA" : kind === "new-hosts" ? "NET" : "•";
 
   return (
     <div

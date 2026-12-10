@@ -28,6 +28,7 @@ pub fn evaluate_alerts(
     evaluate_first_app(db, &settings, now_utc, &mut created)?;
     evaluate_new_hosts(db, &settings, now_utc, tz_offset_secs, &mut created)?;
     evaluate_spikes(db, &settings, now_utc, &mut created)?;
+    evaluate_data_plan(db, &settings, now_utc, tz_offset_secs, &mut created)?;
 
     Ok(created)
 }
@@ -431,6 +432,91 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn evaluate_data_plan(
+    db: &Database,
+    settings: &AlertSettings,
+    now_utc: i64,
+    tz_offset_secs: i64,
+    created: &mut Vec<AlertRow>,
+) -> Result<(), StorageError> {
+    if !settings.history_data_plan {
+        return Ok(());
+    }
+    let status = db.read_data_plan_status(now_utc, tz_offset_secs)?;
+    if !status.config.enabled || status.config.limit_bytes == 0 {
+        return Ok(());
+    }
+
+    let pct = status.used_pct;
+    let mut thresholds: Vec<(u8, &str)> = Vec::new();
+    if status.config.warn_pct_1 > 0 && status.config.warn_pct_1 < 100 {
+        thresholds.push((status.config.warn_pct_1, "warning"));
+    }
+    if status.config.warn_pct_2 > 0
+        && status.config.warn_pct_2 < 100
+        && status.config.warn_pct_2 != status.config.warn_pct_1
+    {
+        thresholds.push((status.config.warn_pct_2, "warning"));
+    }
+    if status.config.warn_at_100 {
+        thresholds.push((100, "high"));
+    }
+    thresholds.sort_by_key(|(t, _)| *t);
+
+    if let Some(&(crossed_pct, severity)) = thresholds
+        .iter()
+        .rev()
+        .find(|&&(t, _)| pct >= f64::from(t))
+    {
+        let dedupe_key = format!("data-plan:{}:{crossed_pct}", status.cycle_start_ts);
+        let used_str = format_bytes(status.used_bytes);
+        let limit_str = format_bytes(status.config.limit_bytes);
+        let title = if crossed_pct >= 100 {
+            format!("Data plan limit reached ({used_str} / {limit_str})")
+        } else {
+            format!("Data plan at {crossed_pct}% ({used_str} / {limit_str})")
+        };
+        let body = if status.overage_bytes > 0 {
+            format!(
+                "Exceeded {} limit by {}.",
+                status.config.cycle,
+                format_bytes(status.overage_bytes)
+            )
+        } else {
+            format!(
+                "{} remaining in your {} cycle.",
+                format_bytes(status.remaining_bytes),
+                status.config.cycle
+            )
+        };
+        let data_json = json!({
+            "threshold_pct": crossed_pct,
+            "used_pct": (pct * 10.0).round() / 10.0,
+            "used_bytes": status.used_bytes,
+            "limit_bytes": status.config.limit_bytes,
+            "remaining_bytes": status.remaining_bytes,
+            "overage_bytes": status.overage_bytes,
+            "cycle": status.config.cycle,
+            "toast_enabled": settings.toast_data_plan,
+        })
+        .to_string();
+        if let Some(alert) = db.insert_alert_if_new(
+            "data-plan",
+            severity,
+            None,
+            &title,
+            &body,
+            &data_json,
+            &dedupe_key,
+            now_utc,
+        )? {
+            created.push(alert);
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,5 +746,70 @@ mod tests {
         let stored = db.read_alerts(&AlertQuery::default()).unwrap();
         assert_eq!(stored.len(), 2);
         assert!(stored[0].data_json.contains("83886080"));
+    }
+
+    #[test]
+    fn data_plan_fires_threshold_alerts_once_per_cycle() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 86400 * 10 + 3600;
+        let cfg = crate::storage::DataPlanConfig {
+            enabled: true,
+            limit_bytes: 1_000_000,
+            cycle: "daily".to_string(),
+            reset_day: 1,
+            custom_start_ts: 0,
+            offset_bytes: 0,
+            warn_pct_1: 75,
+            warn_pct_2: 90,
+            warn_at_100: true,
+            exclude_lan: true,
+            updated_at: now,
+        };
+        db.write_data_plan_config(&cfg, now).unwrap();
+
+        let mut b = FlushBatch::default();
+        b.apps.insert(
+            "C:\\browser.exe".to_string(),
+            AppBatchEntry {
+                name: "browser.exe".to_string(),
+                sha256: None,
+                first_seen: now - 120,
+                last_seen: now,
+            },
+        );
+        b.usage_1m
+            .insert(("C:\\browser.exe".to_string(), (now / 60) * 60), (800_000, 0));
+        db.flush_batch(&b, 500).unwrap();
+
+        let alerts1 = evaluate_alerts(&db, now, 0).unwrap();
+        let plan1: Vec<_> = alerts1.iter().filter(|a| a.kind == "data-plan").collect();
+        assert_eq!(plan1.len(), 1);
+        assert_eq!(plan1[0].severity, "warning");
+        assert!(plan1[0].title.contains("75%"));
+
+        // Re-evaluating at 80% does not duplicate the 75% alert.
+        let alerts2 = evaluate_alerts(&db, now + 30, 0).unwrap();
+        assert!(!alerts2.iter().any(|a| a.kind == "data-plan"));
+
+        // Crossing 100% fires the high-severity limit alert.
+        let mut b2 = FlushBatch::default();
+        b2.apps.insert(
+            "C:\\browser.exe".to_string(),
+            AppBatchEntry {
+                name: "browser.exe".to_string(),
+                sha256: None,
+                first_seen: now - 120,
+                last_seen: now + 60,
+            },
+        );
+        b2.usage_1m
+            .insert(("C:\\browser.exe".to_string(), ((now + 60) / 60) * 60), (250_000, 0));
+        db.flush_batch(&b2, 500).unwrap();
+
+        let alerts3 = evaluate_alerts(&db, now + 60, 0).unwrap();
+        let plan3: Vec<_> = alerts3.iter().filter(|a| a.kind == "data-plan").collect();
+        assert_eq!(plan3.len(), 1);
+        assert_eq!(plan3[0].severity, "high");
+        assert!(plan3[0].title.contains("limit reached"));
     }
 }

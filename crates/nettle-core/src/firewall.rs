@@ -9,8 +9,15 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::ThreadId;
 
 use serde::{Deserialize, Serialize};
-use windows::core::{BSTR, Interface, VARIANT};
-use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::core::{BSTR, Interface, PWSTR, VARIANT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR, VARIANT_FALSE, VARIANT_TRUE,
+};
+use windows::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, SetTcpEntry, MIB_TCPROW_LH, MIB_TCPROW_OWNER_PID,
+    MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_DELETE_TCB, MIB_TCP_STATE_LISTEN,
+    TCP_TABLE_OWNER_PID_ALL,
+};
 use windows::Win32::NetworkManagement::WindowsFirewall::{
     INetFwPolicy2, INetFwProducts, INetFwRule, INetFwRules, NetFwPolicy2, NetFwProducts, NetFwRule,
     NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY,
@@ -18,10 +25,17 @@ use windows::Win32::NetworkManagement::WindowsFirewall::{
     NET_FW_PROFILE2_ALL, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
     NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
 };
+use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Ole::IEnumVARIANT;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::storage::{Database, FwRuleRow};
 
@@ -849,6 +863,356 @@ impl FirewallManager {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseConnectionsReport {
+    pub matched_pids: usize,
+    pub attempted: usize,
+    pub closed: usize,
+    pub failed: usize,
+}
+
+fn normalize_exe_path(path: &str) -> String {
+    path.trim().trim_start_matches(r"\\?\").to_ascii_lowercase()
+}
+
+fn find_pids_for_exe(exe_path: &str) -> Result<HashSet<u32>, FwError> {
+    let target = normalize_exe_path(exe_path);
+    if target.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let mut pids = HashSet::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            .map_err(|e| FwError(format!("CreateToolhelp32Snapshot failed: {e}")))?;
+
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let pid = entry.th32ProcessID;
+                if pid > 4 {
+                    if let Ok(proc_handle) =
+                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                    {
+                        let mut buf = [0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        if QueryFullProcessImageNameW(
+                            proc_handle,
+                            PROCESS_NAME_WIN32,
+                            PWSTR(buf.as_mut_ptr()),
+                            &mut len,
+                        )
+                        .is_ok()
+                        {
+                            let path = String::from_utf16_lossy(&buf[..len as usize]);
+                            if normalize_exe_path(&path) == target {
+                                pids.insert(pid);
+                            }
+                        }
+                        let _ = CloseHandle(proc_handle);
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+
+        let _ = CloseHandle(snapshot);
+    }
+
+    Ok(pids)
+}
+
+/// Closes active IPv4 TCP connections owned by running processes matching `exe_path`
+/// via `GetExtendedTcpTable` + `SetTcpEntry(MIB_TCP_STATE_DELETE_TCB)`.
+///
+/// Note: Windows `SetTcpEntry` only supports IPv4 TCP and requires Administrator / LocalSystem
+/// privileges; UDP/QUIC sockets and IPv6 TCP flows are not terminated by this API.
+pub fn close_connections_for_exe(exe_path: &str) -> Result<CloseConnectionsReport, FwError> {
+    let pids = find_pids_for_exe(exe_path)?;
+    if pids.is_empty() {
+        return Ok(CloseConnectionsReport::default());
+    }
+
+    let mut report = CloseConnectionsReport {
+        matched_pids: pids.len(),
+        ..Default::default()
+    };
+
+    unsafe {
+        let mut size: u32 = 0;
+        let first_err = GetExtendedTcpTable(
+            None,
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        );
+        if first_err != ERROR_INSUFFICIENT_BUFFER.0 && first_err != NO_ERROR.0 {
+            return Err(FwError(format!(
+                "GetExtendedTcpTable size query failed: win32={first_err}"
+            )));
+        }
+        if size == 0 {
+            return Ok(report);
+        }
+
+        let mut buf = vec![0u8; size as usize];
+        let err = GetExtendedTcpTable(
+            Some(buf.as_mut_ptr().cast()),
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        );
+        if err != NO_ERROR.0 {
+            return Err(FwError(format!(
+                "GetExtendedTcpTable failed: win32={err}"
+            )));
+        }
+
+        let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+        let rows_ptr = table.table.as_ptr();
+        let rows: &[MIB_TCPROW_OWNER_PID] =
+            std::slice::from_raw_parts(rows_ptr, table.dwNumEntries as usize);
+
+        for row in rows {
+            if !pids.contains(&row.dwOwningPid) {
+                continue;
+            }
+            if row.dwState == MIB_TCP_STATE_LISTEN.0 as u32
+                || row.dwState == MIB_TCP_STATE_DELETE_TCB.0 as u32
+            {
+                continue;
+            }
+
+            report.attempted += 1;
+            let mut tcp_row = MIB_TCPROW_LH::default();
+            tcp_row.Anonymous.dwState = MIB_TCP_STATE_DELETE_TCB.0 as u32;
+            tcp_row.dwLocalAddr = row.dwLocalAddr;
+            tcp_row.dwLocalPort = row.dwLocalPort;
+            tcp_row.dwRemoteAddr = row.dwRemoteAddr;
+            tcp_row.dwRemotePort = row.dwRemotePort;
+
+            let rc = SetTcpEntry(&tcp_row);
+            if rc == NO_ERROR.0 {
+                report.closed += 1;
+            } else {
+                report.failed += 1;
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelatedAppExe {
+    pub app_id: Option<i64>,
+    pub name: String,
+    pub exe_path: String,
+    pub reason: String,
+}
+
+fn app_install_root(exe_path: &str) -> Option<String> {
+    let norm = normalize_exe_path(exe_path);
+    let path = Path::new(&norm);
+    let parent = path.parent()?;
+    let parent_str = parent.to_string_lossy().replace('/', "\\");
+    let parts: Vec<&str> = parent_str.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+
+    // Never group unrelated apps inside shared system/user drop folders.
+    let last = *parts.last()?;
+    if matches!(
+        last,
+        "windows"
+            | "system32"
+            | "syswow64"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "downloads"
+            | "desktop"
+            | "documents"
+            | "temp"
+            | "tmp"
+            | "local"
+            | "roaming"
+            | "programs"
+    ) {
+        return None;
+    }
+
+    // For standard install roots (e.g. C:\Program Files (x86)\Steam\bin\...\x.exe),
+    // return the top-level app directory (`c:\program files (x86)\steam`).
+    let root_len = if parts.len() >= 3 && matches!(parts[1], "program files" | "program files (x86)")
+    {
+        3
+    } else if parts.len() >= 6
+        && parts[1] == "users"
+        && parts[3] == "appdata"
+        && parts[4] == "local"
+        && parts[5] == "programs"
+        && parts.len() >= 7
+    {
+        7
+    } else if parts.len() >= 5
+        && parts[1] == "users"
+        && parts[3] == "appdata"
+        && matches!(parts[4], "local" | "roaming")
+    {
+        6
+    } else {
+        parts.len()
+    };
+
+    Some(parts[..root_len.min(parts.len())].join("\\"))
+}
+
+/// Discovers related helper/child executables for `exe_path` using:
+/// 1. Live descendant processes via ToolHelp (`th32ParentProcessID`), and
+/// 2. Known apps in `known_apps` sharing the same dedicated app install folder.
+pub fn find_related_exes(
+    exe_path: &str,
+    known_apps: &[(i64, String, String)],
+    install_dir: Option<&Path>,
+) -> Vec<RelatedAppExe> {
+    let target_norm = normalize_exe_path(exe_path);
+    if target_norm.is_empty() {
+        return Vec::new();
+    }
+
+    let mut known_by_norm: HashMap<String, (i64, String, String)> = HashMap::new();
+    for (id, name, path) in known_apps {
+        known_by_norm.insert(normalize_exe_path(path), (*id, name.clone(), path.clone()));
+    }
+
+    let mut found: HashMap<String, RelatedAppExe> = HashMap::new();
+
+    // 1. Live child / descendant processes
+    unsafe {
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut procs: Vec<(u32, u32, Option<String>)> = Vec::new();
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    let pid = entry.th32ProcessID;
+                    let ppid = entry.th32ParentProcessID;
+                    let mut p_exe = None;
+                    if pid > 4 {
+                        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                            let mut buf = [0u16; 1024];
+                            let mut len = buf.len() as u32;
+                            if QueryFullProcessImageNameW(
+                                h,
+                                PROCESS_NAME_WIN32,
+                                PWSTR(buf.as_mut_ptr()),
+                                &mut len,
+                            )
+                            .is_ok()
+                            {
+                                p_exe = Some(String::from_utf16_lossy(&buf[..len as usize]));
+                            }
+                            let _ = CloseHandle(h);
+                        }
+                    }
+                    procs.push((pid, ppid, p_exe));
+                    if Process32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+
+            let mut frontier: HashSet<u32> = procs
+                .iter()
+                .filter_map(|(pid, _, p)| {
+                    p.as_ref()
+                        .filter(|s| normalize_exe_path(s) == target_norm)
+                        .map(|_| *pid)
+                })
+                .collect();
+            let mut visited_pids = frontier.clone();
+
+            for _ in 0..4 {
+                let mut next = HashSet::new();
+                for (pid, ppid, p_exe) in &procs {
+                    if frontier.contains(ppid) && visited_pids.insert(*pid) {
+                        next.insert(*pid);
+                        if let Some(raw_exe) = p_exe {
+                            let norm = normalize_exe_path(raw_exe);
+                            if norm != target_norm
+                                && validate_blockable_app(raw_exe, install_dir).is_ok()
+                            {
+                                let (app_id, name, canon_path) =
+                                    if let Some((id, kname, kpath)) = known_by_norm.get(&norm) {
+                                        (Some(*id), kname.clone(), kpath.clone())
+                                    } else {
+                                        let fname = Path::new(raw_exe)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| raw_exe.clone());
+                                        (None, fname, raw_exe.clone())
+                                    };
+                                found.entry(norm).or_insert(RelatedAppExe {
+                                    app_id,
+                                    name,
+                                    exe_path: canon_path,
+                                    reason: "child_process".to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+        }
+    }
+
+    // 2. Known apps sharing the same dedicated install directory (e.g. Steam\bin\...\steamwebhelper.exe)
+    if let Some(root) = app_install_root(exe_path) {
+        let prefix = format!("{root}\\");
+        for (norm, (id, name, path)) in &known_by_norm {
+            if norm == &target_norm {
+                continue;
+            }
+            if norm.starts_with(&prefix) && validate_blockable_app(path, install_dir).is_ok() {
+                found.entry(norm.clone()).or_insert_with(|| RelatedAppExe {
+                    app_id: Some(*id),
+                    name: name.clone(),
+                    exe_path: path.clone(),
+                    reason: "same_folder".to_string(),
+                });
+            }
+        }
+    }
+
+    let mut out: Vec<RelatedAppExe> = found.into_values().collect();
+    out.sort_by(|a, b| {
+        let rank = |r: &str| if r == "child_process" { 0 } else { 1 };
+        rank(&a.reason)
+            .cmp(&rank(&b.reason))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1015,5 +1379,67 @@ mod tests {
         assert!(backend.exists(&spec.win_rule_name).unwrap());
         backend.remove(&spec.win_rule_name).unwrap();
         assert!(!backend.exists(&spec.win_rule_name).unwrap());
+    }
+
+    #[test]
+    fn close_connections_for_exe_finds_and_attempts_live_tcp_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || listener.accept().unwrap());
+
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        let (_accepted, _) = server.join().unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let report = close_connections_for_exe(&exe.to_string_lossy()).unwrap();
+
+        assert!(report.matched_pids >= 1);
+        assert!(report.attempted >= 2);
+        // SetTcpEntry requires Administrator/LocalSystem: when elevated, connections close;
+        // when non-elevated, attempts are counted in `failed` without panicking.
+        assert_eq!(report.closed + report.failed, report.attempted);
+        drop(client);
+    }
+
+    #[test]
+    fn find_related_exes_matches_same_app_folder_and_skips_shared_dirs() {
+        let known = vec![
+            (
+                1,
+                "SampleApp".to_string(),
+                r"C:\Program Files (x86)\NettleSampleApp\sample.exe".to_string(),
+            ),
+            (
+                2,
+                "SampleApp WebHelper".to_string(),
+                r"C:\Program Files (x86)\NettleSampleApp\bin\cef\cef.win7x64\helper.exe".to_string(),
+            ),
+            (
+                3,
+                "Google Chrome".to_string(),
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+            ),
+            (
+                4,
+                "Random Tool".to_string(),
+                r"C:\Users\admin\Downloads\tool.exe".to_string(),
+            ),
+            (
+                5,
+                "Other Download".to_string(),
+                r"C:\Users\admin\Downloads\other.exe".to_string(),
+            ),
+        ];
+
+        let related_sample =
+            find_related_exes(r"C:\Program Files (x86)\NettleSampleApp\sample.exe", &known, None);
+        assert_eq!(related_sample.len(), 1);
+        assert_eq!(related_sample[0].app_id, Some(2));
+        assert_eq!(related_sample[0].reason, "same_folder");
+
+        // Shared Downloads folder must never group unrelated tools together.
+        let related_dl =
+            find_related_exes(r"C:\Users\admin\Downloads\tool.exe", &known, None);
+        assert!(related_dl.is_empty());
     }
 }

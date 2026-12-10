@@ -18,21 +18,16 @@ pub enum ThemeMode {
     System,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AccentColor {
+    #[default]
     Emerald,
     Ocean,
     Indigo,
     Teal,
     Amber,
     Rose,
-}
-
-impl Default for AccentColor {
-    fn default() -> Self {
-        Self::Emerald
-    }
 }
 
 fn default_true() -> bool {

@@ -499,6 +499,50 @@ pub fn demo_save_alert_settings(s: AlertSettings) {
     *demo_alert_settings_store().lock().unwrap() = s;
 }
 
+fn demo_data_plan_store() -> &'static Mutex<crate::service_client::DataPlanConfig> {
+    static STORE: OnceLock<Mutex<crate::service_client::DataPlanConfig>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(crate::service_client::DataPlanConfig::default()))
+}
+
+pub fn demo_data_plan() -> crate::service_client::DataPlanStatus {
+    let cfg = demo_data_plan_store().lock().unwrap().clone();
+    let now = now_secs();
+    let used = 42_500_000_000u64.saturating_add(cfg.offset_bytes);
+    let rem = cfg.limit_bytes.saturating_sub(used);
+    let over = used.saturating_sub(cfg.limit_bytes);
+    let pct = if cfg.limit_bytes > 0 {
+        (used as f64 / cfg.limit_bytes as f64) * 100.0
+    } else {
+        0.0
+    };
+    crate::service_client::DataPlanStatus {
+        config: cfg,
+        cycle_start_ts: now - 10 * 86400,
+        cycle_end_ts: Some(now + 20 * 86400),
+        bytes_down: 38_000_000_000,
+        bytes_up: 4_500_000_000,
+        used_bytes: used,
+        remaining_bytes: rem,
+        overage_bytes: over,
+        used_pct: pct,
+    }
+}
+
+pub fn demo_save_data_plan(
+    cfg: crate::service_client::DataPlanConfig,
+) -> crate::service_client::DataPlanStatus {
+    *demo_data_plan_store().lock().unwrap() = cfg;
+    demo_data_plan()
+}
+
+pub fn demo_reset_data_plan() -> crate::service_client::DataPlanStatus {
+    let mut g = demo_data_plan_store().lock().unwrap();
+    g.custom_start_ts = now_secs();
+    g.offset_bytes = 0;
+    drop(g);
+    demo_data_plan()
+}
+
 pub fn demo_away_summary() -> AwaySummary {
     let now = now_secs();
     AwaySummary {

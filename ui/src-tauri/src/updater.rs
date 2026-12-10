@@ -5,7 +5,6 @@
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -176,7 +175,7 @@ fn emit_progress(app: &AppHandle, stage: &str, downloaded: u64, total: Option<u6
     );
 }
 
-fn launch_installer_elevated(path: &PathBuf) -> Result<(), String> {
+fn launch_installer_elevated(path: &std::path::Path) -> Result<(), String> {
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }

@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
-use maxminddb::{geoip2, Reader};
+use maxminddb::{geoip2, Mmap, Reader};
 use serde::Serialize;
 
 pub const CITY_DB_FILENAME: &str = "dbip-city-lite.mmdb";
@@ -39,8 +39,8 @@ pub fn default_geo_dir() -> PathBuf {
 }
 
 pub struct GeoIpReader {
-    city: Option<Reader<Vec<u8>>>,
-    asn: Option<Reader<Vec<u8>>>,
+    city: Option<Reader<Mmap>>,
+    asn: Option<Reader<Mmap>>,
 }
 
 impl GeoIpReader {
@@ -52,14 +52,18 @@ impl GeoIpReader {
     }
 
     pub fn open_dir(dir: &Path) -> Self {
-        let city = Reader::open_readfile(dir.join(CITY_DB_FILENAME)).ok();
-        let asn = Reader::open_readfile(dir.join(ASN_DB_FILENAME)).ok();
+        // SAFETY: MMDB files are only replaced via atomic temp-file swap when reloading.
+        let city = unsafe { Reader::open_mmap(dir.join(CITY_DB_FILENAME)) }.ok();
+        let asn = unsafe { Reader::open_mmap(dir.join(ASN_DB_FILENAME)) }.ok();
         Self { city, asn }
     }
 
     pub fn reload(&mut self, dir: &Path) {
-        self.city = Reader::open_readfile(dir.join(CITY_DB_FILENAME)).ok();
-        self.asn = Reader::open_readfile(dir.join(ASN_DB_FILENAME)).ok();
+        self.city = None;
+        self.asn = None;
+        // SAFETY: MMDB files are only replaced via atomic temp-file swap when reloading.
+        self.city = unsafe { Reader::open_mmap(dir.join(CITY_DB_FILENAME)) }.ok();
+        self.asn = unsafe { Reader::open_mmap(dir.join(ASN_DB_FILENAME)) }.ok();
     }
 
     pub fn lookup(&self, ip: IpAddr) -> GeoIpInfo {

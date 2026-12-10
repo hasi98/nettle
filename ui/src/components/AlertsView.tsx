@@ -18,7 +18,7 @@ import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import { CountryFlag } from "./CountryFlag";
 
-type FilterChip = "all" | "unread" | "first-app" | "spike" | "new-hosts";
+type FilterChip = "all" | "unread" | "first-app" | "spike" | "new-hosts" | "data-plan";
 
 const CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: "all", label: "All" },
@@ -26,6 +26,7 @@ const CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: "first-app", label: "New apps" },
   { id: "spike", label: "Spikes" },
   { id: "new-hosts", label: "New hosts" },
+  { id: "data-plan", label: "Data plan" },
 ];
 
 interface ParsedAlertData {
@@ -53,6 +54,8 @@ function kindLabel(kind: AlertKind): string {
       return "Bandwidth spike";
     case "new-hosts":
       return "New destinations";
+    case "data-plan":
+      return "Data plan limit";
   }
 }
 
@@ -228,7 +231,7 @@ export function AlertsView({
     const q = search.trim().toLowerCase();
     return list.filter((a) => {
       if (filter === "unread" && a.read_at !== null) return false;
-      if ((filter === "first-app" || filter === "spike" || filter === "new-hosts") && a.kind !== filter) {
+      if ((filter === "first-app" || filter === "spike" || filter === "new-hosts" || filter === "data-plan") && a.kind !== filter) {
         return false;
       }
       if (!q) return true;
@@ -634,28 +637,43 @@ export function AlertsView({
 
       {blockPrompt && (
         <BlockConfirmModal
+          appId={blockPrompt.appId}
           appName={blockPrompt.appName}
           exePath={blockPrompt.exePath}
           initialDirection={blockPrompt.direction}
           onCancel={() => setBlockPrompt(null)}
-          onConfirm={async (direction, duration) => {
-            if (direction === "out" || direction === "both") {
-              await invoke("create_firewall_rule", {
-                appId: blockPrompt.appId,
-                direction: "out",
-                action: "block",
-                duration,
-                source: "alert",
-              });
-            }
-            if (direction === "in" || direction === "both") {
-              await invoke("create_firewall_rule", {
-                appId: blockPrompt.appId,
-                direction: "in",
-                action: "block",
-                duration,
-                source: "alert",
-              });
+          onConfirm={async (direction, duration, selectedHelpers) => {
+            const targets: Array<{ appId: number; exePath: string | null; appName: string | null }> = [
+              { appId: blockPrompt.appId, exePath: null, appName: null },
+              ...selectedHelpers.map((h) => ({
+                appId: h.app_id ?? 0,
+                exePath: h.exe_path,
+                appName: h.name,
+              })),
+            ];
+            for (const target of targets) {
+              if (direction === "out" || direction === "both") {
+                await invoke("create_firewall_rule", {
+                  appId: target.appId,
+                  exePath: target.exePath,
+                  appName: target.appName,
+                  direction: "out",
+                  action: "block",
+                  duration,
+                  source: "alert",
+                });
+              }
+              if (direction === "in" || direction === "both") {
+                await invoke("create_firewall_rule", {
+                  appId: target.appId,
+                  exePath: target.exePath,
+                  appName: target.appName,
+                  direction: "in",
+                  action: "block",
+                  duration,
+                  source: "alert",
+                });
+              }
             }
             setBlockPrompt(null);
             onFirewallChanged();

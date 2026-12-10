@@ -3,17 +3,17 @@
 import type { AppUsageSeries } from "../types";
 
 export const MUTED_APP_PALETTE = [
-  "#6C8799", // soft blue-gray
-  "#C0835C", // dusty orange
-  "#9989B5", // muted purple
-  "#6F9E84", // sage green
-  "#B58E65", // warm ochre
-  "#7B96A8", // slate blue
-  "#A87C8F", // dusty rose
-  "#879E7B", // muted olive
+  "#2F80ED", // vivid azure
+  "#10B981", // crisp emerald
+  "#F97316", // bright coral
+  "#8B5CF6", // vibrant violet
+  "#06B6D4", // electric cyan
+  "#EC4899", // vivid magenta
+  "#EAB308", // bright gold
+  "#14B8A6", // clean teal
 ] as const;
 
-export const OTHER_SERIES_COLOR = "#8C9196";
+export const OTHER_SERIES_COLOR = "#7A869A";
 
 export function resolutionToSeconds(resolution: string | undefined): number {
   switch (resolution) {

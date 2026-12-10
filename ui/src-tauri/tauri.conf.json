@@ -20,34 +20,6 @@
         "maximizable": false,
         "decorations": false,
         "shadow": true
-      },
-      {
-        "label": "tray-popup",
-        "title": "Nettle",
-        "url": "index.html?view=tray",
-        "width": 320,
-        "height": 220,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "visible": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true
-      },
-      {
-        "label": "alert-toast",
-        "title": "Nettle Alert",
-        "url": "index.html?view=toast",
-        "width": 360,
-        "height": 96,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "visible": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true,
-        "focusable": false,
-        "shadow": false
       }
     ],
     "security": {

@@ -151,7 +151,7 @@ export interface UpdateProgressEvent {
   percent: number | null;
 }
 
-export type AlertKind = "first-app" | "new-hosts" | "spike";
+export type AlertKind = "first-app" | "new-hosts" | "spike" | "data-plan";
 export type AlertSeverity = "info" | "warning" | "high";
 
 export interface AlertRow {
@@ -181,9 +181,11 @@ export interface AlertSettings {
   history_first_app: boolean;
   history_new_hosts: boolean;
   history_spike: boolean;
+  history_data_plan: boolean;
   toast_first_app: boolean;
   toast_new_hosts: boolean;
   toast_spike: boolean;
+  toast_data_plan: boolean;
   first_app_min_bytes: number;
   first_app_debounce_secs: number;
   new_host_baseline_days: number;
@@ -192,6 +194,34 @@ export interface AlertSettings {
   spike_min_down_bytes: number;
   spike_min_up_bytes: number;
   spike_min_history_days: number;
+}
+
+export type DataPlanCycle = "daily" | "weekly" | "monthly" | "custom";
+
+export interface DataPlanConfig {
+  enabled: boolean;
+  limit_bytes: number;
+  cycle: DataPlanCycle;
+  reset_day: number;
+  custom_start_ts: number;
+  offset_bytes: number;
+  warn_pct_1: number;
+  warn_pct_2: number;
+  warn_at_100: boolean;
+  exclude_lan: boolean;
+  updated_at: number;
+}
+
+export interface DataPlanStatus {
+  config: DataPlanConfig;
+  cycle_start_ts: number;
+  cycle_end_ts: number | null;
+  bytes_down: number;
+  bytes_up: number;
+  used_bytes: number;
+  remaining_bytes: number;
+  overage_bytes: number;
+  used_pct: number;
 }
 
 export interface AppAlertPrefRow {

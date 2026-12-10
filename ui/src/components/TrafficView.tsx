@@ -5,7 +5,7 @@ import * as echarts from "echarts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { feature } from "topojson-client";
 import worldAtlas from "world-atlas/countries-110m.json";
-import type { AlertRow, AppSummary, GroupRow, LiveTick, UsageResponse } from "../types";
+import type { AlertRow, AppSummary, DataPlanStatus, GroupRow, LiveTick, UsageResponse } from "../types";
 import {
   appColor,
   buildTop5PlusOther,
@@ -164,10 +164,12 @@ function formatXAxisTick(ms: number, range: TimeRangeKey): string {
 
 function BreakdownColumn({
   title,
+  subtitle,
   items,
   emptyText,
 }: {
   title: string;
+  subtitle?: string;
   items: Array<{
     key: string;
     label: string;
@@ -186,12 +188,23 @@ function BreakdownColumn({
 
   return (
     <div className="flex flex-col min-w-0 h-full overflow-hidden">
-      <h3
-        className="shrink-0 text-[11px] font-medium px-4 pt-2.5 pb-1.5"
-        style={{ color: "var(--text-secondary)" }}
-      >
-        {title}
-      </h3>
+      <div className="shrink-0 px-4 pt-2.5 pb-1.5 flex items-baseline justify-between gap-2">
+        <h3
+          className="text-[11px] font-medium"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {title}
+        </h3>
+        {subtitle && (
+          <span
+            className="text-[9px] truncate"
+            style={{ color: "var(--text-secondary)", opacity: 0.75 }}
+            title="Connections are stored as daily totals; values reflect today's total for hosts active in this window."
+          >
+            {subtitle}
+          </span>
+        )}
+      </div>
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2.5">
         {items.length === 0 ? (
           <p className="text-[11px] px-1" style={{ color: "var(--text-secondary)" }}>
@@ -266,6 +279,8 @@ export function TrafficView({
   paused,
   connected,
   themeKey,
+  dataPlanVersion = 0,
+  onOpenDataPlanSettings,
   onSelectApp,
   onSelectAlert,
 }: {
@@ -275,6 +290,8 @@ export function TrafficView({
   paused: boolean;
   connected: boolean;
   themeKey: string;
+  dataPlanVersion?: number;
+  onOpenDataPlanSettings?: () => void;
   onSelectApp: (app: AppSummary) => void;
   onSelectAlert: (alertId: number) => void;
 }) {
@@ -301,6 +318,7 @@ export function TrafficView({
   const [histUsage, setHistUsage] = useState<UsageResponse | null>(null);
   const [topCountries, setTopCountries] = useState<GroupRow[]>([]);
   const [topNetworks, setTopNetworks] = useState<GroupRow[]>([]);
+  const [dataPlan, setDataPlan] = useState<DataPlanStatus | null>(null);
 
   const chartEl = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
@@ -371,6 +389,24 @@ export function TrafficView({
     }, 10000);
     return () => clearInterval(interval);
   }, [loadUsage, range, filterAppId, connected, paused]);
+
+  useEffect(() => {
+    if (!connected) return;
+    let cancelled = false;
+    const fetchPlan = () => {
+      invoke<DataPlanStatus>("get_data_plan")
+        .then((dp) => {
+          if (!cancelled) setDataPlan(dp);
+        })
+        .catch(() => {});
+    };
+    fetchPlan();
+    const interval = setInterval(fetchPlan, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [connected, dataPlanVersion]);
 
   useEffect(() => {
     if (subMode !== "usage" || !connected) return;
@@ -514,9 +550,9 @@ export function TrafficView({
       smooth: 0.35,
       stack: "total",
       showSymbol: false,
-      lineStyle: { width: 0.75, color: band.color },
+      lineStyle: { width: 1.25, color: band.color },
       itemStyle: { color: band.color },
-      areaStyle: { opacity: 0.35, color: band.color },
+      areaStyle: { opacity: 0.45, color: band.color },
       emphasis: { focus: "series" },
       data: band.points,
       ...(idx === 0 && windowAlertMarkers.length > 0
@@ -785,7 +821,7 @@ export function TrafficView({
         splitLine: { lineStyle: { color: gridColor } },
       },
       series: [
-        { name: "Download", type: "bar", stack: "day", itemStyle: { color: "#6C8799" }, data: dailyTotals.map((d) => d.down) },
+        { name: "Download", type: "bar", stack: "day", itemStyle: { color: "#2F80ED" }, data: dailyTotals.map((d) => d.down) },
         { name: "Upload", type: "bar", stack: "day", itemStyle: { color: accent }, data: dailyTotals.map((d) => d.up) },
       ],
     });
@@ -1077,6 +1113,7 @@ export function TrafficView({
             />
             <BreakdownColumn
               title="Hosts"
+              subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
               items={hostGroups.map((g) => ({
                 key: g.key,
                 label: g.label,
@@ -1088,21 +1125,23 @@ export function TrafficView({
             />
             <BreakdownColumn
               title="Traffic Type"
+              subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
               items={portGroups.map((g) => ({
                 key: g.key,
                 label: g.label,
                 bytes: g.bytes_down + g.bytes_up,
-                color: "#C0835C",
+                color: "#F97316",
               }))}
               emptyText="No ports recorded."
             />
             <BreakdownColumn
               title="Countries"
+              subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
               items={countryGroups.map((g) => ({
                 key: g.key,
                 label: countryDisplayName(g.country_code ?? g.key),
                 bytes: g.bytes_down + g.bytes_up,
-                color: "#6C8799",
+                color: "#2F80ED",
                 icon: <CountryFlag code={g.country_code ?? g.key} showCode={false} />,
               }))}
               emptyText="No country data."
@@ -1116,7 +1155,9 @@ export function TrafficView({
             {countryGroups.length > 0 && (
               <div className="absolute left-3 bottom-3 glass-card rounded-md px-3 py-2 text-[11px] flex flex-col gap-1 min-w-[190px] max-w-[230px]">
                 <span className="text-[10px] font-semibold" style={{ color: "var(--text-secondary)" }}>
-                  Top Regions ({RANGES.find((r) => r.key === range)?.label})
+                  {range === "5m" || range === "1h"
+                    ? `Top Regions (Today · active in ${RANGES.find((r) => r.key === range)?.label})`
+                    : `Top Regions (${RANGES.find((r) => r.key === range)?.label})`}
                 </span>
                 {countryGroups.slice(0, 5).map((g) => (
                   <div key={g.key} className="flex items-center justify-between gap-2">
@@ -1283,8 +1324,8 @@ export function TrafficView({
             <span
               className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
               style={{
-                backgroundColor: "color-mix(in srgb, #C0835C 20%, transparent)",
-                color: "#C0835C",
+                backgroundColor: "color-mix(in srgb, #F97316 20%, transparent)",
+                color: "#F97316",
               }}
             >
               ↑
@@ -1315,8 +1356,35 @@ export function TrafficView({
             style={{ backgroundColor: "var(--glass-subtle-bg)" }}
           >
             <div className="h-full" style={{ width: `${downRatioPct}%`, backgroundColor: "var(--accent)" }} />
-            <div className="h-full" style={{ width: `${100 - downRatioPct}%`, backgroundColor: "#C0835C" }} />
+            <div className="h-full" style={{ width: `${100 - downRatioPct}%`, backgroundColor: "#F97316" }} />
           </div>
+          {dataPlan?.config.enabled && (
+            <button
+              type="button"
+              onClick={onOpenDataPlanSettings}
+              title="Click to configure Data Plan"
+              className="w-full flex items-center justify-between gap-2 text-[10px] hover:opacity-90 cursor-pointer"
+            >
+              <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                Plan: {formatBytes(dataPlan.used_bytes)} / {formatBytes(dataPlan.config.limit_bytes)}
+              </span>
+              <span
+                className="tabular-nums font-semibold shrink-0"
+                style={{
+                  color:
+                    dataPlan.used_pct >= 100
+                      ? "var(--status-err)"
+                      : dataPlan.used_pct >= dataPlan.config.warn_pct_1
+                        ? "var(--status-warn)"
+                        : "var(--accent-text)",
+                }}
+              >
+                {dataPlan.overage_bytes > 0
+                  ? `Over ${formatBytes(dataPlan.overage_bytes)}`
+                  : `${formatBytes(dataPlan.remaining_bytes)} left`}
+              </span>
+            </button>
+          )}
         </div>
       </footer>
     </div>

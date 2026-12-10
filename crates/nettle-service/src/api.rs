@@ -19,16 +19,16 @@ use axum::{Json, Router};
 use nettle_core::app_id::AppIdentifier;
 use nettle_core::dns::DnsMap;
 use nettle_core::firewall::{
-    testing_rule_ttl_secs, validate_blockable_app, FirewallManager, FwRuleSpec,
-    NETTLE_RULE_GROUP,
+    close_connections_for_exe, find_related_exes, testing_rule_ttl_secs, validate_blockable_app,
+    CloseConnectionsReport, FirewallManager, FwRuleSpec, RelatedAppExe, NETTLE_RULE_GROUP,
 };
 use nettle_core::geoip::{GeoIpReader, GeoIpStatus};
 use nettle_core::rdns::ReverseDnsWorker;
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
 use nettle_core::storage::{
     local_midnight_utc, local_tz_offset_secs, AlertQuery, AlertRow, AlertSettings, AppDomainRow,
-    AppUsageSeries, AwaySummary, ConnectionRow, Database, FwRuleRow, GroupBy, GroupRow,
-    UsageQueryError, UsageResolution,
+    AppUsageSeries, AwaySummary, ConnectionRow, DataPlanConfig, Database, FwRuleRow, GroupBy,
+    GroupRow, UsageQueryError, UsageResolution,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -286,6 +286,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/status", get(get_status))
         .route("/v1/apps", get(get_apps))
         .route("/v1/apps/{id}/domains", get(get_app_domains))
+        .route("/v1/apps/{id}/related", get(get_app_related))
         .route("/v1/usage", get(get_usage))
         .route("/v1/connections", get(get_connections))
         .route("/v1/groups", get(get_groups))
@@ -301,6 +302,8 @@ pub fn build_router(state: ApiState) -> Router {
             "/v1/alerts/settings",
             get(get_alert_settings).put(put_alert_settings),
         )
+        .route("/v1/data-plan", get(get_data_plan).put(put_data_plan))
+        .route("/v1/data-plan/reset", post(post_data_plan_reset))
         .route("/v1/alerts/learning/reset", post(post_reset_learning))
         .route("/v1/ui/seen", post(post_ui_seen))
         .route("/v1/firewall/status", get(get_firewall_status))
@@ -465,12 +468,14 @@ async fn get_usage(State(state): State<ApiState>, Query(q): Query<UsageQuery>) -
         None => UsageResolution::pick_auto(from, to),
     };
 
-    let res = state.read_db.lock().unwrap().read_usage(
+    let res = state.read_db.lock().unwrap().read_usage_with_live(
         from,
         to,
         resolution,
         q.app_id,
         MAX_USAGE_POINTS,
+        now,
+        local_tz_offset_secs(),
     );
 
     match res {
@@ -906,6 +911,90 @@ async fn get_firewall_status(State(state): State<ApiState>) -> Response {
     }
 }
 
+async fn get_data_plan(State(state): State<ApiState>) -> Response {
+    let now = now_utc_secs();
+    let tz = local_tz_offset_secs();
+    let db = state.read_db.lock().unwrap();
+    match db.read_data_plan_status(now, tz) {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn put_data_plan(
+    State(state): State<ApiState>,
+    Json(mut cfg): Json<DataPlanConfig>,
+) -> Response {
+    if !matches!(cfg.cycle.as_str(), "daily" | "weekly" | "monthly" | "custom") {
+        cfg.cycle = "monthly".to_string();
+    }
+    cfg.reset_day = if cfg.cycle == "weekly" {
+        cfg.reset_day % 7
+    } else {
+        cfg.reset_day.clamp(1, 31)
+    };
+    cfg.warn_pct_1 = cfg.warn_pct_1.min(99);
+    cfg.warn_pct_2 = cfg.warn_pct_2.min(99);
+    let now = now_utc_secs();
+    let tz = local_tz_offset_secs();
+    let mut wdb = state.write_db.lock().unwrap();
+    if let Err(e) = wdb.write_data_plan_config(&cfg, now) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    match wdb.read_data_plan_status(now, tz) {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn post_data_plan_reset(State(state): State<ApiState>) -> Response {
+    let now = now_utc_secs();
+    let tz = local_tz_offset_secs();
+    let mut wdb = state.write_db.lock().unwrap();
+    let mut cfg = match wdb.read_data_plan_config() {
+        Ok(c) => c,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    cfg.custom_start_ts = now;
+    cfg.offset_bytes = 0;
+    if let Err(e) = wdb.write_data_plan_config(&cfg, now) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    match wdb.read_data_plan_status(now, tz) {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_app_related(
+    State(state): State<ApiState>,
+    AxumPath(app_id): AxumPath<i64>,
+) -> Response {
+    let (target, all_apps) = {
+        let db = state.read_db.lock().unwrap();
+        let target = match db.read_app_by_id(app_id) {
+            Ok(Some(a)) => a,
+            Ok(None) => return json_error_code(StatusCode::NOT_FOUND, "app_not_found", "App not found"),
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        let all = match db.read_all_app_infos() {
+            Ok(list) => list,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        (target, all)
+    };
+    let known: Vec<(i64, String, String)> = all_apps
+        .into_iter()
+        .map(|a| (a.id, a.name, a.exe_path))
+        .collect();
+    let related: Vec<RelatedAppExe> = find_related_exes(
+        &target.exe_path,
+        &known,
+        state.fw.install_dir.as_deref(),
+    );
+    Json(serde_json::json!({ "related": related })).into_response()
+}
+
 async fn get_firewall_rules(State(state): State<ApiState>) -> Response {
     let db = state.read_db.lock().unwrap();
     match db.read_fw_rules() {
@@ -924,6 +1013,10 @@ enum RuleDuration {
 #[derive(Deserialize)]
 struct CreateRuleBody {
     app_id: i64,
+    #[serde(default)]
+    exe_path: Option<String>,
+    #[serde(default)]
+    app_name: Option<String>,
     direction: String,
     action: String,
     #[serde(default = "default_forever")]
@@ -959,13 +1052,27 @@ async fn post_firewall_rule(
         return json_error_code(StatusCode::BAD_REQUEST, "invalid_source", "source must be 'user' or 'alert'");
     }
 
-    let app_info = {
+    let now = now_utc_secs();
+    let app_info = if body.app_id > 0 {
         let db = state.read_db.lock().unwrap();
         match db.read_app_by_id(body.app_id) {
             Ok(Some(a)) => a,
             Ok(None) => return json_error_code(StatusCode::NOT_FOUND, "app_not_found", "App not found"),
             Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
+    } else if let Some(ref raw_exe) = body.exe_path {
+        let fname = std::path::Path::new(raw_exe)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| raw_exe.clone());
+        let name = body.app_name.as_deref().unwrap_or(&fname);
+        let mut wdb = state.write_db.lock().unwrap();
+        match wdb.ensure_app_for_exe(raw_exe, name, now) {
+            Ok(a) => a,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    } else {
+        return json_error_code(StatusCode::NOT_FOUND, "app_not_found", "App not found");
     };
 
     if let Err(refusal) = validate_blockable_app(&app_info.exe_path, state.fw.install_dir.as_deref()) {
@@ -982,7 +1089,6 @@ async fn post_firewall_rule(
         }
     }
 
-    let now = now_utc_secs();
     let mut expires_at = match body.duration {
         RuleDuration::Label(ref s) if s == "forever" => None,
         RuleDuration::Label(ref s) => {
@@ -1009,7 +1115,7 @@ async fn post_firewall_rule(
     let (row, created): (FwRuleRow, bool) = {
         let mut db = state.write_db.lock().unwrap();
         match db.upsert_fw_rule(
-            body.app_id,
+            app_info.id,
             &body.direction,
             &body.action,
             2_147_483_647,
@@ -1032,7 +1138,44 @@ async fn post_firewall_rule(
         return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
     }
 
-    Json(serde_json::json!({ "rule": row, "created": created })).into_response()
+    tracing::info!(
+        win_rule_name = %row.win_rule_name,
+        exe_path = %row.exe_path,
+        direction = %row.direction,
+        action = %row.action,
+        "Applied Windows Firewall rule"
+    );
+
+    let closed_connections: Option<CloseConnectionsReport> =
+        if body.action == "block" && row.enabled {
+            match close_connections_for_exe(&row.exe_path) {
+                Ok(rep) => {
+                    tracing::info!(
+                        exe_path = %row.exe_path,
+                        ?rep,
+                        "Closed existing TCP connections on block"
+                    );
+                    Some(rep)
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        exe_path = %row.exe_path,
+                        error = %err,
+                        "Failed to close existing TCP connections on block"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+    Json(serde_json::json!({
+        "rule": row,
+        "created": created,
+        "closed_connections": closed_connections,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1066,6 +1209,22 @@ async fn patch_firewall_rule(
     };
     if let Err(err) = res {
         return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
+    }
+    if body.enabled && row.action == "block" {
+        tracing::info!(
+            win_rule_name = %row.win_rule_name,
+            exe_path = %row.exe_path,
+            direction = %row.direction,
+            action = %row.action,
+            "Re-enabled Windows Firewall rule"
+        );
+        if let Ok(rep) = close_connections_for_exe(&row.exe_path) {
+            tracing::info!(
+                exe_path = %row.exe_path,
+                ?rep,
+                "Closed existing TCP connections on rule enable"
+            );
+        }
     }
     Json(serde_json::json!({ "rule": row })).into_response()
 }

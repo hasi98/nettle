@@ -51,6 +51,7 @@ function MainApp() {
   const [activeTab, setActiveTab] = useState<NavTab>("traffic");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [dataPlanVersion, setDataPlanVersion] = useState(0);
   const [selectedApp, setSelectedApp] = useState<AppSummary | null>(null);
   const [connState, setConnState] = useState<ConnectionStateEvent>({
     kind: "service_not_running",
@@ -433,6 +434,11 @@ function MainApp() {
                 paused={paused}
                 connected={connState.kind === "connected" || demoMode}
                 themeKey={themeKey}
+                dataPlanVersion={dataPlanVersion}
+                onOpenDataPlanSettings={() => {
+                  setSettingsSection("data-plan");
+                  setSettingsOpen(true);
+                }}
                 onSelectApp={handleSelectApp}
                 onSelectAlert={handleSelectAlertFromGraph}
               />
@@ -482,12 +488,16 @@ function MainApp() {
       <SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setDataPlanVersion((v) => v + 1);
+        }}
         settings={settings}
         osReduceTransparency={osReduceTransparency}
         status={status}
         availableUpdate={availableUpdate}
         onUpdateChecked={(res) => setAvailableUpdate(res.update_available ? res : null)}
+        onDataPlanChanged={() => setDataPlanVersion((v) => v + 1)}
         onUpdateSettings={handleUpdateSettings}
       />
     </div>
