@@ -68,10 +68,12 @@ jobs:
           Copy-Item $setup.FullName "release-artifacts/$($setup.Name)"
           $tag = "${{ github.ref_name }}"
           git archive --format=zip --prefix="nettle-$tag/" -o "release-artifacts/nettle-$tag-source.zip" HEAD
-          Get-ChildItem release-artifacts | ForEach-Object {
+          $files = Get-ChildItem release-artifacts -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" }
+          $lines = $files | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
-          } | Out-File -Encoding ascii "release-artifacts/SHA256SUMS.txt"
+          }
+          $lines | Out-File -Encoding ascii "release-artifacts/SHA256SUMS.txt"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2.2.2
