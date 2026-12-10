@@ -45,15 +45,15 @@ jobs:
           npm test
           npm run build
 
+      - name: Stage nettle-service sidecar
+        shell: pwsh
+        run: ./scripts/stage-sidecar.ps1
+
       - name: Verify Tauri crate
         working-directory: ui/src-tauri
         run: |
           cargo test --locked
           cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Stage nettle-service sidecar
-        shell: pwsh
-        run: ./scripts/stage-sidecar.ps1
 
       - name: Build NSIS installer (unsigned)
         working-directory: ui
