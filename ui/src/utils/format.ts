@@ -26,20 +26,42 @@ export function resolutionToSeconds(resolution: string | undefined): number {
   }
 }
 
-export function formatRate(bps: number): string {
-  if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
-  if (bps < 1024) return `${Math.round(bps)} B/s`;
-  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
-  if (bps < 1024 * 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
-  return `${(bps / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+let useBinaryUnits = false;
+
+export function setUseBinaryUnits(binary: boolean): void {
+  useBinaryUnits = Boolean(binary);
 }
 
-export function formatBytes(bytes: number): string {
+export function getUseBinaryUnits(): boolean {
+  return useBinaryUnits;
+}
+
+export function formatRate(bps: number, binary = useBinaryUnits): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
+  const base = binary ? 1024 : 1000;
+  const u1 = binary ? "KiB/s" : "KB/s";
+  const u2 = binary ? "MiB/s" : "MB/s";
+  const u3 = binary ? "GiB/s" : "GB/s";
+  const u4 = binary ? "TiB/s" : "TB/s";
+  if (bps < base) return `${Math.round(bps)} B/s`;
+  if (bps < base * base) return `${(bps / base).toFixed(1)} ${u1}`;
+  if (bps < base * base * base) return `${(bps / (base * base)).toFixed(2)} ${u2}`;
+  if (bps < base * base * base * base) return `${(bps / (base * base * base)).toFixed(2)} ${u3}`;
+  return `${(bps / (base * base * base * base)).toFixed(2)} ${u4}`;
+}
+
+export function formatBytes(bytes: number, binary = useBinaryUnits): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  const base = binary ? 1024 : 1000;
+  const u1 = binary ? "KiB" : "KB";
+  const u2 = binary ? "MiB" : "MB";
+  const u3 = binary ? "GiB" : "GB";
+  const u4 = binary ? "TiB" : "TB";
+  if (bytes < base) return `${Math.round(bytes)} B`;
+  if (bytes < base * base) return `${(bytes / base).toFixed(1)} ${u1}`;
+  if (bytes < base * base * base) return `${(bytes / (base * base)).toFixed(2)} ${u2}`;
+  if (bytes < base * base * base * base) return `${(bytes / (base * base * base)).toFixed(2)} ${u3}`;
+  return `${(bytes / (base * base * base * base)).toFixed(2)} ${u4}`;
 }
 
 export type TimeRangeKey = "5m" | "1h" | "24h" | "7d";

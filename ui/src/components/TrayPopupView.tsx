@@ -4,20 +4,34 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as echarts from "echarts";
-import type { ConnectionStateEvent, LiveTick } from "../types";
-import { formatRate } from "../utils/format";
+import type { ConnectionStateEvent, LiveTick, UiSettings } from "../types";
+import { formatRate, setUseBinaryUnits } from "../utils/format";
 import { NettleLogo } from "./NettleLogo";
 
 export function TrayPopupView() {
   const [tick, setTick] = useState<LiveTick | null>(null);
   const [connected, setConnected] = useState<boolean>(true);
   const [history, setHistory] = useState<number[]>([]);
+  const [, setBinaryUnits] = useState<boolean>(false);
   const sparkEl = useRef<HTMLDivElement | null>(null);
   const sparkRef = useRef<echarts.ECharts | null>(null);
 
   useEffect(() => {
     document.body.classList.remove("nettle-app-bg");
     document.body.classList.add("nettle-tray-bg");
+
+    invoke<UiSettings>("get_ui_settings")
+      .then((s) => {
+        const bin = Boolean(s.binary_units);
+        setUseBinaryUnits(bin);
+        setBinaryUnits(bin);
+      })
+      .catch(() => {});
+    const unlistenSettings = listen<UiSettings>("nettle:ui-settings-changed", (ev) => {
+      const bin = Boolean(ev.payload.binary_units);
+      setUseBinaryUnits(bin);
+      setBinaryUnits(bin);
+    });
 
     const unlistenTick = listen<LiveTick>("nettle:live-tick", (ev) => {
       setTick(ev.payload);
@@ -35,6 +49,7 @@ export function TrayPopupView() {
     return () => {
       unlistenTick.then((fn) => fn());
       unlistenConn.then((fn) => fn());
+      unlistenSettings.then((fn) => fn());
     };
   }, []);
 

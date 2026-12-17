@@ -7,6 +7,12 @@ Nettle itself is licensed under the GNU General Public License v3.0 or later
 This distribution incorporates or depends on the following third-party
 software and data:
 
+WinDivert 2.2.2-A (Windows x64 DLL and signed driver)
+  License: LGPL-3.0 or GPL-2.0, at your option.
+  Source: https://github.com/basil00/WinDivert/tree/v2.2.2
+  Documentation: https://reqrypt.org/windivert-doc.html
+  License text is distributed in windivert/LICENSE.txt.
+
 1. Data & Assets
 ----------------
 - DB-IP Lite (dbip-city-lite, dbip-asn-lite)

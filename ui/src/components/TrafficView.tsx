@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { sampleApps, sampleUsage } from "../sampleTraffic";
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -273,7 +274,8 @@ function BreakdownColumn({
 }
 
 export function TrafficView({
-  apps,
+  apps: realApps,
+  preview,
   latestTick,
   alerts,
   paused,
@@ -285,6 +287,7 @@ export function TrafficView({
   onSelectAlert,
 }: {
   apps: AppSummary[];
+  preview: boolean;
   latestTick: LiveTick | null;
   alerts: AlertRow[];
   paused: boolean;
@@ -301,6 +304,7 @@ export function TrafficView({
   const [filterAppId, setFilterAppId] = useState<number | "all">("all");
   const [filterOpen, setFilterOpen] = useState(false);
 
+  const apps = import.meta.env.DEV && preview ? sampleApps : realApps;
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [windowBounds, setWindowBounds] = useState<{ from: number; to: number }>(() => {
     const to = Math.floor(Date.now() / 1000);
@@ -347,6 +351,10 @@ export function TrafficView({
           : "1d";
 
     setWindowBounds({ from, to });
+    if (import.meta.env.DEV && preview) {
+      setUsage(sampleUsage(from, to, resolution, appId));
+      return;
+    }
     setLoading(true);
     try {
       const appParam = appId === "all" ? null : appId;
@@ -379,16 +387,16 @@ export function TrafficView({
     } finally {
       setLoading(false);
     }
-  }, [subMode]);
+  }, [subMode, preview]);
 
   useEffect(() => {
-    if (!connected) return;
+    if (!connected && !preview) return;
     loadUsage(range, filterAppId);
     const interval = setInterval(() => {
       if (!paused) loadUsage(range, filterAppId);
     }, 10000);
     return () => clearInterval(interval);
-  }, [loadUsage, range, filterAppId, connected, paused]);
+  }, [loadUsage, range, filterAppId, connected, paused, preview]);
 
   useEffect(() => {
     if (!connected) return;
@@ -409,9 +417,13 @@ export function TrafficView({
   }, [connected, dataPlanVersion]);
 
   useEffect(() => {
-    if (subMode !== "usage" || !connected) return;
+    if (subMode !== "usage" || (!connected && !preview)) return;
     const to = Math.floor(Date.now() / 1000);
     const from = to - usageDays * 86400;
+    if (import.meta.env.DEV && preview) {
+      setHistUsage(sampleUsage(from, to, "1d", filterAppId));
+      return;
+    }
     const appParam = filterAppId === "all" ? null : filterAppId;
     Promise.all([
       invoke<UsageResponse>("get_usage", { from, to, resolution: "1d", appId: appParam }).catch(() => null),
@@ -434,7 +446,7 @@ export function TrafficView({
       setTopCountries((c ?? []).slice(0, 10));
       setTopNetworks((n ?? []).slice(0, 10));
     });
-  }, [subMode, usageDays, filterAppId, connected]);
+  }, [subMode, usageDays, filterAppId, connected, preview]);
 
   const bucketSeconds = useMemo(
     () => resolutionToSeconds(usage?.resolution),
@@ -550,9 +562,9 @@ export function TrafficView({
       smooth: 0.35,
       stack: "total",
       showSymbol: false,
-      lineStyle: { width: 1.25, color: band.color },
+      lineStyle: { width: 1.8, color: band.color },
       itemStyle: { color: band.color },
-      areaStyle: { opacity: 0.45, color: band.color },
+      areaStyle: { opacity: 0.64, color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: band.color }, { offset: 1, color: band.color + "40" }]) },
       emphasis: { focus: "series" },
       data: band.points,
       ...(idx === 0 && windowAlertMarkers.length > 0
@@ -576,7 +588,7 @@ export function TrafficView({
           textStyle: { fontSize: 11 },
           valueFormatter: (val: unknown) => formatRate(Number(val ?? 0)),
         },
-        grid: { left: 56, right: 14, top: 14, bottom: 52 },
+        grid: { left: 8, right: 10, top: 8, bottom: 24, containLabel: true },
         xAxis: {
           type: "time",
           min: minMs,
@@ -584,7 +596,7 @@ export function TrafficView({
           minInterval: intervalMs,
           axisLabel: {
             color: axisColor,
-            fontSize: 10,
+            fontSize: 11,
             hideOverlap: true,
             formatter: (val: number) => formatXAxisTick(val, range),
           },
@@ -595,7 +607,7 @@ export function TrafficView({
           min: 0,
           axisLabel: {
             color: axisColor,
-            fontSize: 10,
+            fontSize: 11,
             formatter: (v: number) => formatRate(v),
           },
           splitLine: { lineStyle: { color: gridColor } },
@@ -603,12 +615,12 @@ export function TrafficView({
         dataZoom: [
           {
             type: "slider",
-            height: 18,
-            bottom: 6,
+            height: 12,
+            bottom: 2,
             borderColor: gridColor,
             fillerColor: `${accent}2b`,
             handleStyle: { color: accent },
-            textStyle: { color: axisColor, fontSize: 10 },
+            textStyle: { color: axisColor, fontSize: 11 },
           },
         ],
         series: seriesList,
@@ -813,11 +825,11 @@ export function TrafficView({
       xAxis: {
         type: "category",
         data: dailyTotals.map((d) => formatTimestamp(d.ts, resRange)),
-        axisLabel: { color: axisColor, fontSize: 10 },
+        axisLabel: { color: axisColor, fontSize: 11 },
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => formatBytes(v) },
+        axisLabel: { color: axisColor, fontSize: 11, formatter: (v: number) => formatBytes(v) },
         splitLine: { lineStyle: { color: gridColor } },
       },
       series: [
@@ -838,12 +850,12 @@ export function TrafficView({
           bytes,
           color: appColor(s.exe_path),
           icon: <AppIcon exePath={s.exe_path} name={s.name} size={14} />,
-          onClick: appObj ? () => onSelectApp(appObj) : undefined,
+          onClick: !preview && appObj ? () => onSelectApp(appObj) : undefined,
         };
       })
       .filter((a) => a.bytes > 0)
       .sort((a, b) => b.bytes - a.bytes);
-  }, [usage, apps, onSelectApp]);
+  }, [usage, apps, onSelectApp, preview]);
 
   const usageTopApps = useMemo(() => {
     const fromHist = (histUsage?.series ?? [])
@@ -872,15 +884,34 @@ export function TrafficView({
     [apps],
   );
 
-  const totalRangeBytes = stacked.totalDown + stacked.totalUp;
+  const history = subMode === "usage";
+  const totals = history ? dailyTotals.reduce((sum, day) => ({
+    totalDown: sum.totalDown + day.down,
+    totalUp: sum.totalUp + day.up,
+  }), { totalDown: 0, totalUp: 0 }) : stacked;
+  const totalRangeBytes = totals.totalDown + totals.totalUp;
   const downRatioPct =
-    totalRangeBytes > 0 ? Math.round((stacked.totalDown / totalRangeBytes) * 100) : 50;
+    totalRangeBytes > 0 ? Math.round((totals.totalDown / totalRangeBytes) * 100) : 0;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
-      {/* Sub-toolbar */}
+    <div className="traffic flex-1 flex flex-col min-h-0">
+      <div className="readings">
+        {(["down", "up"] as const).map(dir => {
+          const down = dir === "down";
+          const speed = preview ? apps.reduce((sum, app) => sum + (down ? app.down_bps : app.up_bps), 0)
+            : down ? latestTick?.total_down_bps : latestTick?.total_up_bps;
+          return <div className="rate" key={dir}>
+            <span aria-hidden="true">{down ? "↓" : "↑"}</span>
+            <div><small>{down ? "Download" : "Upload"}</small>
+              <strong>{(connected || preview) && speed != null ? formatRate(speed) : "—"}</strong>
+            </div>
+          </div>;
+        })}
+        <div><small>Active apps</small><strong>{connected || preview ? activeAppsCount : "—"}</strong></div>
+        <div><small>Total traffic · {history ? (histUsage?.resolution === "1h" ? "24h" : usageDays + "d") : range}</small><strong>{(history ? histUsage : usage) ? formatBytes(totalRangeBytes) : "—"}</strong></div>
+      </div>
       <div
-        className="h-10 px-4 border-b grid grid-cols-3 items-center gap-3 shrink-0 relative"
+        className="view-tools h-10 px-4 border-b grid grid-cols-3 items-center gap-3 shrink-0 relative"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
       >
         {/* Left: Filter + Direction toggle */}
@@ -989,7 +1020,7 @@ export function TrafficView({
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
               <polyline points="2 16 7 9 11 13 16 5 22 16" strokeLinejoin="round" />
-            </svg>
+            </svg><span>Graph</span>
           </button>
           <button
             type="button"
@@ -1008,7 +1039,7 @@ export function TrafficView({
               <rect x="3" y="4" width="18" height="16" rx="2" />
               <line x1="9" y1="4" x2="9" y2="20" />
               <line x1="15" y1="4" x2="15" y2="20" />
-            </svg>
+            </svg><span>Breakdown</span>
           </button>
           <button
             type="button"
@@ -1027,7 +1058,7 @@ export function TrafficView({
               <circle cx="12" cy="12" r="9" />
               <ellipse cx="12" cy="12" rx="4" ry="9" />
               <line x1="3" y1="12" x2="21" y2="12" />
-            </svg>
+            </svg><span>Map</span>
           </button>
           <button
             type="button"
@@ -1046,7 +1077,7 @@ export function TrafficView({
               <line x1="6" y1="20" x2="6" y2="12" />
               <line x1="12" y1="20" x2="12" y2="6" />
               <line x1="18" y1="20" x2="18" y2="9" />
-            </svg>
+            </svg><span>Usage</span>
           </button>
         </div>
 
@@ -1094,9 +1125,15 @@ export function TrafficView({
       </div>
 
       {/* Main Canvas */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+      <div className="traffic-canvas flex-1 min-h-0 flex flex-col overflow-hidden relative">
         {subMode === "graph" && (
-          <div className="flex-1 min-h-0 px-2 pt-1" style={{ backgroundColor: "var(--chart-surface)" }}>
+          <div className="flex-1 min-h-0 px-1 pt-0.5" style={{ backgroundColor: "var(--chart-surface)" }}>
+            {!totalRangeBytes && !loading && (
+              <div className="empty-graph">
+                <strong>{connected || preview ? "No traffic in this window" : "Waiting for the Windows service"}</strong>
+                <span>{connected || preview ? "Try a longer time range or another application." : "Live speeds and app activity will appear here when connected."}</span>
+              </div>
+            )}
             <div ref={chartEl} className="w-full h-full" />
           </div>
         )}
@@ -1257,107 +1294,19 @@ export function TrafficView({
         )}
       </div>
 
-      {/* Bottom Donut + Stat Pills Strip */}
-      <footer
-        className="h-[68px] px-5 border-t flex items-center justify-between gap-5 shrink-0"
-        style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
-      >
-        <div className="flex items-center gap-4">
-          {/* Full Donut Ring + Total Traffic */}
-          <div className="flex items-center gap-2.5 pr-2">
-            <svg viewBox="0 0 44 44" className="w-10 h-10 -rotate-90 shrink-0" aria-hidden="true">
-              <circle
-                cx="22"
-                cy="22"
-                r="16"
-                fill="none"
-                stroke="color-mix(in srgb, var(--accent) 22%, transparent)"
-                strokeWidth="5"
-              />
-              <circle
-                cx="22"
-                cy="22"
-                r="16"
-                fill="none"
-                stroke="var(--accent)"
-                strokeWidth="5"
-                strokeLinecap="round"
-                strokeDasharray="100.53"
-                strokeDashoffset={
-                  totalRangeBytes > 0
-                    ? 100.53 * (1 - Math.max(0.06, downRatioPct / 100))
-                    : 100.53
-                }
-              />
-            </svg>
-            <div className="leading-tight">
-              <div className="text-[14px] font-bold tabular-nums">
-                {formatBytes(totalRangeBytes)}
-              </div>
-              <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-                Total Traffic
-              </div>
-            </div>
-          </div>
-
-          {/* Download Stat Pill */}
-          <div className="glass-subtle rounded-lg px-3 py-1.5 flex items-center gap-2.5 min-w-[148px]">
-            <span
-              className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--accent) 18%, transparent)",
-                color: "var(--accent-text)",
-              }}
-            >
-              ↓
-            </span>
-            <div className="leading-tight tabular-nums">
-              <div className="text-[12px] font-bold">{formatBytes(stacked.totalDown)}</div>
-              <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-                Download · {formatRate(latestTick?.total_down_bps ?? 0)}
-              </div>
-            </div>
-          </div>
-
-          {/* Upload Stat Pill */}
-          <div className="glass-subtle rounded-lg px-3 py-1.5 flex items-center gap-2.5 min-w-[148px]">
-            <span
-              className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
-              style={{
-                backgroundColor: "color-mix(in srgb, #F97316 20%, transparent)",
-                color: "#F97316",
-              }}
-            >
-              ↑
-            </span>
-            <div className="leading-tight tabular-nums">
-              <div className="text-[12px] font-bold">{formatBytes(stacked.totalUp)}</div>
-              <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-                Upload · {formatRate(latestTick?.total_up_bps ?? 0)}
-              </div>
-            </div>
-          </div>
+      <footer className="traffic-key">
+        <div className="legend">
+          {subMode === "graph" && stacked.bands.map(band => (
+            <span key={band.exePath} title={band.name}><i style={{background: band.color}} />{band.name}</span>
+          ))}
+          {subMode !== "graph" && connected && <span>{apps.length} apps today</span>}
         </div>
-
-        <div className="flex-1 max-w-[330px] flex flex-col gap-1.5 text-[11px]">
-          <div className="flex items-center justify-between gap-3">
-            <span className="flex items-center gap-1.5">
-              <span style={{ color: "var(--text-secondary)" }}>Download</span>
-              <span className="font-semibold tabular-nums">{downRatioPct}%</span>
-              <span style={{ color: "var(--text-secondary)" }}>· Upload</span>
-              <span className="font-semibold tabular-nums">{100 - downRatioPct}%</span>
-            </span>
-            <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
-              {activeAppsCount} active · {apps.length} today
-            </span>
-          </div>
-          <div
-            className="w-full h-1.5 rounded-full overflow-hidden flex"
-            style={{ backgroundColor: "var(--glass-subtle-bg)" }}
-          >
-            <div className="h-full" style={{ width: `${downRatioPct}%`, backgroundColor: "var(--accent)" }} />
-            <div className="h-full" style={{ width: `${100 - downRatioPct}%`, backgroundColor: "#F97316" }} />
-          </div>
+        {totalRangeBytes > 0 && <div className="distribution">
+          <span>↓ {formatBytes(totals.totalDown)} · {downRatioPct}%</span>
+          <span>↑ {formatBytes(totals.totalUp)} · {100 - downRatioPct}%</span>
+          <div><div style={{width: downRatioPct + "%"}} /></div>
+        </div>}
+        <div>
           {dataPlan?.config.enabled && (
             <button
               type="button"

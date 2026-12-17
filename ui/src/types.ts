@@ -127,6 +127,7 @@ export interface UiSettings {
   desktop_notifications_enabled: boolean;
   notification_duration_secs?: number;
   auto_check_updates?: boolean;
+  binary_units?: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -194,6 +195,7 @@ export interface AlertSettings {
   spike_min_down_bytes: number;
   spike_min_up_bytes: number;
   spike_min_history_days: number;
+  binary_units?: boolean;
 }
 
 export type DataPlanCycle = "daily" | "weekly" | "monthly" | "custom";

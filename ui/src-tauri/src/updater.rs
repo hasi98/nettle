@@ -10,9 +10,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
-use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::PCWSTR;
 
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/hasi98/nettle/releases/latest";
@@ -121,19 +121,17 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         .await
         .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
 
-    let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let latest_clean = release
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
     let update_available = parse_semver(&latest_clean) > parse_semver(&current);
 
     let installer = release
         .assets
         .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        });
+        .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"));
 
     let sums = release
         .assets
@@ -203,6 +201,15 @@ pub async fn download_and_install_update(
     asset_name: String,
     sha256sums_url: Option<String>,
 ) -> Result<(), String> {
+    let release = check_for_updates().await?;
+    if !release.update_available
+        || release.installer_url.as_deref() != Some(download_url.as_str())
+        || release.installer_name.as_deref() != Some(asset_name.as_str())
+        || release.sha256sums_url != sha256sums_url
+        || sha256sums_url.is_none()
+    {
+        return Err("Select a current Nettle release with a checksum manifest.".into());
+    }
     if !is_allowed_github_url(&download_url) {
         return Err("Blocked update URL outside github.com/hasi98/nettle".to_string());
     }
@@ -214,7 +221,13 @@ pub async fn download_and_install_update(
 
     let safe_name: String = asset_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if safe_name.is_empty() || !safe_name.to_ascii_lowercase().ends_with(".exe") {
         return Err("Invalid installer asset filename".to_string());
@@ -222,13 +235,21 @@ pub async fn download_and_install_update(
 
     let client = reqwest::Client::builder()
         .user_agent(format!("Nettle-Desktop/{}", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 || !is_allowed_github_url(attempt.url().as_str()) {
+                return attempt.error("Unexpected update redirect");
+            }
+            attempt.follow()
+        }))
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let update_dir = std::env::temp_dir().join("Nettle-Update");
-    std::fs::create_dir_all(&update_dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
-    let dest_path = update_dir.join(&safe_name);
+    let update_dir = tempfile::Builder::new()
+        .prefix("nettle-update-")
+        .tempdir()
+        .map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    let dest_path = update_dir.path().join(&safe_name);
 
     emit_progress(&app, "downloading", 0, None);
     let resp = client
@@ -237,7 +258,10 @@ pub async fn download_and_install_update(
         .await
         .map_err(|e| format!("Failed to download installer: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Installer download failed with status {}", resp.status()));
+        return Err(format!(
+            "Installer download failed with status {}",
+            resp.status()
+        ));
     }
 
     let total = resp.content_length();
@@ -284,18 +308,17 @@ pub async fn download_and_install_update(
             }
         });
 
-        if let Some(exp) = expected
-            && exp != actual_hex
-        {
+        if expected.as_deref() != Some(actual_hex.as_str()) {
             let _ = std::fs::remove_file(&dest_path);
-            return Err(format!(
-                "SHA-256 verification failed (expected {exp}, got {actual_hex})."
-            ));
+            return Err(
+                "SHA-256 verification failed or the installer is missing from the manifest.".into(),
+            );
         }
     }
 
     emit_progress(&app, "launching", downloaded, total);
     launch_installer_elevated(&dest_path)?;
+    let _ = update_dir.keep();
     app.exit(0);
     Ok(())
 }

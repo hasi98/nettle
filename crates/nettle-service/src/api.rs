@@ -37,6 +37,7 @@ use tokio::sync::broadcast;
 
 use crate::runner::now_utc_secs;
 use crate::service_scm::grant_interactive_read_acl;
+use crate::speed_limits::{SpeedLimit, SpeedManager, SpeedStatus};
 
 pub const MAX_USAGE_POINTS: usize = 5000;
 pub const FW_WRITE_RATE_LIMIT_PER_MIN: usize = 20;
@@ -45,7 +46,7 @@ pub trait ClientProcessVerifier: Send + Sync {
     fn verify_peer(&self, peer: Option<SocketAddr>, api_port: u16) -> Result<String, String>;
 }
 
-pub struct WindowsClientProcessVerifier;
+pub struct WindowsClientProcessVerifier(pub Option<u32>);
 
 impl ClientProcessVerifier for WindowsClientProcessVerifier {
     fn verify_peer(&self, peer: Option<SocketAddr>, api_port: u16) -> Result<String, String> {
@@ -54,6 +55,9 @@ impl ClientProcessVerifier for WindowsClientProcessVerifier {
         };
         let pid = lookup_loopback_peer_pid(peer_addr, api_port)
             .ok_or_else(|| "Could not identify client PID via GetExtendedTcpTable".to_string())?;
+        if self.0.is_some_and(|expected| expected != pid) {
+            return Err("Portable mode accepts firewall changes only from its launching UI".into());
+        }
         let exe_path = AppIdentifier::new().resolve(pid).exe_path;
         let install_dir = std::env::current_exe()
             .ok()
@@ -187,6 +191,7 @@ pub struct ApiState {
     pub fw: Arc<FirewallManager>,
     pub client_verifier: Arc<dyn ClientProcessVerifier>,
     pub fw_rate_limiter: Arc<Mutex<VecDeque<Instant>>>,
+    pub speed_limits: Arc<SpeedManager>,
 }
 
 #[derive(Serialize)]
@@ -319,6 +324,9 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/firewall/drift/remove", post(post_firewall_drift_remove))
         .route("/v1/firewall/panic", post(post_firewall_panic))
         .route("/v1/firewall/log", get(get_firewall_log))
+        .route("/v1/speed-limits", get(get_speed_limits).put(put_speed_limit))
+        .route("/v1/speed-limit-groups", axum::routing::put(put_speed_limit_group))
+        .route("/v1/speed-limit-groups/{id}/related", get(get_speed_group_related))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_middleware,
@@ -326,17 +334,19 @@ pub fn build_router(state: ApiState) -> Router {
         .with_state(state)
 }
 
+pub async fn bind_api(port: u16) -> Result<tokio::net::TcpListener, String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("Failed to bind API server on {addr}: {e}"))
+}
+
 pub async fn serve_api(
+    listener: tokio::net::TcpListener,
     state: ApiState,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], state.port));
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("Failed to bind API server on {addr}: {e}"))?;
-
-    tracing::info!(%addr, "Local HTTP/WS API listening");
-
+    tracing::info!(port = state.port, "Local HTTP/WS API listening");
     let router = build_router(state);
     axum::serve(
         listener,
@@ -863,6 +873,138 @@ fn check_fw_write_guard(
     }
     rl.push_back(now);
     Ok(())
+}
+
+async fn get_speed_limits(State(state): State<ApiState>) -> Json<SpeedStatus> {
+    let manager = Arc::clone(&state.speed_limits);
+    // File verification is intentionally outside the async executor.
+    Json(tokio::task::spawn_blocking(move || manager.status()).await.unwrap_or_else(|_| SpeedStatus {
+        limits: Vec::new(), available: false, error: Some("Speed limiter status unavailable.".into()),
+    }))
+}
+
+async fn put_speed_limit(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(limit): Json<SpeedLimit>,
+) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    let app = {
+        let db = state.read_db.lock().unwrap_or_else(|e| e.into_inner());
+        match db.read_app_by_id(limit.app_id) {
+            Ok(app) => app,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    let manager = Arc::clone(&state.speed_limits);
+    match tokio::task::spawn_blocking(move || manager.set(limit, app)).await {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(error)) => json_error(StatusCode::BAD_REQUEST, error),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Speed limiter task failed."),
+    }
+}
+
+#[derive(Deserialize)]
+struct SpeedGroupRequest {
+    root_id: i64,
+    #[serde(default)]
+    helper_paths: Vec<String>,
+    upload_bps: Option<u64>,
+    download_bps: Option<u64>,
+}
+
+fn speed_group_candidates(state: &ApiState, root: &nettle_core::storage::AppInfoRow, known: &[nettle_core::storage::AppInfoRow]) -> Vec<RelatedAppExe> {
+    let rows: Vec<_> = known.iter().map(|a| (a.id, a.name.clone(), a.exe_path.clone())).collect();
+    let mut related = find_related_exes(&root.exe_path, &rows, state.fw.install_dir.as_deref());
+    // Steam can launch games as descendants. Keep library games out of the
+    // default helper selection, including libraries inside the Steam folder.
+    if std::path::Path::new(&root.exe_path).file_name().is_some_and(|n| n.eq_ignore_ascii_case("steam.exe")) {
+        if let Some(parent) = std::path::Path::new(&root.exe_path).parent() {
+            let prefix = format!("{}\\", parent.display().to_string().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase());
+            related.retain(|r| {
+                let path = r.exe_path.replace('/', "\\").to_lowercase();
+                path.starts_with(&prefix) && !path[prefix.len()..].starts_with("steamapps\\") && !path[prefix.len()..].starts_with("userdata\\")
+            });
+        }
+    }
+    // Keep previously selected helpers editable even after their processes exit.
+    let saved = state.speed_limits.group_members(root.id);
+    for app in known.iter().filter(|a| saved.contains(&a.id)) {
+        if !related.iter().any(|r| r.app_id == Some(app.id)) {
+            related.push(RelatedAppExe { app_id: Some(app.id), name: app.name.clone(), exe_path: app.exe_path.clone(), reason: "saved_group".into() });
+        }
+    }
+    related
+}
+
+async fn get_speed_group_related(State(state): State<ApiState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let result = tokio::task::spawn_blocking(move || -> Result<Vec<RelatedAppExe>, String> {
+        let (root, known) = {
+            let db = state.read_db.lock().unwrap_or_else(|e| e.into_inner());
+            let root = db.read_app_by_id(id).map_err(|e| e.to_string())?.ok_or("Application not found.")?;
+            let known = db.read_all_app_infos().map_err(|e| e.to_string())?;
+            (root, known)
+        };
+        Ok(speed_group_candidates(&state, &root, &known).into_iter().filter(|r| {
+            crate::speed_limits::validate_app(&nettle_core::storage::AppInfoRow {
+                id: r.app_id.unwrap_or(1), name: r.name.clone(), exe_path: r.exe_path.clone(),
+            }).is_ok()
+        }).collect())
+    }).await;
+    match result {
+        Ok(Ok(related)) => Json(serde_json::json!({ "related": related })).into_response(),
+        Ok(Err(error)) => json_error(StatusCode::BAD_REQUEST, error),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Speed group discovery failed."),
+    }
+}
+
+async fn put_speed_limit_group(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<SpeedGroupRequest>,
+) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    if body.root_id <= 0 || body.helper_paths.len() >= 64 {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid speed limit group.");
+    }
+    let result = tokio::task::spawn_blocking(move || -> Result<SpeedStatus, String> {
+        let (root, known) = {
+            let db = state.read_db.lock().unwrap_or_else(|e| e.into_inner());
+            let root = db.read_app_by_id(body.root_id).map_err(|e| e.to_string())?.ok_or("Application not found.")?;
+            let known = db.read_all_app_infos().map_err(|e| e.to_string())?;
+            (root, known)
+        };
+        let mut apps = vec![root.clone()];
+        if (body.upload_bps.is_some() || body.download_bps.is_some()) && !body.helper_paths.is_empty() {
+            let related = speed_group_candidates(&state, &root, &known);
+            let normalize = |p: &str| p.replace('/', "\\").to_lowercase();
+            let mut selected = std::collections::HashSet::new();
+            for path in body.helper_paths {
+                let key = normalize(&path);
+                if !selected.insert(key.clone()) { continue; }
+                let helper = related.iter().find(|r| normalize(&r.exe_path) == key)
+                    .ok_or("A selected helper is no longer detected. Refresh the selection and try again.")?;
+                let candidate = nettle_core::storage::AppInfoRow { id: helper.app_id.unwrap_or(1), name: helper.name.clone(), exe_path: helper.exe_path.clone() };
+                crate::speed_limits::validate_app(&candidate)?;
+                if helper.app_id.is_some() {
+                    apps.push(candidate);
+                } else {
+                    let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
+                    apps.push(db.ensure_app_for_exe(&helper.exe_path, &helper.name, now_utc_secs()).map_err(|e| e.to_string())?);
+                }
+            }
+        }
+        state.speed_limits.set_group(body.root_id, apps, body.upload_bps, body.download_bps)
+    }).await;
+    match result {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(error)) => json_error(StatusCode::BAD_REQUEST, error),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Speed group task failed."),
+    }
 }
 
 #[derive(Serialize)]
@@ -1412,6 +1554,7 @@ mod tests {
             None,
         ));
 
+        let speed_limits = Arc::new(SpeedManager::new(db_path.with_file_name("test-speed-limits.json"), &read_db));
         let state = ApiState {
             token: Arc::new("secret-token-123".to_string()),
             port: 47821,
@@ -1433,6 +1576,7 @@ mod tests {
             fw,
             client_verifier: Arc::new(AllowFakeUi),
             fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
+            speed_limits,
         };
         (state, dir)
     }
@@ -1481,6 +1625,25 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn speed_limits_require_authorization_and_valid_rates() {
+        let (state, dir) = setup_test_state();
+        let app = build_router(state);
+        let request = |token: &str, rate: u64| {
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/speed-limits")
+                .header(header::HOST, "127.0.0.1:47821")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"app_id":1,"upload_bps":{rate},"download_bps":null}}"#)))
+                .unwrap()
+        };
+        assert_eq!(app.clone().oneshot(request("wrong", 65536)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(app.oneshot(request("secret-token-123", 1)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

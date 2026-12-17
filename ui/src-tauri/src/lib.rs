@@ -27,6 +27,31 @@ struct RuntimeFlags {
 }
 
 #[tauri::command]
+async fn get_speed_group_related(client: State<'_, NettleClient>, app_id: i64) -> Result<Vec<service_client::RelatedAppExe>, String> {
+    client.get_speed_group_related(app_id).await
+}
+
+#[tauri::command]
+async fn set_speed_group(client: State<'_, NettleClient>, root_id: i64, helper_paths: Vec<String>, upload_bps: Option<u64>, download_bps: Option<u64>) -> Result<service_client::SpeedLimitsResponse, String> {
+    client.set_speed_group(root_id, helper_paths, upload_bps, download_bps).await
+}
+
+#[tauri::command]
+async fn get_speed_limits(client: State<'_, NettleClient>) -> Result<service_client::SpeedLimitsResponse, String> {
+    client.get_speed_limits().await
+}
+
+#[tauri::command]
+async fn set_speed_limit(
+    client: State<'_, NettleClient>,
+    app_id: i64,
+    upload_bps: Option<u64>,
+    download_bps: Option<u64>,
+) -> Result<service_client::SpeedLimitsResponse, String> {
+    client.set_speed_limit(service_client::SpeedLimit { app_id, group_id: None, upload_bps, download_bps }).await
+}
+
+#[tauri::command]
 async fn get_service_status(client: State<'_, NettleClient>) -> Result<ServiceStatus, String> {
     client.get_status().await
 }
@@ -275,11 +300,18 @@ fn start_local_service() -> Result<String, String> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
+    #[cfg(feature = "portable")]
+    let (exe, args) = (
+        std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned(),
+        format!("--monitor-parent {}", std::process::id()),
+    );
+    #[cfg(not(feature = "portable"))]
     let svc_installed = std::process::Command::new("sc")
         .args(["query", "Nettle"])
         .output()
         .is_ok_and(|o| o.status.success());
 
+    #[cfg(not(feature = "portable"))]
     let (exe, args) = if svc_installed {
         ("sc.exe".to_string(), "start Nettle".to_string())
     } else {
@@ -318,6 +350,9 @@ fn start_local_service() -> Result<String, String> {
             res.0 as isize
         ));
     }
+    #[cfg(feature = "portable")]
+    return Ok("Starting portable monitoring…".into());
+    #[cfg(not(feature = "portable"))]
     Ok(if svc_installed {
         "Starting Nettle service...".to_string()
     } else {
@@ -331,6 +366,48 @@ async fn get_app_icon(exe_path: String) -> Option<String> {
         .await
         .ok()
         .flatten()
+}
+
+#[tauri::command]
+async fn open_settings_window(app: AppHandle, section: String) -> Result<(), String> {
+    let section = match section.as_str() {
+        "alerts" | "data-plan" | "updates" => section.as_str(),
+        _ => "general",
+    };
+    let center_over_main = |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let Some(main) = app.get_webview_window("main") else { return win.center(); };
+        if !main.is_visible()? || main.is_minimized()? { return win.center(); }
+        let origin = main.outer_position()?;
+        let main_size = main.outer_size()?;
+        let settings_size = win.outer_size()?;
+        win.set_position(tauri::PhysicalPosition::new(
+            origin.x + (main_size.width as i32 - settings_size.width as i32) / 2,
+            origin.y + (main_size.height as i32 - settings_size.height as i32) / 2,
+        ))
+    };
+    if let Some(win) = app.get_webview_window("settings") {
+        win.show().map_err(|e| e.to_string())?;
+        win.unminimize().map_err(|e| e.to_string())?;
+        center_over_main(&win).map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+        if section != "general" {
+            win.emit("nettle:settings-section", section).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    let url = format!("index.html?view=settings&section={section}");
+    let win = tauri::WebviewWindowBuilder::new(&app, "settings", tauri::WebviewUrl::App(url.into()))
+        .title("Nettle Settings")
+        .inner_size(690.0, 480.0)
+        .min_inner_size(600.0, 400.0)
+        .decorations(false)
+        .shadow(true)
+        .visible(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    center_over_main(&win).map_err(|e| e.to_string())?;
+    win.show().map_err(|e| e.to_string())?;
+    win.set_focus().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -543,6 +620,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_speed_limits,
+            set_speed_limit,
+            get_speed_group_related,
+            set_speed_group,
             get_service_status,
             get_apps,
             get_usage,
@@ -576,6 +657,7 @@ pub fn run() {
             get_firewall_log,
             start_local_service,
             get_app_icon,
+            open_settings_window,
             get_ui_settings,
             save_ui_settings,
             get_os_reduce_transparency,

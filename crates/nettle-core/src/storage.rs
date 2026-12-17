@@ -556,6 +556,8 @@ pub struct AlertSettings {
     pub spike_min_down_bytes: u64,
     pub spike_min_up_bytes: u64,
     pub spike_min_history_days: i64,
+    #[serde(default)]
+    pub binary_units: bool,
 }
 
 impl Default for AlertSettings {
@@ -569,14 +571,15 @@ impl Default for AlertSettings {
             toast_new_hosts: false,
             toast_spike: true,
             toast_data_plan: true,
-            first_app_min_bytes: 10 * 1024,
+            first_app_min_bytes: 10_000,
             first_app_debounce_secs: 60,
             new_host_baseline_days: 7,
             new_host_seen_window_days: 30,
             spike_multiplier: 5.0,
-            spike_min_down_bytes: 200 * 1024 * 1024,
-            spike_min_up_bytes: 50 * 1024 * 1024,
+            spike_min_down_bytes: 200_000_000,
+            spike_min_up_bytes: 50_000_000,
             spike_min_history_days: 3,
+            binary_units: false,
         }
     }
 }
@@ -605,7 +608,7 @@ impl Default for DataPlanConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            limit_bytes: 100 * 1024 * 1024 * 1024, // 100 GB
+            limit_bytes: 100 * 1_000_000_000, // 100 GB (decimal)
             cycle: "monthly".to_string(),
             reset_day: 1,
             custom_start_ts: 0,
@@ -1985,6 +1988,11 @@ impl Database {
                         settings.spike_min_history_days = n;
                     }
                 }
+                "binary_units" => {
+                    if let Ok(b) = v.parse() {
+                        settings.binary_units = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1997,7 +2005,7 @@ impl Database {
         now_utc: i64,
     ) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
-        let pairs: [(&str, String); 16] = [
+        let pairs: [(&str, String); 17] = [
             ("history_first_app", s.history_first_app.to_string()),
             ("history_new_hosts", s.history_new_hosts.to_string()),
             ("history_spike", s.history_spike.to_string()),
@@ -2026,6 +2034,7 @@ impl Database {
                 "spike_min_history_days",
                 s.spike_min_history_days.to_string(),
             ),
+            ("binary_units", s.binary_units.to_string()),
         ];
         {
             let mut stmt = tx.prepare(

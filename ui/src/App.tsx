@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { emit, listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import type {
   AlertRow,
@@ -19,6 +20,7 @@ import type {
 } from "./types";
 
 const EMPTY_ALERTS: AlertRow[] = [];
+import { setUseBinaryUnits } from "./utils/format";
 import { TopBar, type NavTab } from "./components/TopBar";
 import { TrafficView } from "./components/TrafficView";
 import { FirewallAppsView } from "./components/FirewallAppsView";
@@ -35,6 +37,8 @@ function resolveIsDark(mode: UiSettings["theme"]): boolean {
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
+const preview = import.meta.env.DEV && !isTauri() && new URLSearchParams(location.search).has("preview");
+
 export function App() {
   const viewParam = new URLSearchParams(window.location.search).get("view");
   if (viewParam === "tray") {
@@ -44,19 +48,102 @@ export function App() {
     return <ToastPopupView />;
   }
 
+  if (viewParam === "settings" && isTauri()) return <SettingsWindow />;
   return <MainApp />;
+}
+
+function useAppearance(settings: UiSettings, osReduceTransparency: boolean) {
+  const isDark = resolveIsDark(settings.theme);
+  const accentColor = settings.accent_color ?? "emerald";
+  const themeKey = `${isDark ? "dark" : "light"}-${accentColor}-${Boolean(settings.binary_units)}`;
+  setUseBinaryUnits(Boolean(settings.binary_units));
+
+  useEffect(() => {
+    document.body.classList.add("nettle-app-bg");
+    if (isDark) {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", "light");
+    }
+    document.documentElement.setAttribute("data-accent", accentColor);
+
+    const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
+    document.documentElement.classList.toggle("reduce-transparency", effectiveReduce);
+  }, [isDark, accentColor, settings.reduce_transparency, osReduceTransparency]);
+
+  return themeKey;
+}
+
+function SettingsWindow() {
+  const [settings, setSettings] = useState<UiSettings | null>(null);
+  const [reduce, setReduce] = useState(false);
+  const [status, setStatus] = useState<ServiceStatus | null>(null);
+  const [section] = useState<SettingsSection>(
+    (new URLSearchParams(location.search).get("section") as SettingsSection) || "general"
+  );
+  const [error, setError] = useState("");
+  useEffect(() => {
+    invoke<UiSettings>("get_ui_settings").then(setSettings).catch(e => setError(String(e)));
+    invoke<boolean>("get_os_reduce_transparency").then(setReduce).catch(() => {});
+    invoke<ServiceStatus>("get_service_status").then(setStatus).catch(() => {});
+    const changed = listen<UiSettings>("nettle:ui-settings-changed", e => setSettings(e.payload));
+    return () => { void changed.then(fn => fn()); };
+  }, []);
+  if (!settings) return <div data-tauri-drag-region>{error || "Loading settings…"}</div>;
+  return <DetachedSettings settings={settings} reduce={reduce} status={status} section={section} />;
+}
+
+function DetachedSettings({ settings, reduce, status, section }: {
+  settings: UiSettings; reduce: boolean; status: ServiceStatus | null; section: SettingsSection;
+}) {
+  useAppearance(settings, reduce);
+  const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
+  useEffect(() => {
+    if (section === "updates" || settings.auto_check_updates) {
+      invoke<UpdateCheckResult>("check_for_updates").then(setUpdate).catch(() => {});
+    }
+  }, [section, settings.auto_check_updates]);
+  const [error, setError] = useState("");
+  return <>
+    <SettingsModal detached open initialSection={section}
+      onClose={() => void getCurrentWindow().close()}
+      settings={settings} osReduceTransparency={reduce} status={status}
+      availableUpdate={update}
+      onUpdateChecked={result => void emit("nettle:update-checked", result)}
+      onDataPlanChanged={() => void emit("nettle:plan-changed")}
+      onUpdateSettings={next => {
+        setError("");
+        invoke("save_ui_settings", { settings: next, isDark: resolveIsDark(next.theme) })
+          .catch(e => setError(String(e)));
+      }}
+    />
+    {error && <div role="alert" className="fixed bottom-1 left-2 z-[60] text-red-400">{error}</div>}
+  </>;
 }
 
 function MainApp() {
   const [activeTab, setActiveTab] = useState<NavTab>("traffic");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const openSettings = useCallback((section: SettingsSection) => {
+    const fallback = () => {
+      setSettingsSection(section);
+      setSettingsOpen(true);
+    };
+    if (isTauri()) void invoke("open_settings_window", { section }).catch(fallback);
+    else fallback();
+  }, []);
   const [dataPlanVersion, setDataPlanVersion] = useState(0);
   const [selectedApp, setSelectedApp] = useState<AppSummary | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState("");
   const [connState, setConnState] = useState<ConnectionStateEvent>({
     kind: "service_not_running",
     message: "Connecting to Nettle service...",
   });
+  useEffect(() => {
+    if (connState.kind === "connected") setStartError("");
+  }, [connState.kind]);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [latestTick, setLatestTick] = useState<LiveTick | null>(null);
@@ -88,22 +175,7 @@ function MainApp() {
   const [fwRules, setFwRules] = useState<FwRuleRow[]>([]);
   const [fwLogs, setFwLogs] = useState<FwLogRow[]>([]);
 
-  const isDark = resolveIsDark(settings.theme);
-  const accentColor = settings.accent_color ?? "emerald";
-  const themeKey = `${isDark ? "dark" : "light"}-${accentColor}`;
-
-  useEffect(() => {
-    document.body.classList.add("nettle-app-bg");
-    if (isDark) {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", "light");
-    }
-    document.documentElement.setAttribute("data-accent", accentColor);
-
-    const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
-    document.documentElement.classList.toggle("reduce-transparency", effectiveReduce);
-  }, [isDark, accentColor, settings.reduce_transparency, osReduceTransparency]);
+  const themeKey = useAppearance(settings, osReduceTransparency);
 
   useEffect(() => {
     invoke<UiSettings>("get_ui_settings")
@@ -130,6 +202,17 @@ function MainApp() {
         if (away) setAwaySummary(away);
       })
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const listeners = [
+      listen<UiSettings>("nettle:ui-settings-changed", e => setSettings(e.payload)),
+      listen("nettle:plan-changed", () => setDataPlanVersion(v => v + 1)),
+      listen<UpdateCheckResult>("nettle:update-checked", e =>
+        setAvailableUpdate(e.payload.update_available ? e.payload : null)),
+    ];
+    return () => { for (const pending of listeners) void pending.then(fn => fn()); };
   }, []);
 
   const refreshFirewall = useCallback(async () => {
@@ -227,8 +310,7 @@ function MainApp() {
       void refreshFirewall();
     });
     const unlistenNotifSettings = listen("nettle:open-notification-settings", () => {
-      setSettingsSection("alerts");
-      setSettingsOpen(true);
+      openSettings("alerts");
     });
     const unlistenOpenAlert = listen<number | null>("nettle:open-alert", (ev) => {
       setActiveTab("alerts");
@@ -256,9 +338,10 @@ function MainApp() {
       unlistenNotifSettings.then((fn) => fn());
       unlistenOpenAlert.then((fn) => fn());
     };
-  }, [paused, refreshSnapshots, refreshFirewall]);
+  }, [paused, refreshSnapshots, refreshFirewall, openSettings]);
 
   const handleUpdateSettings = (next: UiSettings) => {
+    setUseBinaryUnits(Boolean(next.binary_units));
     setSettings(next);
     invoke("save_ui_settings", {
       settings: next,
@@ -294,7 +377,7 @@ function MainApp() {
         />
       </div>
 
-      <div className="relative z-10 h-full flex flex-col">
+      <div className="studio relative z-10 h-full flex flex-col">
         <TopBar
           activeTab={activeTab}
           onSelectTab={(tab) => {
@@ -302,18 +385,15 @@ function MainApp() {
             setSelectedApp(null);
           }}
           onOpenSettings={() => {
-            setSettingsSection("general");
-            setSettingsOpen(true);
+            openSettings("general");
           }}
           onOpenUpdates={() => {
-            setSettingsSection("updates");
-            setSettingsOpen(true);
+            openSettings("updates");
           }}
-          onServiceStarted={() => void refreshSnapshots()}
           connState={connState}
           status={status}
           fwStatus={fwStatus}
-          demoMode={demoMode}
+          demoMode={demoMode || preview}
           unreadAlerts={alertsResp?.unread_count ?? 0}
           updateVersion={availableUpdate?.update_available ? availableUpdate.latest_version : null}
         />
@@ -357,9 +437,10 @@ function MainApp() {
           </div>
         )}
 
-        {!demoMode && connState.kind !== "connected" && (
+        {preview && <div className="preview-label">Design preview &nbsp; / &nbsp; Sample traffic only · Windows service disconnected</div>}
+        {!preview && !demoMode && connState.kind !== "connected" && (
           <div
-            role="status"
+            role="status" data-service
             className="px-4 py-1.5 border-b flex items-center justify-between gap-3 text-[11px] shrink-0"
             style={{
               borderColor: "var(--glass-border)",
@@ -373,33 +454,39 @@ function MainApp() {
               <strong>
                 {connState.kind === "token_permission_error"
                   ? "API Token Permission Error:"
-                  : "Service not running:"}
+                  : "Monitoring offline."}
               </strong>{" "}
               <span style={{ color: "var(--text-secondary)" }}>
-                {connState.message} — retrying automatically.
+                {!isTauri() ? "Open Nettle for Windows to monitor live traffic." : startError || connState.message + " — retrying automatically."}
               </span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
-              {connState.kind === "service_not_running" && (
+              {isTauri() && connState.kind === "service_not_running" && (
                 <button
                   type="button"
+                  disabled={starting}
                   onClick={async () => {
+                    setStarting(true);
+                    setStartError("");
                     try {
                       await invoke("start_local_service");
-                      setTimeout(() => void refreshSnapshots(), 1500);
-                    } catch {
-                      // UAC cancelled
+                      await new Promise(resolve => setTimeout(resolve, 1500));
+                      await refreshSnapshots();
+                    } catch (error) {
+                      setStartError(String(error));
+                    } finally {
+                      setStarting(false);
                     }
                   }}
                   className="px-2.5 py-0.5 rounded font-medium cursor-pointer"
                   style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
                 >
-                  Start Service
+                  {starting ? "Starting…" : "Start monitoring"}
                 </button>
               )}
               <button
                 type="button"
-                onClick={refreshSnapshots}
+                hidden={!isTauri()} onClick={refreshSnapshots}
                 className="px-2.5 py-0.5 rounded glass-subtle cursor-pointer"
               >
                 Retry
@@ -418,7 +505,13 @@ function MainApp() {
         )}
 
         {/* Active Workspace */}
-        <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <main data-view={activeTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {activeTab !== "traffic" && !selectedApp && (
+            <div className="section-heading">
+              <h1>{{protect: "Firewall", connections: "Connections", alerts: "Alerts"}[activeTab]}</h1>
+              <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : "Review changes in network activity"}</span>
+            </div>
+          )}
           {activeTab === "traffic" &&
             (selectedApp ? (
               <AppDetailView
@@ -428,6 +521,7 @@ function MainApp() {
               />
             ) : (
               <TrafficView
+                preview={preview}
                 apps={apps}
                 latestTick={latestTick}
                 alerts={alertsResp?.alerts ?? EMPTY_ALERTS}
@@ -436,8 +530,7 @@ function MainApp() {
                 themeKey={themeKey}
                 dataPlanVersion={dataPlanVersion}
                 onOpenDataPlanSettings={() => {
-                  setSettingsSection("data-plan");
-                  setSettingsOpen(true);
+                  openSettings("data-plan");
                 }}
                 onSelectApp={handleSelectApp}
                 onSelectAlert={handleSelectAlertFromGraph}

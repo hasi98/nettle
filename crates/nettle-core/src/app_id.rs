@@ -44,12 +44,28 @@ pub enum ProcessProbe {
 
 pub trait ProcessInspector: Send + Sync {
     fn probe(&self, pid: u32) -> ProcessProbe;
+
+    fn same_process(&self, _pid: u32, _created: u64) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct WindowsProcessInspector;
 
 impl ProcessInspector for WindowsProcessInspector {
+    fn same_process(&self, pid: u32, created: u64) -> bool {
+        if pid == 0 || pid == 4 {
+            return created == 0;
+        }
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+            return false;
+        };
+        let current = query_process_start_time(handle);
+        unsafe { let _ = CloseHandle(handle); }
+        current == Some(created)
+    }
+
     fn probe(&self, pid: u32) -> ProcessProbe {
         if pid == 0 {
             return ProcessProbe::Alive {
@@ -365,6 +381,15 @@ impl AppIdentifier {
     }
 
     pub fn resolve(&mut self, pid: u32) -> AppInfo {
+        // Validate creation time before reusing a path. A PID alone is not an identity.
+        if let Some(app) = self.by_pid.get_mut(&pid) {
+            if app.start_time.is_some_and(|t| self.inspector.same_process(pid, t)) {
+                if app.sha256.is_none() && Path::new(&app.exe_path).is_absolute() {
+                    app.sha256 = self.hasher.get_cached(&app.exe_path);
+                }
+                return app.clone();
+            }
+        }
         match self.inspector.probe(pid) {
             ProcessProbe::Alive {
                 exe_path,
@@ -449,6 +474,25 @@ mod tests {
                 .cloned()
                 .unwrap_or(ProcessProbe::ExitedOrMissing)
         }
+    }
+
+    #[test]
+    fn repeated_events_reuse_only_verified_identity() {
+        struct Verified;
+        impl ProcessInspector for Verified {
+            fn probe(&self, _: u32) -> ProcessProbe {
+                panic!("verified process should skip executable metadata");
+            }
+            fn same_process(&self, pid: u32, created: u64) -> bool {
+                pid == 12 && created == 34
+            }
+        }
+        let mut id = AppIdentifier::with_inspector(Box::new(Verified));
+        id.by_pid.insert(12, AppInfo {
+            exe_path: "example.exe".into(), name: "example".into(),
+            start_time: Some(34), sha256: None,
+        });
+        assert_eq!(id.resolve(12).name, "example");
     }
 
     #[test]

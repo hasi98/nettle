@@ -81,7 +81,7 @@ export function BlockConfirmModal({
       aria-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
     >
-      <div className="glass-card rounded-2xl max-w-md w-full p-6 flex flex-col gap-4">
+      <div className="glass-card rounded-2xl max-w-md w-full max-h-full overflow-y-auto p-5 flex flex-col gap-4 [&>*]:shrink-0">
         <div>
           <h3 className="text-[16px] font-semibold">Block {appName}?</h3>
           <p className="text-[12px] mt-1" style={{ color: "var(--text-secondary)" }}>

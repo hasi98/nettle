@@ -138,3 +138,60 @@ impl EventBatcher {
         batch
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{map_etw_endpoints, Protocol};
+    use crate::storage::Database;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn stores_remote_endpoint_for_both_receive_and_send() {
+        let mut batcher = EventBatcher::new(AppIdentifier::new());
+        let lan = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 22)));
+        let nasa = Some(IpAddr::V4(Ipv4Addr::new(198, 118, 240, 10)));
+
+        let (dl_la, dl_lp, dl_ra, dl_rp) =
+            map_etw_endpoints(Direction::Download, lan, Some(12116), nasa, Some(443));
+        let recv_event = CaptureEvent {
+            pid: std::process::id(),
+            direction: Direction::Download,
+            bytes: 1_000_000,
+            proto: Protocol::Tcp,
+            local_addr: dl_la,
+            local_port: dl_lp,
+            remote_addr: dl_ra,
+            remote_port: dl_rp,
+            timestamp: 1_796_900_000,
+        };
+
+        let (ul_la, ul_lp, ul_ra, ul_rp) =
+            map_etw_endpoints(Direction::Upload, lan, Some(12116), nasa, Some(443));
+        let send_event = CaptureEvent {
+            pid: std::process::id(),
+            direction: Direction::Upload,
+            bytes: 2_500,
+            proto: Protocol::Tcp,
+            local_addr: ul_la,
+            local_port: ul_lp,
+            remote_addr: ul_ra,
+            remote_port: ul_rp,
+            timestamp: 1_796_900_001,
+        };
+
+        batcher.record(&recv_event, 0);
+        batcher.record(&send_event, 0);
+
+        let mut db = Database::open_in_memory().unwrap();
+        let batch = batcher.take_batch();
+        db.flush_batch(&batch, 500).unwrap();
+
+        let conns = db.read_connections(1, None, 100).unwrap();
+        assert_eq!(conns.len(), 2);
+        for c in &conns {
+            assert_eq!(c.remote_addr, "198.118.240.10");
+            assert_eq!(c.remote_port, 443);
+        }
+    }
+}

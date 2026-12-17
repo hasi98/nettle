@@ -297,7 +297,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                 {paged.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      {loading ? "Loading connections..." : "No connections found."}
+                      {loading ? "Loading connections..." : "No connections to show. Check monitoring status and filters."}
                     </td>
                   </tr>
                 ) : (

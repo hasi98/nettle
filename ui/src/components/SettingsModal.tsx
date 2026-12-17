@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import type {
@@ -41,6 +42,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
 ];
 
 export function SettingsModal({
+  detached = false,
   open,
   initialSection = "general",
   onClose,
@@ -52,6 +54,7 @@ export function SettingsModal({
   onDataPlanChanged,
   onUpdateSettings,
 }: {
+  detached?: boolean;
   open: boolean;
   initialSection?: SettingsSection;
   onClose: () => void;
@@ -87,6 +90,10 @@ export function SettingsModal({
   const [installingUpdate, setInstallingUpdate] = useState(false);
 
   const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
+  const unitBase = settings.binary_units ? 1024 : 1000;
+  const unitKbLabel = settings.binary_units ? "KiB" : "KB";
+  const unitMbLabel = settings.binary_units ? "MiB" : "MB";
+  const unitGbLabel = settings.binary_units ? "GiB" : "GB";
 
   const loadData = useCallback(() => {
     invoke<EnrichmentStatus>("get_enrichment_status")
@@ -100,13 +107,13 @@ export function SettingsModal({
       .then((dp) => {
         setDataPlan(dp);
         setDataPlanError(null);
-        const gb = dp.config.limit_bytes / (1024 * 1024 * 1024);
+        const gb = dp.config.limit_bytes / (unitBase * unitBase * unitBase);
         const unit: "GB" | "MB" = gb >= 1 || dp.config.limit_bytes === 0 ? "GB" : "MB";
         setDataPlanUnit(unit);
-        const mult = unit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024;
+        const mult = unit === "GB" ? unitBase * unitBase * unitBase : unitBase * unitBase;
         setLimitDraft(String(Math.max(1, Math.round(dp.config.limit_bytes / mult))));
         setResetDayDraft(String(dp.config.reset_day));
-        setOffsetDraft(String(Math.round(dp.config.offset_bytes / (1024 * 1024))));
+        setOffsetDraft(String(Math.round(dp.config.offset_bytes / (unitBase * unitBase))));
         setWarn1Draft(String(dp.config.warn_pct_1));
         setWarn2Draft(String(dp.config.warn_pct_2));
       })
@@ -120,26 +127,34 @@ export function SettingsModal({
     invoke<boolean>("get_autostart_enabled")
       .then(setAutostartEnabled)
       .catch(() => {});
-  }, []);
+  }, [unitBase]);
 
   useEffect(() => {
     if (open) {
       setSection(initialSection);
       setOffset({ x: 0, y: 0 });
-      if (availableUpdate) setUpdateResult(availableUpdate);
-      loadData();
     }
-  }, [open, initialSection, availableUpdate, loadData]);
+  }, [open, initialSection]);
+
+  useEffect(() => {
+    if (open) loadData();
+  }, [open, loadData]);
+
+  useEffect(() => {
+    if (open && availableUpdate) setUpdateResult(availableUpdate);
+  }, [open, availableUpdate]);
 
   useEffect(() => {
     if (!open) return;
+    const jump = detached ? listen<SettingsSection>("nettle:settings-section", e => setSection(e.payload)) : null;
     const unlisten = listen<UpdateProgressEvent>("nettle:update-progress", (ev) => {
       setUpdateProgress(ev.payload);
     });
     return () => {
+      jump?.then(fn => fn());
       unlisten.then((fn) => fn());
     };
-  }, [open]);
+  }, [open, detached]);
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
@@ -156,7 +171,7 @@ export function SettingsModal({
   };
 
   const handleInstallUpdate = async () => {
-    if (!updateResult?.installer_url || !updateResult?.installer_name) return;
+    if (!updateResult?.installer_url || !updateResult?.installer_name || !updateResult.sha256sums_url) return;
     setInstallingUpdate(true);
     setUpdateError(null);
     setUpdateProgress({ stage: "downloading", downloaded: 0, total: updateResult.installer_size, percent: 0 });
@@ -175,6 +190,11 @@ export function SettingsModal({
 
   const startDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
+    if (e.button !== 0) return;
+    if (detached) {
+      void getCurrentWindow().startDragging();
+      return;
+    }
     e.preventDefault();
     const startX = e.clientX - offset.x;
     const startY = e.clientY - offset.y;
@@ -211,7 +231,7 @@ export function SettingsModal({
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+      className={(detached ? "detached " : "") + "fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"}
       onClick={onClose}
     >
       <div
@@ -222,7 +242,7 @@ export function SettingsModal({
         {/* Draggable Title Strip */}
         <div
           onMouseDown={startDrag}
-          className="h-9 px-3.5 flex items-center justify-between border-b shrink-0 cursor-default select-none"
+          className="settings-title h-9 px-3.5 flex items-center justify-between border-b shrink-0 cursor-default select-none"
           style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
         >
           <span className="text-[12px] font-semibold">Settings</span>
@@ -288,6 +308,29 @@ export function SettingsModal({
                     <div className="font-medium">Run Nettle at Windows startup (hidden in tray)</div>
                     <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
                       Delivers alert notifications even when the main window is closed.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.binary_units)}
+                    onChange={(e) => {
+                      const nextBinary = e.target.checked;
+                      onUpdateSettings({ ...settings, binary_units: nextBinary });
+                      if (alertSettings) {
+                        const nextAlerts = { ...alertSettings, binary_units: nextBinary };
+                        setAlertSettings(nextAlerts);
+                        invoke("update_alert_settings", { settings: nextAlerts }).catch(() => {});
+                      }
+                    }}
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="font-medium">Binary units (MiB/KiB)</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Use 1024-based units (KiB, MiB, GiB) instead of decimal SI units (KB, MB, GB) used by ISPs and GlassWire.
                     </div>
                   </div>
                 </label>
@@ -548,8 +591,8 @@ export function SettingsModal({
                             value={limitDraft}
                             onChange={(e) => setLimitDraft(e.target.value)}
                             onBlur={async () => {
-                              const mult = dataPlanUnit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024;
-                              const maxVal = dataPlanUnit === "GB" ? 100000 : 100000 * 1024;
+                              const mult = dataPlanUnit === "GB" ? unitBase * unitBase * unitBase : unitBase * unitBase;
+                              const maxVal = dataPlanUnit === "GB" ? 100000 : 100000 * unitBase;
                               const parsed = Math.min(maxVal, Math.max(1, Math.round(Number(limitDraft) || 1)));
                               setLimitDraft(String(parsed));
                               const saved = await invoke<DataPlanStatus>("save_data_plan", {
@@ -568,7 +611,7 @@ export function SettingsModal({
                             onChange={async (e) => {
                               const nextUnit = e.target.value as "GB" | "MB";
                               setDataPlanUnit(nextUnit);
-                              const mult = nextUnit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024;
+                              const mult = nextUnit === "GB" ? unitBase * unitBase * unitBase : unitBase * unitBase;
                               const parsed = Math.max(1, Math.round(Number(limitDraft) || 1));
                               const saved = await invoke<DataPlanStatus>("save_data_plan", {
                                 config: { ...dataPlan.config, limit_bytes: parsed * mult },
@@ -578,8 +621,8 @@ export function SettingsModal({
                             }}
                             className="px-2 py-1.5 rounded-lg glass-subtle outline-none text-[11px] cursor-pointer"
                           >
-                            <option value="GB">GB</option>
-                            <option value="MB">MB</option>
+                            <option value="GB">{unitGbLabel}</option>
+                            <option value="MB">{unitMbLabel}</option>
                           </select>
                         </div>
                       </label>
@@ -663,7 +706,7 @@ export function SettingsModal({
                       )}
 
                       <label className="flex flex-col gap-1">
-                        <span style={{ color: "var(--text-secondary)" }}>Already used offset (MB)</span>
+                        <span style={{ color: "var(--text-secondary)" }}>Already used offset ({unitMbLabel})</span>
                         <input
                           type="number"
                           min={0}
@@ -673,7 +716,7 @@ export function SettingsModal({
                             const mb = Math.max(0, Math.round(Number(offsetDraft) || 0));
                             setOffsetDraft(String(mb));
                             const saved = await invoke<DataPlanStatus>("save_data_plan", {
-                              config: { ...dataPlan.config, offset_bytes: mb * 1024 * 1024 },
+                              config: { ...dataPlan.config, offset_bytes: mb * unitBase * unitBase },
                             });
                             setDataPlan(saved);
                             onDataPlanChanged?.(saved);
@@ -941,15 +984,15 @@ export function SettingsModal({
 
                     <div className="grid grid-cols-2 gap-3 pt-2 border-t text-[11px]" style={{ borderColor: "var(--glass-border)" }}>
                       <label className="flex items-center justify-between gap-2">
-                        <span style={{ color: "var(--text-secondary)" }}>New app floor (KB)</span>
+                        <span style={{ color: "var(--text-secondary)" }}>New app floor ({unitKbLabel})</span>
                         <input
                           type="number"
                           min={1}
-                          value={Math.round(alertSettings.first_app_min_bytes / 1024)}
+                          value={Math.round(alertSettings.first_app_min_bytes / unitBase)}
                           onChange={(e) =>
                             updateAlertSettings({
                               ...alertSettings,
-                              first_app_min_bytes: Math.max(1, Number(e.target.value) || 1) * 1024,
+                              first_app_min_bytes: Math.max(1, Number(e.target.value) || 1) * unitBase,
                             })
                           }
                           className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
@@ -972,32 +1015,32 @@ export function SettingsModal({
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2">
-                        <span style={{ color: "var(--text-secondary)" }}>Download spike (MB/10m)</span>
+                        <span style={{ color: "var(--text-secondary)" }}>Download spike ({unitMbLabel}/10m)</span>
                         <input
                           type="number"
                           min={1}
-                          value={Math.round(alertSettings.spike_min_down_bytes / (1024 * 1024))}
+                          value={Math.round(alertSettings.spike_min_down_bytes / (unitBase * unitBase))}
                           onChange={(e) =>
                             updateAlertSettings({
                               ...alertSettings,
                               spike_min_down_bytes:
-                                Math.max(1, Number(e.target.value) || 200) * 1024 * 1024,
+                                Math.max(1, Number(e.target.value) || 200) * unitBase * unitBase,
                             })
                           }
                           className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2">
-                        <span style={{ color: "var(--text-secondary)" }}>Upload spike (MB/10m)</span>
+                        <span style={{ color: "var(--text-secondary)" }}>Upload spike ({unitMbLabel}/10m)</span>
                         <input
                           type="number"
                           min={1}
-                          value={Math.round(alertSettings.spike_min_up_bytes / (1024 * 1024))}
+                          value={Math.round(alertSettings.spike_min_up_bytes / (unitBase * unitBase))}
                           onChange={(e) =>
                             updateAlertSettings({
                               ...alertSettings,
                               spike_min_up_bytes:
-                                Math.max(1, Number(e.target.value) || 50) * 1024 * 1024,
+                                Math.max(1, Number(e.target.value) || 50) * unitBase * unitBase,
                             })
                           }
                           className="glass-subtle rounded px-2 py-1 w-20 text-[12px] tabular-nums"
@@ -1198,7 +1241,7 @@ export function SettingsModal({
                           {updateResult.installer_size
                             ? ` · ${formatBytes(updateResult.installer_size)}`
                             : ""}
-                          {updateResult.sha256sums_url ? " · SHA-256 verified" : ""}
+                          {updateResult.sha256sums_url ? " · SHA-256 manifest available" : ""}
                         </div>
                       </div>
                       <a
@@ -1248,7 +1291,7 @@ export function SettingsModal({
                     )}
 
                     <div className="flex items-center justify-end gap-2">
-                      {updateResult.installer_url ? (
+                      {updateResult.installer_url && updateResult.sha256sums_url ? (
                         <button
                           type="button"
                           disabled={installingUpdate}

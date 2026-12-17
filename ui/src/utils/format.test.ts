@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   appColor,
   buildTop5PlusOther,
@@ -8,22 +8,41 @@ import {
   formatRate,
   MUTED_APP_PALETTE,
   rangeToSeconds,
+  setUseBinaryUnits,
 } from "./format";
 import type { AppUsageSeries } from "../types";
 
 describe("formatters", () => {
-  it("formats byte rates", () => {
-    expect(formatRate(0)).toBe("0 B/s");
-    expect(formatRate(512)).toBe("512 B/s");
-    expect(formatRate(2048)).toBe("2.0 KB/s");
-    expect(formatRate(5 * 1024 * 1024)).toBe("5.00 MB/s");
+  beforeEach(() => {
+    setUseBinaryUnits(false);
   });
 
-  it("formats byte totals", () => {
+  it("formats byte rates in decimal mode by default", () => {
+    expect(formatRate(0)).toBe("0 B/s");
+    expect(formatRate(512)).toBe("512 B/s");
+    expect(formatRate(2000)).toBe("2.0 KB/s");
+    expect(formatRate(1_000_000)).toBe("1.00 MB/s");
+    expect(formatRate(5_000_000)).toBe("5.00 MB/s");
+  });
+
+  it("formats byte totals in decimal mode by default", () => {
     expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(1536)).toBe("1.5 KB");
-    expect(formatBytes(10 * 1024 * 1024)).toBe("10.00 MB");
-    expect(formatBytes(2 * 1024 * 1024 * 1024)).toBe("2.00 GB");
+    expect(formatBytes(1500)).toBe("1.5 KB");
+    expect(formatBytes(1_000_000)).toBe("1.00 MB");
+    expect(formatBytes(10_000_000)).toBe("10.00 MB");
+    expect(formatBytes(2_000_000_000)).toBe("2.00 GB");
+  });
+
+  it("formats 1,000,000 bytes and rates in both decimal and binary modes", () => {
+    expect(formatBytes(1_000_000, false)).toBe("1.00 MB");
+    expect(formatBytes(1_000_000, true)).toBe("976.6 KiB");
+    expect(formatBytes(1_048_576, true)).toBe("1.00 MiB");
+    expect(formatBytes(1_073_741_824, true)).toBe("1.00 GiB");
+
+    setUseBinaryUnits(true);
+    expect(formatBytes(1_000_000)).toBe("976.6 KiB");
+    expect(formatRate(1_000_000)).toBe("976.6 KiB/s");
+    expect(formatRate(1_048_576)).toBe("1.00 MiB/s");
   });
 
   it("maps time ranges to seconds", () => {

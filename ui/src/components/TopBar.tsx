@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
 import { NettleLogo } from "./NettleLogo";
@@ -8,7 +8,7 @@ import { NettleLogo } from "./NettleLogo";
 export type NavTab = "traffic" | "protect" | "connections" | "alerts";
 
 const NAV_TABS: Array<{ id: NavTab; label: string }> = [
-  { id: "traffic", label: "Traffic Monitor" },
+  { id: "traffic", label: "Traffic" },
   { id: "protect", label: "Firewall" },
   { id: "connections", label: "Connections" },
   { id: "alerts", label: "Alerts" },
@@ -52,7 +52,6 @@ export function TopBar({
   onSelectTab,
   onOpenSettings,
   onOpenUpdates,
-  onServiceStarted,
   connState,
   status,
   fwStatus,
@@ -64,7 +63,6 @@ export function TopBar({
   onSelectTab: (tab: NavTab) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
-  onServiceStarted: () => void;
   connState: ConnectionStateEvent;
   status: ServiceStatus | null;
   fwStatus?: FirewallStatus | null;
@@ -113,7 +111,7 @@ export function TopBar({
   return (
     <header
       data-tauri-drag-region
-      className="glass-strip h-12 px-3.5 flex items-center justify-between shrink-0 z-20 select-none"
+      className="mast glass-strip h-12 px-3.5 flex items-center justify-between shrink-0 z-20 select-none"
     >
       {/* Left: Brand + compact state */}
       <div data-tauri-drag-region className="flex items-center gap-2 min-w-[155px]">
@@ -121,7 +119,7 @@ export function TopBar({
           data-tauri-drag-region
           className="w-9 h-9 flex items-center justify-center shrink-0 overflow-hidden"
         >
-          <div data-tauri-drag-region className="scale-[1.35] flex items-center justify-center">
+          <div data-tauri-drag-region className="scale-[1.05] flex items-center justify-center">
             <NettleLogo size={34} />
           </div>
         </div>
@@ -195,23 +193,7 @@ export function TopBar({
             Update v{updateVersion}
           </button>
         )}
-        {!demoMode && connState.kind === "service_not_running" && (
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                await invoke("start_local_service");
-                setTimeout(onServiceStarted, 1500);
-              } catch {
-                // UAC cancelled
-              }
-            }}
-            className="px-2 py-1 rounded text-[10px] font-semibold cursor-pointer"
-            style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
-          >
-            Start Service
-          </button>
-        )}
+
 
         <button
           type="button"
@@ -227,7 +209,7 @@ export function TopBar({
           </svg>
         </button>
 
-        <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--glass-border)]">
+        {isTauri() && <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--glass-border)]">
           <button
             type="button"
             aria-label="Minimize"
@@ -253,7 +235,7 @@ export function TopBar({
               <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
             </svg>
           </button>
-        </div>
+        </div>}
       </div>
     </header>
   );

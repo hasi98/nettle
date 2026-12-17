@@ -8,6 +8,9 @@ ui/node_modules/
 ui/dist/
 ui/.vite/
 
+# Local network captures, experiment reports, and test binaries
+/experiments/
+
 # OS / Editor
 .DS_Store
 Thumbs.db

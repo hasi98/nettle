@@ -20,7 +20,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::runner::run_nettle_runtime;
+use crate::runner::run_with_ready;
 
 pub const SERVICE_NAME: &str = "Nettle";
 pub const SERVICE_DISPLAY_NAME: &str = "Nettle Network Monitor";
@@ -118,9 +118,9 @@ fn run_service_inner() -> Result<(), String> {
     };
 
     set_status(ServiceState::StartPending, Duration::from_secs(10), 0);
-    set_status(ServiceState::Running, Duration::default(), 0);
-
-    let result = run_nettle_runtime(shutdown);
+    let result = run_with_ready(shutdown, None, || {
+        set_status(ServiceState::Running, Duration::default(), 0);
+    });
 
     set_status(ServiceState::StopPending, Duration::from_secs(15), 0);
     let exit_code = if result.is_ok() { 0 } else { 1 };

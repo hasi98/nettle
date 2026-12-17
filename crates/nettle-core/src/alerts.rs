@@ -80,8 +80,8 @@ fn evaluate_first_app(
             "{} ({}) sent {} and received {} on its first observed activity.",
             c.name,
             c.exe_path,
-            format_bytes(c.bytes_up),
-            format_bytes(c.bytes_down)
+            format_bytes(c.bytes_up, settings.binary_units),
+            format_bytes(c.bytes_down, settings.binary_units)
         );
         if let Some(sha) = &c.sha256 {
             body.push_str(&format!(" SHA-256: {}.", sha));
@@ -368,14 +368,19 @@ fn check_spike_direction(
     } else {
         "download"
     };
-    let title = format!("{} {} spike ({})", app_name, dir_label, format_bytes(bytes_10m));
+    let title = format!(
+        "{} {} spike ({})",
+        app_name,
+        dir_label,
+        format_bytes(bytes_10m, settings.binary_units)
+    );
     let baseline_str = p95_10m
-        .map(format_bytes)
+        .map(|b| format_bytes(b, settings.binary_units))
         .unwrap_or_else(|| "insufficient history (floor only)".to_string());
     let body = format!(
         "{} transferred {} {} in the last 10 minutes (typical 95th percentile: {}).",
         app_name,
-        format_bytes(bytes_10m),
+        format_bytes(bytes_10m, settings.binary_units),
         dir_label,
         baseline_str
     );
@@ -416,19 +421,28 @@ fn check_spike_direction(
     Ok(())
 }
 
-fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
+pub fn format_bytes(bytes: u64, binary: bool) -> String {
+    let base: f64 = if binary { 1024.0 } else { 1000.0 };
+    let kb = base;
+    let mb = base * base;
+    let gb = mb * base;
+    let tb = gb * base;
+    let (u_kb, u_mb, u_gb, u_tb) = if binary {
+        ("KiB", "MiB", "GiB", "TiB")
     } else {
-        format!("{} B", bytes)
+        ("KB", "MB", "GB", "TB")
+    };
+    let b = bytes as f64;
+    if b >= tb {
+        format!("{:.2} {u_tb}", b / tb)
+    } else if b >= gb {
+        format!("{:.2} {u_gb}", b / gb)
+    } else if b >= mb {
+        format!("{:.2} {u_mb}", b / mb)
+    } else if b >= kb {
+        format!("{:.1} {u_kb}", b / kb)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -469,8 +483,8 @@ fn evaluate_data_plan(
         .find(|&&(t, _)| pct >= f64::from(t))
     {
         let dedupe_key = format!("data-plan:{}:{crossed_pct}", status.cycle_start_ts);
-        let used_str = format_bytes(status.used_bytes);
-        let limit_str = format_bytes(status.config.limit_bytes);
+        let used_str = format_bytes(status.used_bytes, settings.binary_units);
+        let limit_str = format_bytes(status.config.limit_bytes, settings.binary_units);
         let title = if crossed_pct >= 100 {
             format!("Data plan limit reached ({used_str} / {limit_str})")
         } else {
@@ -480,12 +494,12 @@ fn evaluate_data_plan(
             format!(
                 "Exceeded {} limit by {}.",
                 status.config.cycle,
-                format_bytes(status.overage_bytes)
+                format_bytes(status.overage_bytes, settings.binary_units)
             )
         } else {
             format!(
                 "{} remaining in your {} cycle.",
-                format_bytes(status.remaining_bytes),
+                format_bytes(status.remaining_bytes, settings.binary_units),
                 status.config.cycle
             )
         };
@@ -811,5 +825,17 @@ mod tests {
         assert_eq!(plan3.len(), 1);
         assert_eq!(plan3[0].severity, "high");
         assert!(plan3[0].title.contains("limit reached"));
+    }
+
+    #[test]
+    fn formats_bytes_in_decimal_and_binary_modes() {
+        assert_eq!(format_bytes(1_000_000, false), "1.00 MB");
+        assert_eq!(format_bytes(1_000_000, true), "976.6 KiB");
+        assert_eq!(format_bytes(1_048_576, false), "1.05 MB");
+        assert_eq!(format_bytes(1_048_576, true), "1.00 MiB");
+        assert_eq!(format_bytes(2_000_000_000, false), "2.00 GB");
+        assert_eq!(format_bytes(1_073_741_824, true), "1.00 GiB");
+        assert_eq!(format_bytes(0, false), "0 B");
+        assert_eq!(format_bytes(0, true), "0 B");
     }
 }

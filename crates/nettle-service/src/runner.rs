@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::api::{
-    default_token_path, load_or_create_token, serve_api, ApiState, WindowsClientProcessVerifier,
+    bind_api, default_token_path, load_or_create_token, serve_api, ApiState, WindowsClientProcessVerifier,
 };
 
 const MONTHLY_SECONDS: u64 = 30 * 86_400;
@@ -148,10 +148,41 @@ fn enrich_ips(
     }
 }
 
+// flush_batch is one transaction. Retry the same immutable snapshot only after
+// rollback, outside the capture lock, and stop immediately after a commit.
+fn retry_flush<E: std::fmt::Display>(
+    mut write: impl FnMut() -> Result<(), E>,
+    mut wait: impl FnMut(Duration),
+) -> Result<(), E> {
+    for delay in [100, 400] {
+        match write() {
+            Ok(()) => return Ok(()),
+            Err(error) => tracing::warn!(%error, delay, "Retrying SQLite batch"),
+        }
+        wait(Duration::from_millis(delay));
+    }
+    write()
+}
+
 pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
+    run_with_ready(running, None, || {})
+}
+
+pub fn run_with_ready(
+    running: Arc<AtomicBool>,
+    portable_parent: Option<u32>,
+    ready: impl FnOnce(),
+) -> Result<(), String> {
     let storage_cfg = StorageConfig::default();
     let capture_cfg = CaptureConfig::default();
     let api_cfg = ApiConfig::default();
+    // Reserve the endpoint before touching the database or stopping any ETW session.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| format!("Failed to create API runtime: {e}"))?;
+    let listener = rt.block_on(bind_api(api_cfg.port))?;
     let db_path = resolve_db_path(&storage_cfg);
 
     let mut db = Database::open(&db_path)
@@ -228,6 +259,9 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
     let startup_reconcile = fw.reconcile_and_expire(&mut db, now_utc_secs());
     tracing::info!(?startup_reconcile, "Startup firewall reconciliation complete");
 
+    let speed_limits = Arc::new(crate::speed_limits::SpeedManager::new(
+        db_path.with_file_name("speed-limits.json"), &read_db,
+    ));
     let api_state = ApiState {
         token: Arc::new(token),
         port: api_cfg.port,
@@ -244,33 +278,27 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
         rdns: Arc::clone(&rdns),
         geoip: Arc::clone(&geoip),
         fw: Arc::clone(&fw),
-        client_verifier: Arc::new(WindowsClientProcessVerifier),
+        client_verifier: Arc::new(WindowsClientProcessVerifier(portable_parent)),
         fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
+        speed_limits: Arc::clone(&speed_limits),
     };
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
         .name("nettle-api".to_string())
-        .spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("failed to build Tokio runtime for API");
-            if let Err(err) = rt.block_on(serve_api(api_state, api_shutdown)) {
-                tracing::error!(error = %err, "Local API server stopped with error");
-            }
-        })
+        .spawn(move || rt.block_on(serve_api(listener, api_state, api_shutdown)))
         .map_err(|e| format!("Failed to spawn API thread: {e}"))?;
 
+    let timezone = Arc::new(AtomicI64::new(local_tz_offset_secs()));
+    let capture_timezone = Arc::clone(&timezone);
     let batcher_cb = Arc::clone(&batcher);
     let ring_cb = Arc::clone(&ring_buffer);
     let dns_for_net = Arc::clone(&dns_map);
     let dns_for_dns = Arc::clone(&dns_map);
 
-    let capture = EtwCapture::start_with_dns(
+    let capture = match EtwCapture::start_with_dns(
         capture_cfg.clone(),
         move |ev| {
-            let tz = local_tz_offset_secs();
+            let tz = capture_timezone.load(Ordering::Relaxed);
             let dns_match = ev.remote_addr.and_then(|ip| {
                 let mut map = dns_for_net.lock().unwrap();
                 map.lookup(ip, ev.timestamp)
@@ -301,8 +329,15 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
                 map.record_answer(&dns_ev);
             }
         },
-    )
-    .map_err(|e| format!("Failed to start ETW session '{}': {e}", capture_cfg.session_name))?;
+    ) {
+        Ok(capture) => capture,
+        Err(err) => {
+            running.store(true, Ordering::SeqCst);
+            let _ = api_thread.join();
+            return Err(format!("Failed to start ETW session '{}': {err}", capture_cfg.session_name));
+        }
+    };
+    ready();
 
     capture_running.store(true, Ordering::Relaxed);
     tracing::info!(
@@ -324,11 +359,13 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
     let mut last_fw_reconcile = Instant::now();
     let mut last_lost_count = 0u64;
 
-    while !running.load(Ordering::SeqCst) {
+    let mut failed_flush = None;
+    while !running.load(Ordering::SeqCst) && !api_thread.is_finished() {
         std::thread::sleep(Duration::from_millis(200));
 
         if last_tick.elapsed() >= Duration::from_secs(1) {
             last_tick = Instant::now();
+            timezone.store(local_tz_offset_secs(), Ordering::Relaxed);
             let snap_ts = now_utc_secs().saturating_sub(1);
             let dropped = dropped_events.load(Ordering::Relaxed);
             if let Ok(rb) = ring_buffer.lock() {
@@ -341,10 +378,14 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
             last_flush = Instant::now();
             let batch = batcher.lock().unwrap().take_batch();
             if !batch.is_empty() {
-                if let Err(err) =
-                    db.flush_batch(&batch, storage_cfg.max_connections_per_app_per_day)
-                {
-                    tracing::error!(error = %err, "Failed to flush batch to SQLite");
+                if let Err(err) = retry_flush(
+                    || db.flush_batch(&batch, storage_cfg.max_connections_per_app_per_day),
+                    std::thread::sleep,
+                ) {
+                    // Do not keep capturing into an unbounded backlog on a persistent failure.
+                    failed_flush = Some(format!("SQLite batch failed after three attempts: {err}"));
+                    running.store(true, Ordering::SeqCst);
+                    break;
                 }
             }
 
@@ -417,6 +458,7 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
     }
 
     tracing::info!("Shutting down: stopping ETW session and flushing final batch...");
+    speed_limits.stop();
     capture_running.store(false, Ordering::Relaxed);
     if let Err(err) = capture.stop() {
         tracing::warn!(error = %err, "Error while stopping ETW session");
@@ -424,13 +466,78 @@ pub fn run_nettle_runtime(running: Arc<AtomicBool>) -> Result<(), String> {
 
     let final_batch = batcher.lock().unwrap().take_batch();
     if !final_batch.is_empty() {
-        if let Err(err) = db.flush_batch(&final_batch, storage_cfg.max_connections_per_app_per_day)
-        {
-            tracing::error!(error = %err, "Failed to flush final batch to SQLite");
+        if let Err(err) = retry_flush(
+            || db.flush_batch(&final_batch, storage_cfg.max_connections_per_app_per_day),
+            std::thread::sleep,
+        ) {
+            failed_flush = Some(format!("Final SQLite flush failed after three attempts: {err}"));
         }
     }
     drop(db);
-    let _ = api_thread.join();
+    api_thread.join().map_err(|_| "API thread panicked".to_string())??;
+    if let Some(error) = failed_flush {
+        return Err(error);
+    }
     tracing::info!("Nettle runtime stopped cleanly");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn busy_endpoint_fails_before_capture() {
+        let first = bind_api(0).await.unwrap();
+        let port = first.local_addr().unwrap().port();
+        assert!(bind_api(port).await.unwrap_err().contains("Failed to bind"));
+    }
+
+    #[test]
+    fn sqlite_rollback_then_retry_preserves_exact_totals() {
+        use nettle_core::storage::{AppBatchEntry, FlushBatch};
+
+        let mut db = Database::open_in_memory().unwrap();
+        let mut batch = FlushBatch::default();
+        batch.apps.insert("example.exe".into(), AppBatchEntry {
+            name: "Example".into(), sha256: None, first_seen: 60, last_seen: 60,
+        });
+        batch.usage_1m.insert(("example.exe".into(), 60), (100, 40));
+        db.connection().execute_batch(
+            "CREATE TEMP TRIGGER fail_once AFTER INSERT ON usage_1m
+             BEGIN SELECT RAISE(ABORT, 'test write failure'); END;"
+        ).unwrap();
+        let mut attempts = 0;
+        retry_flush(|| {
+            attempts += 1;
+            if attempts == 2 {
+                let count: i64 = db.connection()
+                    .query_row("SELECT COUNT(*) FROM apps", [], |r| r.get(0)).unwrap();
+                assert_eq!(count, 0);
+                db.connection().execute_batch("DROP TRIGGER fail_once").unwrap();
+            }
+            db.flush_batch(&batch, 500)
+        }, |_| {}).unwrap();
+        assert_eq!(attempts, 2);
+        let totals: (i64, i64) = db.connection().query_row(
+            "SELECT SUM(bytes_down), SUM(bytes_up) FROM usage_1m", [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(totals, (100, 40));
+    }
+
+    #[test]
+    fn transient_failure_commits_once_and_persistent_failure_is_bounded() {
+        for failures in 0..=3 {
+            let mut attempts = 0;
+            let mut delays = Vec::new();
+            let result = retry_flush(|| {
+                attempts += 1;
+                if attempts <= failures { Err("busy") } else { Ok(()) }
+            }, |delay| delays.push(delay));
+            assert_eq!(attempts, (failures + 1).min(3));
+            assert_eq!(delays.len(), failures.min(2));
+            assert_eq!(result.is_ok(), failures < 3);
+        }
+    }
 }

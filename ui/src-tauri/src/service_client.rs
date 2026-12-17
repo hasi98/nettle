@@ -21,6 +21,22 @@ use crate::demo;
 
 const DEFAULT_PORT: u16 = 47821;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeedLimit {
+    pub app_id: i64,
+    #[serde(default)]
+    pub group_id: Option<i64>,
+    pub upload_bps: Option<u64>,
+    pub download_bps: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeedLimitsResponse {
+    pub limits: Vec<SpeedLimit>,
+    pub available: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectionStateEvent {
@@ -279,6 +295,34 @@ pub struct NettleClient {
 }
 
 impl NettleClient {
+    pub async fn get_speed_limits(&self) -> Result<SpeedLimitsResponse, String> {
+        if demo::is_demo_mode() {
+            return Ok(SpeedLimitsResponse { limits: vec![], available: false, error: Some("Speed limits are unavailable in preview mode.".into()) });
+        }
+        self.get_json("/v1/speed-limits").await
+    }
+
+    pub async fn set_speed_limit(&self, limit: SpeedLimit) -> Result<SpeedLimitsResponse, String> {
+        if demo::is_demo_mode() {
+            return Err("Speed limits are unavailable in preview mode.".into());
+        }
+        let body = serde_json::to_value(limit).map_err(|e| e.to_string())?;
+        self.send_json(reqwest::Method::PUT, "/v1/speed-limits", Some(&body)).await
+    }
+
+    pub async fn get_speed_group_related(&self, id: i64) -> Result<Vec<RelatedAppExe>, String> {
+        if demo::is_demo_mode() { return Err("Speed limits are unavailable in preview mode.".into()); }
+        #[derive(Deserialize)]
+        struct Response { related: Vec<RelatedAppExe> }
+        let response: Response = self.get_json(&format!("/v1/speed-limit-groups/{id}/related")).await?;
+        Ok(response.related)
+    }
+
+    pub async fn set_speed_group(&self, root_id: i64, helper_paths: Vec<String>, upload_bps: Option<u64>, download_bps: Option<u64>) -> Result<SpeedLimitsResponse, String> {
+        if demo::is_demo_mode() { return Err("Speed limits are unavailable in preview mode.".into()); }
+        let body = serde_json::json!({ "root_id": root_id, "helper_paths": helper_paths, "upload_bps": upload_bps, "download_bps": download_bps });
+        self.send_json(reqwest::Method::PUT, "/v1/speed-limit-groups", Some(&body)).await
+    }
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))

@@ -242,3 +242,101 @@ select option {
 *::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text-secondary) 48%, transparent);
 }
+
+/* Desktop workspace */
+:root:not([data-theme="light"]) {
+  --bg-gradient: linear-gradient(150deg,#101d19,#0b1012 72%);
+  --glass-strip-bg: #101917;
+  --chart-surface: #10181a;
+  --text-primary: #edf6f3;
+  --text-secondary: #adbfba;
+  --axis-color: #a1b4af;
+  --glass-border: #849d9933;
+  --grid-color: #9fbdb828;
+}
+.studio { font-size: 12px; background: var(--bg-gradient); }
+.studio [class~="text-[11px]"], .studio [class~="text-[12px]"] { font-size: 12px; }
+.studio [class~="text-[10px]"] { font-size: 11px; }
+.studio button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.mast { height: 48px; padding: 0 14px; }
+.mast > div:first-child { gap: 10px; }
+.mast > div:first-child > div:last-child { flex-direction: row; align-items: center; gap: 12px; }
+.mast > div:first-child .tracking-tight { font-size: 17px; letter-spacing: -.7px; }
+.mast > div:first-child img { width:26px; height:26px; }
+.mast nav { gap: 5px; }
+.mast nav button { padding: 5px 11px; gap: 6px; font-size: 13px; border-radius: 7px; }
+.mast nav button:hover, .view-tools button:hover { background: var(--glass-hover) !important; color: var(--text-primary) !important; }
+.mast svg:not([viewBox="0 0 12 12"]) { width: 15px; height: 15px; }
+.preview-label, [data-service] { padding: 4px 14px; font-size: 11px; background: color-mix(in srgb,var(--status-warn) 8%,transparent) !important; }
+.preview-label { color: var(--text-secondary); text-align: center; letter-spacing: .25px; }
+[data-service] button { padding: 4px 10px; border-radius: 7px; }
+.studio main { margin: 0 14px 12px; }
+.studio main > div:not(.section-heading,.traffic), .traffic-canvas, .traffic-key, .view-tools {
+  background: var(--chart-surface) !important; border: 1px solid var(--glass-border); border-radius: 11px;
+}
+.studio main > div:not(.section-heading,.traffic) { overflow: hidden; }
+.section-heading, .readings { display:flex; align-items:center; gap:12px; padding: 13px 4px; }
+.section-heading h1 { font-size: 19px; font-weight: 600; letter-spacing: -.7px; }
+.section-heading span, .readings small, .empty-graph span { color: var(--text-secondary); }
+.studio main .h-11.border-b { height:auto; min-height:44px; padding:5px 12px; flex-wrap:wrap; }
+.studio main .h-11.border-b :is(button,select,input), .view-tools :is(button,select) { min-height: 26px; padding: 3px 8px; border-radius: 7px; }
+.studio main th { height:30px; padding-block: 5px; font-size:11px; color:var(--text-secondary); font-weight:500; }
+.studio main td:not([colspan]) { height:30px; padding-block:4px; }
+.studio main td[colspan].text-center { padding-block:clamp(32px,15vh,160px); font-size:12px; }
+.readings { display:grid; grid-template-columns: 1.25fr 1.25fr .85fr 1fr; gap:0; }
+.readings > div { padding-left:clamp(14px,3vw,52px); border-left:1px solid var(--glass-border); }
+.readings > div:first-child { padding:0; border:0; }
+.rate { display:flex; align-items:center; gap:10px; color:var(--accent-text); }
+.rate:nth-child(2) { color: #ffab70; }
+:root[data-theme="light"] .rate:nth-child(2) { color:#aa4900; }
+.rate > span { display:grid; place-items:center; width:32px; height:32px; border-radius:10px; background:color-mix(in srgb,currentColor 11%,transparent); font-size:19px; }
+.readings small { display:block; font-size:11px; font-weight:500; margin-bottom:2px; }
+.readings strong { display:block; font-weight:600; font-size:clamp(20px,2vw,24px); letter-spacing:-.04em; line-height:1.2; font-variant-numeric:tabular-nums; }
+.view-tools { height:46px; grid-template-columns:1fr auto 1fr; padding:0 12px; border-radius:11px 11px 0 0; z-index:3; }
+.view-tools [role=tab] { display:flex; align-items:center; gap:5px; font-weight:500; }
+.view-tools .rounded-full { border-radius:9px; }
+.view-tools button > span { max-width:10vw; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.traffic-canvas { border-radius:0; border-block:0; }
+.empty-graph { position:absolute; inset:0 0 36px; display:grid; place-content:center; text-align:center; gap:8px; pointer-events:none; z-index:1; }
+.empty-graph strong { font-size:15px; letter-spacing:-.4px; }
+.traffic-key { min-height:48px; padding:7px 14px; border-radius:0 0 11px 11px; display:flex; align-items:center; gap:13px; flex-wrap:wrap; }
+.traffic-key > div:empty { display:none; }
+.legend { display:flex; align-items:center; gap:13px; flex:1; min-width:0; }
+.legend span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.legend i { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:7px; }
+.distribution { display:grid; grid-template-columns:auto auto; gap:4px 14px; font-size:11px; font-variant-numeric:tabular-nums; }
+.distribution > div { grid-column:span 2; background:#fa995d; border-radius:4px; overflow:hidden; }
+.distribution > div > div { height:4px; background:var(--accent); }
+@media(max-width:960px) {
+  .mast { padding:0 10px; }
+  .mast > div { min-width:0; }
+  .mast nav button { padding:5px 8px; }
+  .studio main { margin-inline:10px; }
+  .view-tools { padding:0 8px; }
+  .view-tools [role=tab] svg, .rate > span { display:none; }
+  .view-tools :is(button,select) { padding-inline:6px; }
+}
+@media(max-width:790px) {
+  .mast nav svg { display:none; }
+  .view-tools { display:flex; flex-wrap:wrap; justify-content:space-between; height:auto; padding-block:6px; }
+  .view-tools [role=tablist] { order:-1; }
+  .view-tools button > span { max-width:100px; }
+}
+@media(max-height:620px) {
+  .mast { height:42px; }
+  .section-heading,.readings { padding-block:9px; }
+  .view-tools { min-height:42px; height:auto; }
+  .traffic-key { min-height:40px; padding-block:5px; }
+}
+[role="dialog"][aria-label="Settings"] > .glass-card {
+  width:min(670px,96vw); height:min(460px,93vh); border-radius:16px;
+  background:var(--glass-strip-bg);
+}
+[aria-label="Settings"] > .glass-card > :first-child { height:36px; padding-inline:12px; }
+[aria-label="Settings"] :is([class~="text-[11px]"],[class~="text-[12px]"]) { font-size:12px; }
+[aria-label="Settings"] .glass-card button { min-height:26px; }
+
+.studio main[data-view="protect"] td[colspan]:not(.text-center) { height:30px; padding-block:5px; }
+[aria-label="Settings"].detached { padding:0; background:var(--glass-strip-bg); }
+[aria-label="Settings"].detached > .glass-card { width:100%; height:100%; border-radius:0; }
+.detached .settings-title { cursor:move; }

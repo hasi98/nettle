@@ -3,10 +3,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSummary, ConnectionRow, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
-import { getBlockRefusal } from "../utils/firewall";
+import { getBlockRefusal, isUnidentifiedPath, partitionFirewallApps } from "../utils/firewall";
 import { formatBytes, formatRate } from "../utils/format";
 import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
+import type { RelatedAppExe } from "./BlockConfirmModal";
 
 interface CloseConnectionsReport {
   matched_pids: number;
@@ -26,6 +27,18 @@ interface PostBlockWatch {
   baselineBytes: number;
   blockedAtSec: number;
   expiresAtMs: number;
+}
+
+interface SpeedLimit {
+  app_id: number;
+  group_id?: number | null;
+  upload_bps: number | null;
+  download_bps: number | null;
+}
+interface SpeedLimitStatus {
+  limits: SpeedLimit[];
+  available: boolean;
+  error: string | null;
 }
 
 type SubTab = "apps" | "rules";
@@ -54,6 +67,7 @@ export function FirewallAppsView({
   const [sortAsc, setSortAsc] = useState(false);
   const [showActiveGroup, setShowActiveGroup] = useState(true);
   const [showIdleGroup, setShowIdleGroup] = useState(true);
+  const [showUnidentified, setShowUnidentified] = useState(false);
 
   const [modalApp, setModalApp] = useState<{
     app: AppSummary;
@@ -61,6 +75,98 @@ export function FirewallAppsView({
   } | null>(null);
   const [confirmPanic, setConfirmPanic] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [limits, setLimits] = useState<SpeedLimit[]>([]);
+  const [limitApp, setLimitApp] = useState<AppSummary | null>(null);
+  const [limitRootId, setLimitRootId] = useState(0);
+  const [limitHelpers, setLimitHelpers] = useState<RelatedAppExe[]>([]);
+  const [selectedHelpers, setSelectedHelpers] = useState<Set<string>>(new Set());
+  const [helpersReady, setHelpersReady] = useState(false);
+  const discoveryRequest = useRef(0);
+  const [limitDown, setLimitDown] = useState("");
+  const [limitUp, setLimitUp] = useState("");
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const [limitSaving, setLimitSaving] = useState(false);
+  const [limitsReady, setLimitsReady] = useState(false);
+  const [limitsLoadError, setLimitsLoadError] = useState<string | null>(null);
+  const [limitsRevision, setLimitsRevision] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    let pending = false;
+    const refresh = () => {
+      if (pending) return;
+      pending = true;
+      invoke<SpeedLimitStatus>("get_speed_limits")
+        .then((status) => {
+          if (!cancelled) {
+            setLimits(status.limits);
+            setLimitsReady(status.available);
+            setLimitsLoadError(status.error ?? (status.available ? null : "The speed limiter is unavailable."));
+          }
+        })
+        .catch((err) => { if (!cancelled) { setLimitsReady(false); setLimitsLoadError(String(err)); } })
+        .finally(() => { pending = false; });
+    };
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [limitsRevision]);
+
+  const openLimit = (app: AppSummary) => {
+    const current = limits.find((item) => item.app_id === app.app_id);
+    const rootId = current?.group_id ?? app.app_id;
+    const root = apps.find((item) => item.app_id === rootId) ?? app;
+    const existing = limits.filter((item) => item.group_id === rootId);
+    const request = ++discoveryRequest.current;
+    setLimitRootId(rootId);
+    setLimitHelpers([]);
+    setSelectedHelpers(new Set());
+    setHelpersReady(false);
+    setLimitDown(current?.download_bps ? String(current.download_bps / 1024) : "");
+    setLimitUp(current?.upload_bps ? String(current.upload_bps / 1024) : "");
+    setLimitError(null);
+    setLimitApp(root);
+    invoke<RelatedAppExe[]>("get_speed_group_related", { appId: rootId }).then((helpers) => {
+      if (request !== discoveryRequest.current) return;
+      setLimitHelpers(helpers);
+      setSelectedHelpers(new Set(helpers.filter((h) => {
+        const other = limits.find((r) => r.app_id === h.app_id);
+        if (other && other.group_id !== rootId) return false;
+        return !current?.group_id || existing.some((r) => r.app_id === h.app_id);
+      }).map((h) => h.exe_path)));
+      setHelpersReady(true);
+    }).catch((err) => {
+      if (request === discoveryRequest.current) setLimitError(`Could not discover related programs: ${String(err)}`);
+    });
+  };
+
+  const saveLimit = async (clear = false) => {
+    if (!limitApp) return;
+    const parse = (value: string): number | null => {
+      if (!value.trim()) return null;
+      const n = Number(value);
+      if (!Number.isSafeInteger(n) || n < 64 || n > 1048576) {
+        throw new Error("Enter whole KiB/s values from 64 to 1,048,576, or leave blank for unlimited.");
+      }
+      return n * 1024;
+    };
+    setLimitError(null);
+    try {
+      const upload = clear ? null : parse(limitUp);
+      const download = clear ? null : parse(limitDown);
+      setLimitSaving(true);
+      const status = await invoke<SpeedLimitStatus>("set_speed_group", {
+        rootId: limitRootId, helperPaths: [...selectedHelpers], uploadBps: upload, downloadBps: download,
+      });
+      setLimits(status.limits);
+      ++discoveryRequest.current;
+      setLimitApp(null);
+    } catch (err) {
+      setLimitError(String(err));
+    } finally {
+      setLimitSaving(false);
+    }
+  };
   const [error, setError] = useState<string | null>(null);
   const [blockNotice, setBlockNotice] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [postBlockWatch, setPostBlockWatch] = useState<PostBlockWatch | null>(null);
@@ -69,8 +175,7 @@ export function FirewallAppsView({
     bytesDelta: number;
     hosts: string[];
   } | null>(null);
-  const [isHoveringTable, setIsHoveringTable] = useState(false);
-  const frozenOrderRef = useRef<{ active: string[]; idle: string[] } | null>(null);
+  const [frozen, setFrozen] = useState<{ active: string[]; idle: string[] } | null>(null);
 
   useEffect(() => {
     if (!postBlockWatch) return;
@@ -194,31 +299,31 @@ export function FirewallAppsView({
     [filtered],
   );
 
-  // Reset frozen snapshot whenever filter/search/sort changes so explicit user actions apply immediately.
+  // Preserve membership and order while hovering. Rates can keep updating in place.
+  const pointerInside = useRef(false);
+  const latestOrder = useRef({ active: liveActiveRows.map(a => a.exe_path), idle: liveIdleRows.map(a => a.exe_path) });
+  latestOrder.current = { active: liveActiveRows.map(a => a.exe_path), idle: liveIdleRows.map(a => a.exe_path) };
+  // An explicit filter or sort change takes effect immediately, then freezes again.
   useEffect(() => {
-    frozenOrderRef.current = null;
-  }, [filter, search, sortKey, sortAsc]);
-
-  const isFrozen = isHoveringTable || modalApp !== null;
-  if (!isFrozen || frozenOrderRef.current === null) {
-    frozenOrderRef.current = {
-      active: liveActiveRows.map((a) => a.exe_path),
-      idle: liveIdleRows.map((a) => a.exe_path),
-    };
-  }
-
+    setFrozen(pointerInside.current ? latestOrder.current : null);
+  }, [filter, search, sortKey, sortAsc, subTab]);
   const { activeRows, idleRows } = useMemo(() => {
-    if (!isFrozen || !frozenOrderRef.current) {
-      return { activeRows: liveActiveRows, idleRows: liveIdleRows };
-    }
-    const byExe = new Map(apps.map((a) => [a.exe_path, a]));
-    const mapKeys = (keys: string[]) =>
-      keys.map((k) => byExe.get(k)).filter((a): a is AppSummary => a !== undefined);
-    return {
-      activeRows: mapKeys(frozenOrderRef.current.active),
-      idleRows: mapKeys(frozenOrderRef.current.idle),
-    };
-  }, [isFrozen, apps, liveActiveRows, liveIdleRows]);
+    if (!frozen) return { activeRows: liveActiveRows, idleRows: liveIdleRows };
+    const remaining = new Map(apps.map(a => [a.exe_path, a]));
+    const take = (keys: string[]) => keys.flatMap(key => {
+      const app = remaining.get(key);
+      remaining.delete(key);
+      return app ? [app] : [];
+    });
+    const activeRows = take(frozen.active);
+    const idleRows = take(frozen.idle);
+    return { activeRows, idleRows };
+  }, [frozen, apps, liveActiveRows, liveIdleRows]);
+
+  const sections = useMemo(() => {
+    const managedIds = new Set([...rulesByApp.keys(), ...limits.map((limit) => limit.app_id)]);
+    return partitionFirewallApps(activeRows, idleRows, managedIds);
+  }, [activeRows, idleRows, limits, rulesByApp]);
 
   const hasWarning =
     fwStatus &&
@@ -325,10 +430,10 @@ export function FirewallAppsView({
     return (
       <button
         type="button"
-        title={`Allowed ${dir === "in" ? "inbound" : "outbound"} — click to block (defaults to both directions)`}
+        title={`Allowed ${dir === "in" ? "inbound" : "outbound"} — click to block`}
         onClick={(e) => {
           e.stopPropagation();
-          setModalApp({ app, direction: "both" });
+          setModalApp({ app, direction: dir });
         }}
         className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer whitespace-nowrap hover:brightness-110"
         style={{
@@ -342,7 +447,7 @@ export function FirewallAppsView({
     );
   };
 
-  const renderAppRow = (app: AppSummary) => (
+  const renderAppRow = (app: AppSummary, managed = false) => (
     <tr
       key={app.exe_path}
       onClick={() => onSelectApp(app)}
@@ -352,9 +457,22 @@ export function FirewallAppsView({
       <td className="px-3.5 py-1.5">
         <div className="flex items-center gap-2 min-w-0">
           <AppIcon exePath={app.exe_path} name={app.name} size={18} />
-          <span className="text-[12px] font-medium truncate" title={app.exe_path}>
-            {app.name}
-          </span>
+          <div className="flex-1 min-w-0">
+            <div className="text-[12px] font-medium truncate" title={app.exe_path}>{app.name}</div>
+            {managed && limits.filter((limit) => limit.app_id === app.app_id).map((limit) => (
+              <div key={limit.app_id} className="text-[10px] truncate" style={{ color: "var(--text-secondary)" }}>
+                {limit.download_bps != null && `↓ ${formatRate(limit.download_bps)}`}
+                {limit.download_bps != null && limit.upload_bps != null && " · "}
+                {limit.upload_bps != null && `↑ ${formatRate(limit.upload_bps)}`}
+              </div>
+            ))}
+          </div>
+          {!isUnidentifiedPath(app.exe_path) && <button type="button" disabled={app.app_id <= 0 || (!limitsReady && !limits.some((item) => item.app_id === app.app_id))}
+            onClick={(e) => { e.stopPropagation(); openLimit(app); }}
+            className="glass-subtle rounded px-2 py-1 text-[11px] disabled:opacity-50 shrink-0 whitespace-nowrap"
+            title="Configure per-app speed limits">
+            {limits.some((item) => item.app_id === app.app_id) ? "Edit limit" : "Set limit"}
+          </button>}
         </div>
       </td>
       <td className="px-2 py-1.5 whitespace-nowrap">{renderDirectionCell(app, "in")}</td>
@@ -449,6 +567,7 @@ export function FirewallAppsView({
               style={{ color: "var(--text-primary)" }}
             />
           )}
+          {subTab !== "apps" && (
           <button
             type="button"
             onClick={() => setConfirmPanic(true)}
@@ -457,6 +576,7 @@ export function FirewallAppsView({
           >
             Clear all rules
           </button>
+          )}
         </div>
       </div>
 
@@ -575,13 +695,28 @@ export function FirewallAppsView({
       )}
 
       {/* Main Scrollable Table */}
+      {subTab === "apps" && limitsLoadError && (
+        <div role="alert" className="px-4 py-2 text-[11px] flex items-center gap-2"
+          style={{ color: "var(--status-err)" }}>
+          <span>Speed limiter warning: {limitsLoadError}</span>
+          <button type="button" className="glass-subtle rounded px-2 py-1"
+            onClick={() => setLimitsRevision((n) => n + 1)}>Retry</button>
+        </div>
+      )}
       <div
         className="flex-1 min-h-0 overflow-y-auto"
-        onMouseEnter={() => setIsHoveringTable(true)}
-        onMouseLeave={() => setIsHoveringTable(false)}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
+          pointerInside.current = true;
+          setFrozen(latestOrder.current);
+        }}
+        onPointerLeave={() => {
+          pointerInside.current = false;
+          setFrozen(null);
+        }}
       >
         {subTab === "apps" ? (
-          <table className="w-full table-fixed text-left border-collapse">
+          <table className="w-full min-w-[770px] table-fixed text-left border-collapse">
             <thead
               className="sticky top-0 z-10 backdrop-blur-md"
               style={{ backgroundColor: "var(--glass-strip-bg)" }}
@@ -590,26 +725,26 @@ export function FirewallAppsView({
                 className="border-b text-[11px] font-medium"
                 style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
               >
-                <th className="w-[42%] px-3.5 py-2">
+                <th className="w-[34%] px-3.5 py-2">
                   <button type="button" onClick={() => toggleSort("name")} className="cursor-pointer">
                     Apps{sortIndicator("name")}
                   </button>
                 </th>
-                <th className="w-[13%] px-2 py-2 whitespace-nowrap">In Connections</th>
-                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Out Connections</th>
-                <th className="w-[10%] px-2.5 py-2 whitespace-nowrap">
+                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Inbound</th>
+                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Outbound</th>
+                <th className="w-[13%] px-2.5 py-2 whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("down")} className="cursor-pointer">
-                    ↓{sortIndicator("down")}
+                    Download{sortIndicator("down")}
                   </button>
                 </th>
-                <th className="w-[10%] px-2.5 py-2 whitespace-nowrap">
+                <th className="w-[13%] px-2.5 py-2 whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("up")} className="cursor-pointer">
-                    ↑{sortIndicator("up")}
+                    Upload{sortIndicator("up")}
                   </button>
                 </th>
-                <th className="w-[12%] px-3.5 py-2 text-right whitespace-nowrap">
+                <th className="w-[14%] px-3.5 py-2 text-right whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("today")} className="cursor-pointer">
-                    Traffic{sortIndicator("today")}
+                    Today{sortIndicator("today")}
                   </button>
                 </th>
               </tr>
@@ -622,12 +757,22 @@ export function FirewallAppsView({
                     className="px-4 py-8 text-center text-[11px]"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    No applications match the current filter.
+                    {apps.length ? "No applications match the current filter." : "Applications will appear here after their first network activity."}
                   </td>
                 </tr>
               ) : (
                 <>
-                  {activeRows.length > 0 && (
+                  {sections.managed.length > 0 && (
+                    <>
+                      <tr className="border-b" style={{ borderColor: "var(--glass-border)", backgroundColor: "color-mix(in srgb, var(--accent) 12%, var(--glass-subtle-bg))" }}>
+                        <td colSpan={6} className="px-3.5 py-1.5 text-[11px] font-semibold" style={{ color: "var(--accent-text)" }}>
+                          Pinned · Managed apps ({sections.managed.length})
+                        </td>
+                      </tr>
+                      {sections.managed.map((app) => renderAppRow(app, true))}
+                    </>
+                  )}
+                  {sections.active.length > 0 && (
                     <>
                       <tr
                         className="border-b cursor-pointer"
@@ -638,13 +783,13 @@ export function FirewallAppsView({
                         onClick={() => setShowActiveGroup((v) => !v)}
                       >
                         <td colSpan={6} className="px-3.5 py-1.5 text-[11px] font-semibold">
-                          {showActiveGroup ? "▾" : "▸"} Active Apps ({activeRows.length})
+                          {showActiveGroup ? "▾" : "▸"} Active Apps ({sections.active.length})
                         </td>
                       </tr>
-                      {showActiveGroup && activeRows.map(renderAppRow)}
+                      {showActiveGroup && sections.active.map((app) => renderAppRow(app))}
                     </>
                   )}
-                  {idleRows.length > 0 && (
+                  {sections.idle.length > 0 && (
                     <>
                       <tr
                         className="border-b cursor-pointer"
@@ -655,19 +800,28 @@ export function FirewallAppsView({
                         onClick={() => setShowIdleGroup((v) => !v)}
                       >
                         <td colSpan={6} className="px-3.5 py-1.5 text-[11px] font-semibold">
-                          {showIdleGroup ? "▾" : "▸"} Inactive / Earlier Today ({idleRows.length})
+                          {showIdleGroup ? "▾" : "▸"} Inactive / Earlier Today ({sections.idle.length})
                         </td>
                       </tr>
-                      {showIdleGroup && idleRows.map(renderAppRow)}
+                      {showIdleGroup && sections.idle.map((app) => renderAppRow(app))}
                     </>
                   )}
+                  {sections.unidentified.length > 0 && <>
+                    <tr className="border-b cursor-pointer" style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
+                      onClick={() => setShowUnidentified((v) => !v)}>
+                      <td colSpan={6} className="px-3.5 py-1.5 text-[11px] font-semibold">
+                        {showUnidentified ? "▾" : "▸"} Unidentified processes ({sections.unidentified.length})
+                      </td>
+                    </tr>
+                    {showUnidentified && sections.unidentified.map((app) => renderAppRow(app))}
+                  </>}
                 </>
               )}
             </tbody>
           </table>
         ) : (
           <div className="flex flex-col">
-            <table className="w-full table-fixed text-left border-collapse">
+            <table className="w-full min-w-[770px] table-fixed text-left border-collapse">
               <thead
                 className="sticky top-0 z-10"
                 style={{ backgroundColor: "var(--glass-strip-bg)" }}
@@ -676,13 +830,13 @@ export function FirewallAppsView({
                   className="border-b text-[11px] font-medium"
                   style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
                 >
-                  <th className="w-[34%] px-3.5 py-2">Application</th>
+                  <th className="w-[31%] px-3.5 py-2">Application</th>
                   <th className="w-[10%] px-2 py-2">Dir</th>
                   <th className="w-[10%] px-2 py-2">Action</th>
                   <th className="w-[11%] px-2 py-2">Source</th>
                   <th className="w-[17%] px-2 py-2">Expires</th>
                   <th className="w-[9%] px-2 py-2">Enabled</th>
-                  <th className="w-[9%] px-3.5 py-2 text-right">Remove</th>
+                  <th className="w-[12%] px-3.5 py-2 text-right">Remove</th>
                 </tr>
               </thead>
               <tbody>
@@ -750,17 +904,18 @@ export function FirewallAppsView({
                         <button
                           type="button"
                           role="switch"
+                          aria-label={`Enable ${r.direction} rule for ${r.exe_path}`}
                           aria-checked={r.enabled}
                           onClick={() => handleToggleRule(r)}
-                          className="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors"
+                          className="relative inline-flex items-center h-[18px] w-[30px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors"
                           style={{
                             backgroundColor: r.enabled ? "var(--accent)" : "var(--glass-subtle-bg)",
                             border: "1px solid var(--glass-border)",
                           }}
                         >
                           <span
-                            className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${
-                              r.enabled ? "translate-x-3" : "translate-x-0"
+                            className={`inline-block h-[12px] w-[12px] rounded-full bg-white shadow transition-transform ${
+                              r.enabled ? "translate-x-[12px]" : "translate-x-0"
                             }`}
                           />
                         </button>
@@ -902,6 +1057,59 @@ export function FirewallAppsView({
         />
       )}
 
+      {limitApp && (
+        <div role="dialog" aria-modal="true" aria-label="App speed limits"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
+          <form className="glass-card rounded-lg max-w-sm w-full max-h-full overflow-y-auto p-4 flex flex-col gap-3"
+            onSubmit={(e) => { e.preventDefault(); void saveLimit(); }}>
+            <h3 className="text-[13px] font-semibold">Speed limits · {limitApp.name}</h3>
+            <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              Selected programs share one limit per direction. Existing TCP connections are detected
+              when possible. Reconnect existing UDP traffic to apply limits. Leave a field blank for unlimited.
+            </p>
+            <label className="flex flex-col gap-1 text-[12px]">Download (KiB/s)
+              <input autoFocus type="number" min="64" max="1048576" step="1" value={limitDown}
+                placeholder="Unlimited" onChange={(e) => setLimitDown(e.target.value)}
+                className="glass-subtle rounded px-2 py-1" />
+            </label>
+            <label className="flex flex-col gap-1 text-[12px]">Upload (KiB/s)
+              <input type="number" min="64" max="1048576" step="1" value={limitUp}
+                placeholder="Unlimited" onChange={(e) => setLimitUp(e.target.value)}
+                className="glass-subtle rounded px-2 py-1" />
+            </label>
+            <div className="flex flex-col gap-1 text-[11px]">
+              <span className="font-semibold">Included programs</span>
+              <span style={{ color: "var(--text-secondary)" }}>{limitApp.name} (primary)</span>
+              {!helpersReady && !limitError && <span>Discovering related programs…</span>}
+              {helpersReady && limitHelpers.length === 0 && <span>No eligible helpers detected.</span>}
+              {limitHelpers.length > 0 && <div className="glass-subtle rounded p-2 max-h-36 overflow-y-auto flex flex-col gap-1">
+                {limitHelpers.map((helper) => {
+                  const other = limits.find((r) => r.app_id === helper.app_id);
+                  const conflict = Boolean(other && other.group_id !== limitRootId);
+                  return <label key={helper.exe_path} className="flex items-start gap-2" title={helper.exe_path}>
+                    <input type="checkbox" disabled={conflict} checked={selectedHelpers.has(helper.exe_path)}
+                      onChange={(e) => setSelectedHelpers((old) => {
+                        const next = new Set(old);
+                        if (e.target.checked) next.add(helper.exe_path); else next.delete(helper.exe_path);
+                        return next;
+                      })} className="accent-[var(--accent)]" />
+                    <span className="min-w-0"><span className="font-medium">{helper.name}</span>
+                      {conflict && <span> · Already limited</span>}
+                      <span className="block break-all text-[10px]" style={{ color: "var(--text-secondary)" }}>{helper.exe_path}</span>
+                    </span>
+                  </label>;
+                })}
+              </div>}
+            </div>
+            {limitError && <p role="alert" className="text-[11px]" style={{ color: "var(--status-err)" }}>{limitError}</p>}
+            <div className="flex justify-end gap-2 text-[11px]">
+              <button type="button" disabled={limitSaving} onClick={() => void saveLimit(true)} className="glass-subtle rounded px-2 py-1">Remove</button>
+              <button type="button" disabled={limitSaving} onClick={() => setLimitApp(null)} className="glass-subtle rounded px-2 py-1">Cancel</button>
+              <button type="submit" disabled={limitSaving || !limitsReady || !helpersReady} className="rounded px-3 py-1 disabled:opacity-50" style={{ background: "var(--accent)", color: "white" }}>{limitSaving ? "Saving…" : "Save limits"}</button>
+            </div>
+          </form>
+        </div>
+      )}
       {confirmPanic && (
         <div
           role="dialog"

@@ -23,6 +23,7 @@ Nettle pairs a privileged **Rust Windows service** (`nettle-service`, ETW kernel
   - **Offline Global Traffic Map:** Interactive world map shaded by GeoIP country traffic volume in your chosen theme color.
   - **Usage History:** `7d / 30d / 90d` daily rollups with Top Countries, Top Networks (ASN), and Top Apps.
 - **Per-App Firewall**
+  - Set independent upload and download speed limits shared across an application's connections. See [speed limits and limitations](Docs/speed-limits.md).
   - Click **Inbound** or **Outbound** status pills (`Allowed` / `Blocked`) to block apps **permanently**, for **1 hour**, or **until tomorrow**.
   - Row ordering freezes automatically while hovering over the table so active apps never jump under your cursor.
   - Built-in Windows Firewall drift detection, rule enable/disable toggles, audit log, and **one-click panic recovery** (`Clear all rules`).

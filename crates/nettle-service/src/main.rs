@@ -2,9 +2,7 @@
 
 //! Nettle Windows service and CLI entry point.
 
-mod api;
-mod runner;
-mod service_scm;
+use nettle_service::{api, runner, service_scm};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

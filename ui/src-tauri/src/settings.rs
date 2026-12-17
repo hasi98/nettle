@@ -58,6 +58,8 @@ pub struct UiSettings {
     pub notification_duration_secs: u32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub binary_units: bool,
 }
 
 impl Default for UiSettings {
@@ -73,6 +75,7 @@ impl Default for UiSettings {
             desktop_notifications_enabled: true,
             notification_duration_secs: 7,
             auto_check_updates: true,
+            binary_units: false,
         }
     }
 }

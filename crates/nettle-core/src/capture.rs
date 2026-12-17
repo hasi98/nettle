@@ -234,6 +234,22 @@ fn classify_event_id(event_id: u16) -> Option<(Protocol, Direction)> {
     }
 }
 
+/// Maps raw `Microsoft-Windows-Kernel-Network` ETW endpoints (`saddr`/`sport`, `daddr`/`dport`)
+/// to `(local_addr, local_port, remote_addr, remote_port)`.
+///
+/// In `Microsoft-Windows-Kernel-Network` (TCPv4 10/11, TCPv6 26/27, UDPv4 42/43, UDPv6 58/59),
+/// `saddr`/`sport` is always the local socket endpoint and `daddr`/`dport` is always the remote
+/// peer endpoint for both send and receive events.
+pub fn map_etw_endpoints(
+    _direction: Direction,
+    saddr: Option<IpAddr>,
+    sport: Option<u16>,
+    daddr: Option<IpAddr>,
+    dport: Option<u16>,
+) -> (Option<IpAddr>, Option<u16>, Option<IpAddr>, Option<u16>) {
+    (saddr, sport, daddr, dport)
+}
+
 fn parse_etw_record(
     record: &EventRecord,
     schema_locator: &SchemaLocator,
@@ -266,10 +282,20 @@ fn parse_etw_record(
     let sport = parser.try_parse::<u16>("sport").ok().map(u16::from_be);
     let dport = parser.try_parse::<u16>("dport").ok().map(u16::from_be);
 
-    let (local_addr, local_port, remote_addr, remote_port) = match direction {
-        Direction::Upload => (saddr, sport, daddr, dport),
-        Direction::Download => (daddr, dport, saddr, sport),
-    };
+    tracing::trace!(
+        event_id = record.event_id(),
+        ?direction,
+        pid,
+        ?saddr,
+        ?sport,
+        ?daddr,
+        ?dport,
+        size,
+        "raw ETW network event"
+    );
+
+    let (local_addr, local_port, remote_addr, remote_port) =
+        map_etw_endpoints(direction, saddr, sport, daddr, dport);
 
     if exclude_loopback && is_loopback_pair(local_addr, remote_addr) {
         return None;
@@ -364,5 +390,24 @@ mod tests {
         assert!(is_loopback_pair(v6_lo, v4_ext));
         assert!(!is_loopback_pair(v4_ext, v4_ext));
         assert!(!is_loopback_pair(None, None));
+    }
+
+    #[test]
+    fn maps_etw_endpoints_for_send_and_receive_ipv4_and_ipv6() {
+        let lan_v4 = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 22)));
+        let nasa_v4 = Some(IpAddr::V4(Ipv4Addr::new(198, 118, 240, 10)));
+        let lan_v6 = Some(IpAddr::V6("2001:db8:1::22".parse::<Ipv6Addr>().unwrap()));
+        let remote_v6 = Some(IpAddr::V6("2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap()));
+
+        for event_id in [10u16, 11, 26, 27, 42, 43, 58, 59] {
+            let (proto, dir) = classify_event_id(event_id).unwrap();
+            let is_v6 = matches!(event_id, 26 | 27 | 58 | 59);
+            let (saddr, daddr) = if is_v6 { (lan_v6, remote_v6) } else { (lan_v4, nasa_v4) };
+            let (la, lp, ra, rp) = map_etw_endpoints(dir, saddr, Some(12116), daddr, Some(443));
+            assert_eq!(la, saddr, "event {event_id} ({proto:?} {dir:?}) local_addr");
+            assert_eq!(lp, Some(12116), "event {event_id} ({proto:?} {dir:?}) local_port");
+            assert_eq!(ra, daddr, "event {event_id} ({proto:?} {dir:?}) remote_addr");
+            assert_eq!(rp, Some(443), "event {event_id} ({proto:?} {dir:?}) remote_port");
+        }
     }
 }
