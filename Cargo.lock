@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dns-lookup",
  "ferrisetw",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-service"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "ctrlc",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-spike"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ctrlc",
  "nettle-core",
