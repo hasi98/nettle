@@ -90,6 +90,9 @@ fn main() -> Result<(), String> {
         results.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
     }
     let elapsed = start.elapsed();
+    if let Some(warning) = engine.warning() {
+        return Err(format!("Limiter reported a warning: {warning}"));
+    }
     if !engine.is_running() {
         return Err("Limiter stopped during transfer.".into());
     }

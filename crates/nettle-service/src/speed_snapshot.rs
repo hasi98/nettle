@@ -90,7 +90,7 @@ fn snapshot_family(ipv6: bool) -> std::io::Result<Vec<(u32, FlowTuple)>> {
     }
     // Word-aligned buffer and bounded retries for a table changing during the call.
     for _ in 0..4 {
-        if size < 4 || size > 64 * 1024 * 1024 {
+        if !(4..=64 * 1024 * 1024).contains(&size) {
             return Err(std::io::Error::other("Invalid TCP table size"));
         }
         let mut words = vec![0u32; (size as usize).div_ceil(4)];

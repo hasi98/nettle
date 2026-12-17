@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import type {
   AlertRow,
@@ -20,6 +19,7 @@ import type {
 } from "./types";
 
 const EMPTY_ALERTS: AlertRow[] = [];
+import { resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
 import { TopBar, type NavTab } from "./components/TopBar";
 import { TrafficView } from "./components/TrafficView";
@@ -30,12 +30,6 @@ import { AlertsView } from "./components/AlertsView";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { ToastPopupView } from "./components/ToastPopupView";
 import { TrayPopupView } from "./components/TrayPopupView";
-
-function resolveIsDark(mode: UiSettings["theme"]): boolean {
-  if (mode === "dark") return true;
-  if (mode === "light") return false;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
 
 const preview = import.meta.env.DEV && !isTauri() && new URLSearchParams(location.search).has("preview");
 
@@ -48,77 +42,7 @@ export function App() {
     return <ToastPopupView />;
   }
 
-  if (viewParam === "settings" && isTauri()) return <SettingsWindow />;
   return <MainApp />;
-}
-
-function useAppearance(settings: UiSettings, osReduceTransparency: boolean) {
-  const isDark = resolveIsDark(settings.theme);
-  const accentColor = settings.accent_color ?? "emerald";
-  const themeKey = `${isDark ? "dark" : "light"}-${accentColor}-${Boolean(settings.binary_units)}`;
-  setUseBinaryUnits(Boolean(settings.binary_units));
-
-  useEffect(() => {
-    document.body.classList.add("nettle-app-bg");
-    if (isDark) {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", "light");
-    }
-    document.documentElement.setAttribute("data-accent", accentColor);
-
-    const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
-    document.documentElement.classList.toggle("reduce-transparency", effectiveReduce);
-  }, [isDark, accentColor, settings.reduce_transparency, osReduceTransparency]);
-
-  return themeKey;
-}
-
-function SettingsWindow() {
-  const [settings, setSettings] = useState<UiSettings | null>(null);
-  const [reduce, setReduce] = useState(false);
-  const [status, setStatus] = useState<ServiceStatus | null>(null);
-  const [section] = useState<SettingsSection>(
-    (new URLSearchParams(location.search).get("section") as SettingsSection) || "general"
-  );
-  const [error, setError] = useState("");
-  useEffect(() => {
-    invoke<UiSettings>("get_ui_settings").then(setSettings).catch(e => setError(String(e)));
-    invoke<boolean>("get_os_reduce_transparency").then(setReduce).catch(() => {});
-    invoke<ServiceStatus>("get_service_status").then(setStatus).catch(() => {});
-    const changed = listen<UiSettings>("nettle:ui-settings-changed", e => setSettings(e.payload));
-    return () => { void changed.then(fn => fn()); };
-  }, []);
-  if (!settings) return <div data-tauri-drag-region>{error || "Loading settings…"}</div>;
-  return <DetachedSettings settings={settings} reduce={reduce} status={status} section={section} />;
-}
-
-function DetachedSettings({ settings, reduce, status, section }: {
-  settings: UiSettings; reduce: boolean; status: ServiceStatus | null; section: SettingsSection;
-}) {
-  useAppearance(settings, reduce);
-  const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
-  useEffect(() => {
-    if (section === "updates" || settings.auto_check_updates) {
-      invoke<UpdateCheckResult>("check_for_updates").then(setUpdate).catch(() => {});
-    }
-  }, [section, settings.auto_check_updates]);
-  const [error, setError] = useState("");
-  return <>
-    <SettingsModal detached open initialSection={section}
-      onClose={() => void getCurrentWindow().close()}
-      settings={settings} osReduceTransparency={reduce} status={status}
-      availableUpdate={update}
-      onUpdateChecked={result => void emit("nettle:update-checked", result)}
-      onDataPlanChanged={() => void emit("nettle:plan-changed")}
-      onUpdateSettings={next => {
-        setError("");
-        invoke("save_ui_settings", { settings: next, isDark: resolveIsDark(next.theme) })
-          .catch(e => setError(String(e)));
-      }}
-    />
-    {error && <div role="alert" className="fixed bottom-1 left-2 z-[60] text-red-400">{error}</div>}
-  </>;
 }
 
 function MainApp() {

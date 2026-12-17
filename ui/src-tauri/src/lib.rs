@@ -386,28 +386,42 @@ async fn open_settings_window(app: AppHandle, section: String) -> Result<(), Str
         ))
     };
     if let Some(win) = app.get_webview_window("settings") {
-        win.show().map_err(|e| e.to_string())?;
         win.unminimize().map_err(|e| e.to_string())?;
         center_over_main(&win).map_err(|e| e.to_string())?;
-        win.set_focus().map_err(|e| e.to_string())?;
-        if section != "general" {
-            win.emit("nettle:settings-section", section).map_err(|e| e.to_string())?;
+        // A newly created window stays hidden until its UI has rendered.
+        if win.is_visible().map_err(|e| e.to_string())? {
+            win.set_focus().map_err(|e| e.to_string())?;
         }
+        win.emit("nettle:settings-section", section).map_err(|e| e.to_string())?;
         return Ok(());
     }
-    let url = format!("index.html?view=settings&section={section}");
+    let url = format!("settings.html?section={section}");
+    let background = if load_settings().theme == ThemeMode::Light {
+        tauri::window::Color(239, 245, 241, 255)
+    } else {
+        tauri::window::Color(17, 26, 22, 255)
+    };
     let win = tauri::WebviewWindowBuilder::new(&app, "settings", tauri::WebviewUrl::App(url.into()))
         .title("Nettle Settings")
         .inner_size(690.0, 480.0)
         .min_inner_size(600.0, 400.0)
         .decorations(false)
-        .shadow(true)
+        .shadow(false)
+        .background_color(background)
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
     center_over_main(&win).map_err(|e| e.to_string())?;
-    win.show().map_err(|e| e.to_string())?;
-    win.set_focus().map_err(|e| e.to_string())
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_ui_ready(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "settings" {
+        return Err("Only the settings window can signal readiness".into());
+    }
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -463,7 +477,7 @@ pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
     .resizable(false)
     .maximizable(false)
     .decorations(false)
-    .shadow(true)
+    .shadow(false)
     .center()
     .build()
     {
@@ -658,6 +672,7 @@ pub fn run() {
             start_local_service,
             get_app_icon,
             open_settings_window,
+            settings_ui_ready,
             get_ui_settings,
             save_ui_settings,
             get_os_reduce_transparency,

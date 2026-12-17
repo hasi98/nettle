@@ -19,7 +19,7 @@
         "resizable": false,
         "maximizable": false,
         "decorations": false,
-        "shadow": true
+        "shadow": false
       }
     ],
     "security": {

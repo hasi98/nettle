@@ -255,6 +255,16 @@ select option {
   --grid-color: #9fbdb828;
 }
 .studio { font-size: 12px; background: var(--bg-gradient); }
+/* Draw the same frame on all four edges inside the undecorated window. */
+.studio::after,
+[aria-label="Settings"].detached::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--glass-border);
+  pointer-events: none;
+  z-index: 100;
+}
 .studio [class~="text-[11px]"], .studio [class~="text-[12px]"] { font-size: 12px; }
 .studio [class~="text-[10px]"] { font-size: 11px; }
 .studio button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
@@ -337,6 +347,11 @@ select option {
 [aria-label="Settings"] .glass-card button { min-height:26px; }
 
 .studio main[data-view="protect"] td[colspan]:not(.text-center) { height:30px; padding-block:5px; }
-[aria-label="Settings"].detached { padding:0; background:var(--glass-strip-bg); }
-[aria-label="Settings"].detached > .glass-card { width:100%; height:100%; border-radius:0; }
+[aria-label="Settings"].detached {
+  padding:0; background:var(--bg-gradient); backdrop-filter:none;
+}
+[aria-label="Settings"].detached > .glass-card {
+  width:100%; height:100%; border-radius:0; border:0; box-shadow:none;
+  background:var(--bg-gradient); backdrop-filter:none;
+}
 .detached .settings-title { cursor:move; }
