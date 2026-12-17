@@ -1,82 +1,87 @@
 <div align="center">
-  <img src="ui/src-tauri/icons/128x128.png" alt="Nettle Logo" width="96" height="96" />
+  <img src="ui/src-tauri/icons/128x128.png" alt="Nettle logo" width="88" height="88" />
   <h1>Nettle</h1>
+  <p><strong>See and control your Windows network traffic.</strong></p>
+  <p>An open-source desktop network monitor with per-app firewall rules, shared speed limits and activity alerts.</p>
   <p>
-    <strong>An open-source Windows network monitor, alert engine, and per-app firewall.</strong>
+    <a href="https://github.com/hasi98/nettle/releases/latest"><strong>Download for Windows</strong></a>
+    &nbsp;·&nbsp; <a href="Docs/speed-limits.md">Speed limits</a>
+    &nbsp;·&nbsp; <a href="Docs/troubleshooting.md">Troubleshooting</a>
+    &nbsp;·&nbsp; <a href="SECURITY.md">Security</a>
   </p>
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-3f8a5e?style=flat-square" alt="License: GPL-3.0-or-later" /></a>
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-2c6fb3?style=flat-square" alt="Platform: Windows 10/11 x64" />
-    <img src="https://img.shields.io/badge/Built%20with-Rust%20%C2%B7%20Tauri%20v2%20%C2%B7%20React-5551b8?style=flat-square" alt="Built with Rust, Tauri v2, and React" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-3f8a5e?style=flat-square" alt="GPL-3.0-or-later" /></a>
+    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2c6fb3?style=flat-square" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20Tauri%20%2B%20React-5551b8?style=flat-square" alt="Rust, Tauri and React" />
   </p>
 </div>
 
----
+## Dashboard
 
-Nettle pairs a privileged **Rust Windows service** (`nettle-service`, ETW kernel network capture + SQLite + Windows Firewall) with a lightweight **Tauri v2 + React** desktop UI — giving you GlassWire-style visibility and control without telemetry, accounts, or paywalls.
+![Nettle traffic dashboard with a stacked per-application bandwidth graph](Docs/screenshots/traffic.png)
 
-## Features
+The dashboard shows download and upload speeds, active applications and historical traffic. Switch time ranges, inspect individual apps, or explore breakdowns and usage history.
 
-- **Traffic Monitor**
-  - **Live Throughput Graph:** Stacked per-application download/upload curves (`5 min`, `1 hour`, `24 hours`, `7 days`) with timeline zoom slider and clustered alert badges.
-  - **4-Column Breakdown:** Side-by-side **Apps**, **Hosts**, **Traffic Type (Port/Service)**, and **Countries** views.
-  - **Offline Global Traffic Map:** Interactive world map shaded by GeoIP country traffic volume in your chosen theme color.
-  - **Usage History:** `7d / 30d / 90d` daily rollups with Top Countries, Top Networks (ASN), and Top Apps.
-- **Per-App Firewall**
-  - Set independent upload and download speed limits shared across an application's connections. See [speed limits and limitations](Docs/speed-limits.md).
-  - Click **Inbound** or **Outbound** status pills (`Allowed` / `Blocked`) to block apps **permanently**, for **1 hour**, or **until tomorrow**.
-  - Row ordering freezes automatically while hovering over the table so active apps never jump under your cursor.
-  - Built-in Windows Firewall drift detection, rule enable/disable toggles, audit log, and **one-click panic recovery** (`Clear all rules`).
-- **Smart Alert Engine & Desktop Popups**
-  - Alerts on **first network activity of a new app**, **new destination hosts** (after a 7-day learning baseline), and **bandwidth spikes**.
-  - Custom frosted **bottom-right desktop popup window** (independent of Windows Notification Center) with configurable display duration (`3s–30s`), master toggle, and per-category controls.
-- **Connection Inspector**
-  - Real-time and historical connections enriched with local Windows DNS Client ETW answers, optional reverse DNS, country flags, and ASN/ISP lookup.
-- **Appearance & Themes**
-  - **Dark**, **Light**, and **System** modes with frosted glass surfaces, **Reduce transparency**, optional native **Mica / Acrylic** vibrancy, and **6 accent color themes** (`Emerald`, `Ocean`, `Indigo`, `Teal`, `Amber`, `Rose`).
+Screenshots show the actual frontend rendered in a browser with **sample data**. The Windows service is disconnected in this preview.
 
----
+<details>
+<summary>Firewall and settings screenshots</summary>
 
-## Architecture
+### Firewall
 
-| Component | Path | Role |
-| --- | --- | --- |
-| Core library | [`crates/nettle-core`](crates/nettle-core) | ETW capture types, SQLite migrations & queries, alert detectors, GeoIP/ASN, firewall helpers |
-| Windows service | [`crates/nettle-service`](crates/nettle-service) | Privileged `LocalSystem` service, ETW collector, local HTTP/WebSocket API (`127.0.0.1:47821`) |
-| Desktop UI | [`ui/`](ui) | Tauri v2 (`ui/src-tauri`) + React 19 + TypeScript + Tailwind CSS v4 + ECharts 6 |
-| Spike / CLI helper | [`crates/nettle-spike`](crates/nettle-spike) | Helper binary for diagnostics and spike testing |
+![Nettle firewall application table with sample applications](Docs/screenshots/firewall.png)
 
----
+### Settings
 
-## Building from Source
+![Nettle settings showing general preferences in the browser preview](Docs/screenshots/settings.png)
 
-### Prerequisites
-- **Windows 10/11 (x64)**
-- **Rust** toolchain (`rustup` / `cargo`)
-- **Node.js** (LTS) and `npm`
+</details>
 
-### Run Tests & Lints
+## What Nettle does
+
+- **Monitor traffic** with a live stacked graph, application and host breakdowns, a country map and historical usage.
+- **Control applications** with inbound and outbound Windows Firewall rules, including temporary blocks.
+- **Limit bandwidth** with separate upload and download caps shared across an application's connections. Related executables can be selected for a shared limit. See [speed limits and limitations](Docs/speed-limits.md).
+- **Investigate activity** through connection history, DNS and optional GeoIP enrichment.
+- **Receive alerts** for new applications, new destinations and bandwidth spikes.
+- **Stay local** with a Windows service and SQLite storage. No account is required.
+
+## Get started
+
+1. Download the Windows NSIS installer and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/hasi98/nettle/releases/latest).
+2. Verify the installer hash against the checksum file.
+3. Run the installer with administrator permission. The service needs elevated privileges for network capture and firewall control.
+4. Open Nettle and use **Traffic**, **Firewall**, **Connections** and **Alerts** to explore activity.
+
+The installer is currently unsigned. Windows may display an unknown-publisher warning. See the installation and security notes below before running it.
+
+The in-app update checker looks for the latest GitHub Release. When a newer release is available, Nettle can download the installer, verify its SHA-256 checksum and launch it with Windows permission.
+
+## Development
+
+Requirements are Windows 10/11 x64, Rust with Cargo, Node.js and npm.
+
 ```powershell
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-```
-
-### Build Standalone Desktop Executable
-```powershell
 ./scripts/stage-sidecar.ps1
 cd ui
 npm ci
-npm run tauri build -- --no-bundle
-```
-The compiled executable is written to `ui/src-tauri/target/release/ui.exe`.
-
-### Build NSIS Installer
-```powershell
-./scripts/stage-sidecar.ps1
-cd ui
-npm ci
+npm test
+npm run build
 npm run tauri build -- --bundles nsis
 ```
+
+For a desktop build without an installer, use `npm run tauri build -- --no-bundle`. See the [release workflow](.github/workflows/release.yml) for packaging and checks.
+
+## Architecture
+
+| Component | Role |
+| --- | --- |
+| [Core](crates/nettle-core) | Capture types, SQLite, alerts, enrichment and firewall helpers |
+| [Windows service](crates/nettle-service) | Privileged network capture, firewall and speed limits, local HTTP/WebSocket API |
+| [Desktop UI](ui) | Tauri, React, TypeScript and ECharts |
+| [Spike helper](crates/nettle-spike) | Diagnostic tooling |
 
 ---
 
@@ -86,7 +91,7 @@ npm run tauri build -- --bundles nsis
 1. Download `Nettle_<version>_x64-setup.exe` and `SHA256SUMS.txt` from GitHub Releases.
 2. Verify the SHA-256 checksum in PowerShell before running:
    ```powershell
-   Get-FileHash .\Nettle_0.1.0_x64-setup.exe -Algorithm SHA256
+   Get-FileHash .\Nettle_1.0.0_x64-setup.exe -Algorithm SHA256
    ```
    Compare the hash with the matching line in `SHA256SUMS.txt`.
 3. Run the installer as Administrator (per-machine install to `C:\Program Files\Nettle`).
@@ -111,7 +116,7 @@ Run **Uninstall** from Windows **Apps & Features** (or `C:\Program Files\Nettle\
 - **Windows service:** Registers `Nettle` (`LocalSystem`, `Automatic (Delayed)`, restart-on-failure).
 - **Data directory:** `%ProgramData%\Nettle\` (`nettle.db` SQLite history/rules, `api.token`, `logs\`, `geo\`).
 - **Windows Firewall:** Creates rules strictly inside the `"Nettle"` rule group (`Nettle: ...`). Never modifies or deletes rules outside that group.
-- **Outbound network requests:** Only one optional monthly request to `download.db-ip.com` for DB-IP Lite GeoIP/ASN updates (can be disabled in Settings). No telemetry or cloud APIs.
+- **Outbound network requests:** Optional DB-IP database updates, DNS lookups and GitHub release checks can contact external services. These features can be controlled in Settings. Nettle does not send telemetry.
 - **Autostart (optional):** Only if enabled in the installer or Settings, adds `HKCU\Software\Microsoft\CurrentVersion\Run\Nettle` (`--hidden`).
 
 ### Capture & Privacy Notes
