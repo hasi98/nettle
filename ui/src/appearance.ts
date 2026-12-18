@@ -3,6 +3,16 @@ import { useEffect } from "react";
 import type { UiSettings } from "./types";
 import { setUseBinaryUnits } from "./utils/format";
 
+export function initialTheme(): UiSettings["theme"] {
+  try {
+    const opening = new URLSearchParams(location.search).get("openingTheme");
+    if (opening === "light" || opening === "dark") return opening;
+    const theme = localStorage.getItem("nettle:theme");
+    if (theme === "light" || theme === "dark" || theme === "system") return theme;
+  } catch { /* Storage unavailable */ }
+  return "dark";
+}
+
 export function resolveIsDark(mode: UiSettings["theme"]): boolean {
   if (mode === "dark") return true;
   if (mode === "light") return false;
@@ -16,6 +26,7 @@ export function useAppearance(settings: UiSettings, osReduceTransparency: boolea
   setUseBinaryUnits(Boolean(settings.binary_units));
 
   useEffect(() => {
+    try { localStorage.setItem("nettle:theme", settings.theme); } catch { /* Storage unavailable */ }
     document.body.classList.add("nettle-app-bg");
     if (isDark) {
       document.documentElement.removeAttribute("data-theme");
@@ -26,7 +37,7 @@ export function useAppearance(settings: UiSettings, osReduceTransparency: boolea
 
     const effectiveReduce = settings.reduce_transparency || osReduceTransparency;
     document.documentElement.classList.toggle("reduce-transparency", effectiveReduce);
-  }, [isDark, accentColor, settings.reduce_transparency, osReduceTransparency]);
+  }, [isDark, accentColor, settings.theme, settings.reduce_transparency, osReduceTransparency]);
 
   return themeKey;
 }

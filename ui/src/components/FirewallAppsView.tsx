@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSummary, ConnectionRow, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
 import { getBlockRefusal, isUnidentifiedPath, partitionFirewallApps } from "../utils/firewall";
 import { formatBytes, formatRate } from "../utils/format";
+import { useWindowVisibility } from "../utils/useWindowVisibility";
 import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import type { RelatedAppExe } from "./BlockConfirmModal";
@@ -60,6 +61,7 @@ export function FirewallAppsView({
   onSelectApp: (app: AppSummary) => void;
   onRefresh: () => void;
 }) {
+  const windowVisible = useWindowVisibility();
   const [subTab, setSubTab] = useState<SubTab>("apps");
   const [filter, setFilter] = useState<FilterChip>("all");
   const [search, setSearch] = useState("");
@@ -91,6 +93,7 @@ export function FirewallAppsView({
   const [limitsRevision, setLimitsRevision] = useState(0);
 
   useEffect(() => {
+    if (!windowVisible) return;
     let cancelled = false;
     let pending = false;
     const refresh = () => {
@@ -110,7 +113,7 @@ export function FirewallAppsView({
     refresh();
     const timer = setInterval(refresh, 5000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [limitsRevision]);
+  }, [limitsRevision, windowVisible]);
 
   const openLimit = (app: AppSummary) => {
     const current = limits.find((item) => item.app_id === app.app_id);

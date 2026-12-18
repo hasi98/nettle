@@ -63,6 +63,21 @@ describe("appColor", () => {
 });
 
 describe("buildTop5PlusOther", () => {
+  it("bounds dense chart data while preserving byte totals", () => {
+    const series: AppUsageSeries[] = [{
+      app_id: 1, name: "App", exe_path: "app.exe",
+      points: Array.from({ length: 2000 }, (_, i) => ({
+        ts: 1000 + i * 60, bytes_down: 60, bytes_up: 30,
+      })),
+    }];
+    const result = buildTop5PlusOther(series, "down", 60);
+    expect(result.timestamps.length).toBeLessThanOrEqual(720);
+    expect(result.bands[0].points.length).toBe(result.timestamps.length);
+    expect(result.totalDown).toBe(120000);
+    expect(result.totalUp).toBe(60000);
+    expect(result.bands[0].totalBytes).toBe(120000);
+    expect(result.bands[0].points.every(([, rate]) => rate === 1)).toBe(true);
+  });
   it("keeps top 5 apps and merges remaining apps into Other", () => {
     const series: AppUsageSeries[] = Array.from({ length: 7 }, (_, i) => ({
       app_id: i + 1,

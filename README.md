@@ -2,7 +2,7 @@
   <img src="ui/src-tauri/icons/128x128.png" alt="Nettle logo" width="88" height="88" />
   <h1>Nettle</h1>
   <p><strong>See and control your Windows network traffic.</strong></p>
-  <p>An open-source desktop network monitor with per-app firewall rules, shared speed limits and activity alerts.</p>
+  <p>An open-source desktop network monitor with per-app firewall rules, shared speed limits, local device discovery and activity alerts.</p>
   <p>
     <a href="https://github.com/hasi98/nettle/releases/latest"><strong>Download for Windows</strong></a>
     &nbsp;·&nbsp; <a href="Docs/speed-limits.md">Speed limits</a>
@@ -43,7 +43,8 @@ Screenshots show the actual frontend rendered in a browser with **sample data**.
 - **Control applications** with inbound and outbound Windows Firewall rules, including temporary blocks.
 - **Limit bandwidth** with separate upload and download caps shared across an application's connections. Related executables can be selected for a shared limit. See [speed limits and limitations](Docs/speed-limits.md).
 - **Investigate activity** through connection history, DNS and optional GeoIP enrichment.
-- **Receive alerts** for new applications, new destinations and bandwidth spikes.
+- **Discover local devices** on a directly connected LAN with IPv4 discovery, cached IPv6 neighbors, offline IEEE manufacturer lookup, device labels and per-network history. Optional auto-scan is off by default.
+- **Receive alerts** for new applications, new destinations, bandwidth spikes and newly seen devices. The first successful device scan establishes a silent baseline.
 - **Stay local** with a Windows service and SQLite storage. No account is required.
 
 ## Get started
@@ -51,7 +52,7 @@ Screenshots show the actual frontend rendered in a browser with **sample data**.
 1. Download the Windows NSIS installer and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/hasi98/nettle/releases/latest).
 2. Verify the installer hash against the checksum file.
 3. Run the installer with administrator permission. The service needs elevated privileges for network capture and firewall control.
-4. Open Nettle and use **Traffic**, **Firewall**, **Connections** and **Alerts** to explore activity.
+4. Open Nettle and use **Traffic**, **Firewall**, **Connections**, **Devices** and **Alerts** to explore activity.
 
 The installer is currently unsigned. Windows may display an unknown-publisher warning. See the installation and security notes below before running it.
 
@@ -79,7 +80,7 @@ For a desktop build without an installer, use `npm run tauri build -- --no-bundl
 | Component | Role |
 | --- | --- |
 | [Core](crates/nettle-core) | Capture types, SQLite, alerts, enrichment and firewall helpers |
-| [Windows service](crates/nettle-service) | Privileged network capture, firewall and speed limits, local HTTP/WebSocket API |
+| [Windows service](crates/nettle-service) | Privileged network capture, firewall, speed limits, LAN discovery and local HTTP/WebSocket API |
 | [Desktop UI](ui) | Tauri, React, TypeScript and ECharts |
 | [Spike helper](crates/nettle-spike) | Diagnostic tooling |
 

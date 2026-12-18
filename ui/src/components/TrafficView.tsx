@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { sampleApps, sampleUsage } from "../sampleTraffic";
+import { reportOpening } from "../utils/openingTiming";
 import { invoke } from "@tauri-apps/api/core";
-import * as echarts from "echarts";
+import * as echarts from "../charts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { feature } from "topojson-client";
-import worldAtlas from "world-atlas/countries-110m.json";
 import type { AlertRow, AppSummary, DataPlanStatus, GroupRow, LiveTick, UsageResponse } from "../types";
 import {
   appColor,
@@ -73,7 +72,9 @@ function cleanAntimeridianRing(ring: number[][]): number[][][] {
 }
 
 let worldMapRegistered = false;
-function ensureWorldMapRegistered() {
+async function ensureWorldMapRegistered() {
+  await import("../chartsMap");
+  const [{ feature }, { default: worldAtlas }] = await Promise.all([import("topojson-client"), import("world-atlas/countries-110m.json")]);
   if (worldMapRegistered) return;
   const topo = worldAtlas as unknown as Parameters<typeof feature>[0] & {
     objects: { countries: Parameters<typeof feature>[1] };
@@ -365,6 +366,7 @@ export function TrafficView({
         appId: appParam,
       });
       setUsage(resp);
+      reportOpening("traffic_data_ready");
 
       if (subMode === "breakdown" || subMode === "map") {
         const [hosts, ports, countries] = await Promise.all([
@@ -383,6 +385,7 @@ export function TrafficView({
         setCountryGroups(countries);
       }
     } catch {
+      reportOpening("traffic_data_error");
       // handled cleanly via UI state
     } finally {
       setLoading(false);
@@ -390,7 +393,7 @@ export function TrafficView({
   }, [subMode, preview]);
 
   useEffect(() => {
-    if (!connected && !preview) return;
+    if (paused || (!connected && !preview)) return;
     loadUsage(range, filterAppId);
     const interval = setInterval(() => {
       if (!paused) loadUsage(range, filterAppId);
@@ -680,10 +683,16 @@ export function TrafficView({
     });
   }, [subMode, latestTick, paused, range, direction, stacked.bands, filterAppId, apps]);
 
+  const [mapReady, setMapReady] = useState(false);
+
   // World Map setup & data
   useEffect(() => {
     if (subMode !== "map" || !mapChartEl.current) return;
-    ensureWorldMapRegistered();
+    if (!mapReady) {
+      let cancelled = false;
+      void ensureWorldMapRegistered().then(() => { if (!cancelled) setMapReady(true); }).catch(console.error);
+      return () => { cancelled = true; };
+    }
     const chart = echarts.init(mapChartEl.current);
     mapChartRef.current = chart;
     const ro = new ResizeObserver(() => {
@@ -695,7 +704,7 @@ export function TrafficView({
       chart.dispose();
       mapChartRef.current = null;
     };
-  }, [subMode]);
+  }, [subMode, mapReady]);
 
   useEffect(() => {
     const chart = mapChartRef.current;
@@ -772,7 +781,7 @@ export function TrafficView({
       },
       true,
     );
-  }, [subMode, countryGroups, themeKey]);
+  }, [subMode, countryGroups, themeKey, mapReady]);
 
   // Usage bar chart setup
   useEffect(() => {

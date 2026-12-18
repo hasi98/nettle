@@ -14,6 +14,10 @@ use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION
 use crate::config::{RetentionConfig, StorageConfig};
 use crate::ports::lookup_port;
 
+#[path = "device_storage.rs"]
+mod device_storage;
+pub use device_storage::*;
+
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE apps (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -548,6 +552,10 @@ pub struct AlertSettings {
     pub toast_spike: bool,
     #[serde(default = "default_true")]
     pub toast_data_plan: bool,
+    #[serde(default = "default_true")]
+    pub history_device: bool,
+    #[serde(default = "default_true")]
+    pub toast_device: bool,
     pub first_app_min_bytes: u64,
     pub first_app_debounce_secs: i64,
     pub new_host_baseline_days: i64,
@@ -571,6 +579,8 @@ impl Default for AlertSettings {
             toast_new_hosts: false,
             toast_spike: true,
             toast_data_plan: true,
+            history_device: true,
+            toast_device: true,
             first_app_min_bytes: 10_000,
             first_app_debounce_secs: 60,
             new_host_baseline_days: 7,
@@ -1948,6 +1958,8 @@ impl Database {
                         settings.toast_data_plan = b;
                     }
                 }
+                "history_device" => { if let Ok(b) = v.parse() { settings.history_device = b; } }
+                "toast_device" => { if let Ok(b) = v.parse() { settings.toast_device = b; } }
                 "first_app_min_bytes" => {
                     if let Ok(n) = v.parse() {
                         settings.first_app_min_bytes = n;
@@ -2005,7 +2017,7 @@ impl Database {
         now_utc: i64,
     ) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
-        let pairs: [(&str, String); 17] = [
+        let pairs: [(&str, String); 19] = [
             ("history_first_app", s.history_first_app.to_string()),
             ("history_new_hosts", s.history_new_hosts.to_string()),
             ("history_spike", s.history_spike.to_string()),
@@ -2014,6 +2026,8 @@ impl Database {
             ("toast_new_hosts", s.toast_new_hosts.to_string()),
             ("toast_spike", s.toast_spike.to_string()),
             ("toast_data_plan", s.toast_data_plan.to_string()),
+            ("history_device", s.history_device.to_string()),
+            ("toast_device", s.toast_device.to_string()),
             ("first_app_min_bytes", s.first_app_min_bytes.to_string()),
             (
                 "first_app_debounce_secs",
@@ -3301,6 +3315,13 @@ fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
         tx.pragma_update(None, "user_version", 5i64)?;
         tx.commit()?;
     }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < 6 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(device_storage::MIGRATION_V6_SQL)?;
+        tx.pragma_update(None, "user_version", 6i64)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -3922,7 +3943,7 @@ mod tests {
         let ver: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 5);
+        assert_eq!(ver, 6);
 
         let mut db = Database { conn };
         let app_id: i64 = db

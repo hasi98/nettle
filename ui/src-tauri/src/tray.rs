@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! System tray icon, menu, and frameless mini-widget popup toggle.
+//! System tray icon and menu.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -76,34 +76,13 @@ pub fn setup_tray(
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
-                position,
                 ..
             } = event
             {
                 let app = tray.app_handle();
-                if let Some(popup) = app.get_webview_window("tray-popup") {
-                    let _ = popup.close();
-                } else {
-                    let x = (position.x as i32 - 160).max(8) as f64;
-                    let y = (position.y as i32 - 232).max(8) as f64;
-                    if let Ok(popup) = tauri::WebviewWindowBuilder::new(
-                        app,
-                        "tray-popup",
-                        tauri::WebviewUrl::App("index.html?view=tray".into()),
-                    )
-                    .title("Nettle")
-                    .inner_size(320.0, 220.0)
-                    .resizable(false)
-                    .decorations(false)
-                    .transparent(true)
-                    .skip_taskbar(true)
-                    .always_on_top(true)
-                    .position(x, y)
-                    .build()
-                    {
-                        let _ = popup.set_focus();
-                    }
-                }
+                let flags = app.state::<crate::RuntimeFlags>();
+                crate::opening::begin("tray_click");
+                crate::ensure_main_window(app, &flags.window_active);
             }
         })
         .build(app)?;

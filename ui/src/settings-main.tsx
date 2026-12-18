@@ -13,3 +13,4 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <SettingsWindow />
   </React.StrictMode>,
 );
+import "./disableContextMenu";

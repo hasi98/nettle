@@ -5,10 +5,30 @@
     <link rel="icon" type="image/png" href="/src/assets/nettle-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Nettle · Network Monitor</title>
+    <script src="/startup-theme.js"></script>
+    <style>
+      html { background: #121a16; color: #e2e6ea; }
+      html[data-theme="light"] { background: #e9f0ec; color: #17251e; }
+      html[data-popup] { background: transparent; }
+      html[data-popup] .boot-shell { display: none; }
+      body { margin: 0; }
+      .boot-shell { font: 12px system-ui, sans-serif; padding: 0; }
+      .boot-mast { height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 18px; border-bottom: 1px solid #84928c40; }
+      .boot-nav { display: flex; gap: 22px; opacity: .75; }
+      .boot-content { padding: 16px; }
+      .boot-chart { margin-top: 14px; height: 340px; border: 1px solid #84928c40; border-radius: 8px; background: repeating-linear-gradient(to bottom, transparent 0 47px, #84928c20 48px 49px); }
+      .boot-label { opacity: .7; font-size: 11px; }
+    </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-shell" role="status" aria-busy="true">
+        <div class="boot-mast"><strong>Nettle</strong><div class="boot-nav"><span>Traffic</span><span>Firewall</span><span>Connections</span><span>Alerts</span></div></div>
+        <div class="boot-content"><span class="boot-label">Opening Nettle…</span><div class="boot-chart"></div></div>
+        <span id="opening-ready" hidden></span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

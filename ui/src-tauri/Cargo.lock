@@ -2446,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dns-lookup",
  "ferrisetw",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-service"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "ctrlc",
@@ -4918,10 +4918,11 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "nettle-core",
  "nettle-service",
  "png",
  "reqwest 0.12.28",
@@ -4936,6 +4937,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "webview2-com",
  "window-vibrancy",
  "windows 0.62.2",
 ]

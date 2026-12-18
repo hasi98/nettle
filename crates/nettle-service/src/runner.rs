@@ -262,13 +262,16 @@ pub fn run_with_ready(
     let speed_limits = Arc::new(crate::speed_limits::SpeedManager::new(
         db_path.with_file_name("speed-limits.json"), &read_db,
     ));
+    let write_db = Arc::new(Mutex::new(write_db));
+    let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
     let api_state = ApiState {
+        devices,
         token: Arc::new(token),
         port: api_cfg.port,
         started_at: Instant::now(),
         db_path: db_path.clone(),
         read_db: Arc::new(Mutex::new(read_db)),
-        write_db: Arc::new(Mutex::new(write_db)),
+        write_db,
         ring_buffer: Arc::clone(&ring_buffer),
         capture_running: Arc::clone(&capture_running),
         dropped_events: Arc::clone(&dropped_events),

@@ -188,6 +188,58 @@ body.nettle-tray-bg {
   background: transparent;
 }
 
+.workspace-loading {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  color: var(--text-secondary);
+}
+.workspace-loading-label { font-size: 11px; }
+.workspace-loading i {
+  display: block;
+  height: 9px;
+  border-radius: 4px;
+  background: var(--glass-hover);
+}
+.workspace-loading-metrics, .workspace-loading-toolbar, .workspace-loading-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.workspace-loading-metrics i { width: 18%; height: 26px; }
+.workspace-loading-chart, .workspace-loading-table {
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: var(--glass-bg);
+}
+.workspace-loading-chart {
+  flex: 1;
+  min-height: 120px;
+  background-image: repeating-linear-gradient(to bottom, transparent 0 47px, var(--grid-color) 48px 49px);
+}
+.workspace-loading-table { overflow: hidden; }
+.workspace-loading-toolbar, .workspace-loading-row { padding: 10px 14px; }
+.workspace-loading-toolbar { background: var(--glass-subtle-bg); }
+.workspace-loading-toolbar i { width: 90px; height: 16px; }
+.workspace-loading-row { height: 32px; border-top: 1px solid var(--glass-border); }
+.workspace-loading-row i:first-child { width: 28%; }
+.workspace-loading-row i:nth-child(2) { width: 12%; margin-left: auto; }
+.workspace-loading-row i:last-child { width: 10%; }
+.workspace-error {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+.workspace-error strong { color: var(--text-primary); }
+.workspace-error button { padding: 4px 12px; border-radius: 5px; cursor: pointer; }
+
 .glass-strip {
   background: var(--glass-strip-bg);
   backdrop-filter: blur(18px);
@@ -350,8 +402,68 @@ select option {
 [aria-label="Settings"].detached {
   padding:0; background:var(--bg-gradient); backdrop-filter:none;
 }
+.settings-loading {
+  min-height:100vh; padding:16px; background:var(--bg-gradient);
+  color:var(--text-secondary); font: 12px system-ui, sans-serif;
+}
 [aria-label="Settings"].detached > .glass-card {
   width:100%; height:100%; border-radius:0; border:0; box-shadow:none;
   background:var(--bg-gradient); backdrop-filter:none;
 }
 .detached .settings-title { cursor:move; }
+
+/* Local device inventory */
+.devices-page {display:flex;flex-direction:column;flex:1;min-height:0;font-size:12px;--line:var(--glass-border);--muted:var(--text-secondary);--wash:color-mix(in srgb,var(--accent) 12%,transparent)}
+.dv-tools,.dv-summary,.devices-page footer,.dv-name,.devices-page label,.devices-page button,.dv-name i {display:flex;align-items:center;gap:7px}
+.dv-tools,.dv-summary,.devices-page footer {padding:9px 12px;gap:14px;flex-wrap:wrap}
+.dv-tools,.dv-summary,.devices-page td,.devices-page th {border-bottom:1px solid var(--line)}
+.devices-page :is(select,button,input[type=number],dialog input),.dv-search {background:var(--glass-strip-bg);border:1px solid var(--line);border-radius:7px;padding:4px 9px;height:29px;font:inherit;color:inherit}
+.devices-page button {cursor:pointer;justify-content:center}
+.devices-page button:hover {background:var(--wash);color:var(--accent-text)}
+.devices-page button:disabled {opacity:.6;cursor:default}
+.devices-page button.dv-primary {background:var(--accent);color:var(--on-accent);font-weight:600;padding-inline:13px}
+.devices-page button.dv-primary:hover {background:var(--accent);color:var(--on-accent);filter:brightness(1.08)}
+.dv-search {color:var(--muted);width:220px;max-width:28%}
+.dv-search input {background:none;border:none;outline:none;width:100%;min-width:0;color:var(--text-primary)}
+.dv-search:focus-within {border-color:var(--accent)}
+.dv-switch {margin-left:auto;cursor:pointer}
+.dv-switch input {appearance:none;width:28px;height:16px;background:color-mix(in srgb,var(--muted) 45%,transparent);border-radius:10px;padding:2px;cursor:pointer}
+.dv-switch input:checked {background:var(--accent)}
+.dv-switch input:before {content:"";display:block;width:12px;height:12px;background:white;border-radius:50%}
+.dv-switch input:checked:before {transform:translateX(12px)}
+.devices-page input[type=number] {width:66px}
+.dv-summary,.devices-page footer,.devices-page small,.dv-old,.dv-message {color:var(--muted);font-size:11px}
+.dv-summary {position:relative}
+.dv-summary strong {color:var(--text-primary);font-size:12px}
+.dv-summary progress {position:absolute;bottom:0;left:0;width:100%;height:3px;accent-color:var(--accent)}
+.dv-scroll {flex:1;min-height:0;overflow:auto}
+.dv-scroll table {font-size:12px;width:100%;table-layout:fixed;text-align:left;border-spacing:0;border-collapse:separate}
+.dv-scroll th {position:sticky;top:0;background:var(--glass-strip-bg);z-index:1}
+.dv-scroll :is(th,td) {padding-inline:10px;overflow-wrap:anywhere}
+.dv-scroll th:first-child {width:25%}
+.dv-scroll th:nth-child(2) {width:17%}
+.dv-scroll th:nth-child(3) {width:156px}
+.dv-scroll th:nth-child(5) {width:106px}
+.dv-scroll th:last-child {width:48px}
+.studio main .dv-scroll td:not([colspan]) {height:48px;padding-block:6px}
+.dv-scroll tr:hover {background:var(--wash)}
+.dv-name i {width:28px;height:28px;border-radius:8px;background:var(--wash);color:var(--accent-text);justify-content:center;flex:none}
+.dv-name div {min-width:0}
+.dv-name strong {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.devices-page small {display:block}
+.dv-scroll summary {cursor:pointer;color:var(--accent-text);font-size:11px}
+.devices-page .dv-scroll button {color:var(--muted);border:none;background:none;padding:6px}
+.dv-seen,.dv-old {display:inline-flex;align-items:center;gap:6px;font-size:11px}
+.dv-seen {color:var(--accent-text)}
+.dv-seen:before,.dv-old:before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.devices-page footer {border-top:1px solid var(--line);justify-content:space-between}
+.dv-message {padding:12px}
+.devices-page [role=alert] {color:var(--status-err)}
+.devices-page dialog {margin:auto;width:340px;padding:18px;background:var(--glass-strip-bg);color:inherit;border:1px solid var(--line);border-radius:12px}
+.devices-page dialog::backdrop {background:#0006}
+.devices-page form {display:grid;gap:10px}
+.devices-page form div {display:flex;justify-content:flex-end;gap:8px}
+
+[aria-label="Settings"].detached {
+  box-shadow: 0 8px 30px rgba(0,0,0,.38), 0 2px 8px rgba(0,0,0,.22);
+}

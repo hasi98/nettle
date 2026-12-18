@@ -5,12 +5,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
 import { NettleLogo } from "./NettleLogo";
 
-export type NavTab = "traffic" | "protect" | "connections" | "alerts";
+export type NavTab = "traffic" | "protect" | "connections" | "devices" | "alerts";
 
 const NAV_TABS: Array<{ id: NavTab; label: string }> = [
   { id: "traffic", label: "Traffic" },
   { id: "protect", label: "Firewall" },
   { id: "connections", label: "Connections" },
+  { id: "devices", label: "Devices" },
   { id: "alerts", label: "Alerts" },
 ];
 
@@ -37,6 +38,13 @@ function TabIcon({ id }: { id: NavTab }) {
           <path d="M8.3 10.9l7.4-3.8M8.3 13.1l7.4 3.8" />
         </svg>
       );
+    case "devices":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <rect x="3" y="4" width="14" height="11" rx="2" /><path d="M7 19h7M10 15v4" />
+          <rect x="17" y="10" width="5" height="11" rx="1" />
+        </svg>
+      );
     case "alerts":
       return (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
@@ -53,6 +61,7 @@ export function TopBar({
   onOpenSettings,
   onOpenUpdates,
   connState,
+  checkingConnection = false,
   status,
   fwStatus,
   demoMode,
@@ -64,6 +73,7 @@ export function TopBar({
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
   connState: ConnectionStateEvent;
+  checkingConnection?: boolean;
   status: ServiceStatus | null;
   fwStatus?: FirewallStatus | null;
   demoMode: boolean;
@@ -86,7 +96,7 @@ export function TopBar({
     !fwStatus.gp_override &&
     fwStatus.drift.length === 0;
 
-  const statusLabel = demoMode
+  const statusLabel = checkingConnection ? "Connecting" : demoMode
     ? "Demo"
     : !isConnected
       ? "Offline"
@@ -100,7 +110,7 @@ export function TopBar({
               ? "Protected"
               : "Active";
 
-  const statusColor = demoMode
+  const statusColor = checkingConnection ? "var(--text-secondary)" : demoMode
     ? "var(--status-ok)"
     : !isConnected
       ? "var(--status-err)"

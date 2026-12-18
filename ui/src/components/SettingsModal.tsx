@@ -69,7 +69,6 @@ export function SettingsModal({
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [enrichment, setEnrichment] = useState<EnrichmentStatus | null>(null);
-  const [dlHint, setDlHint] = useState<string | null>(null);
   const [alertSettings, setAlertSettings] = useState<AlertSettings | null>(null);
   const [dataPlan, setDataPlan] = useState<DataPlanStatus | null>(null);
   const [dataPlanError, setDataPlanError] = useState<string | null>(null);
@@ -146,12 +145,10 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) return;
-    const jump = detached ? listen<SettingsSection>("nettle:settings-section", e => setSection(e.payload)) : null;
     const unlisten = listen<UpdateProgressEvent>("nettle:update-progress", (ev) => {
       setUpdateProgress(ev.payload);
     });
     return () => {
-      jump?.then(fn => fn());
       unlisten.then((fn) => fn());
     };
   }, [open, detached]);
@@ -942,6 +939,11 @@ export function SettingsModal({
                             hk: "history_data_plan",
                             tk: "toast_data_plan",
                           },
+                            {
+                              label: "New devices on local networks",
+                              hk: "history_device",
+                              tk: "toast_device",
+                            },
                         ] as const
                       ).map((item) => (
                         <div key={item.hk} className="py-2 flex items-center justify-between gap-3">
@@ -1130,25 +1132,6 @@ export function SettingsModal({
                   </div>
                 </label>
 
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      loadData();
-                      setDlHint(
-                        "Run 'nettle-service download-geoip' as Administrator, or place dbip-city-lite.mmdb and dbip-asn-lite.mmdb in %ProgramData%\\Nettle\\geo\\.",
-                      );
-                    }}
-                    className="px-3 py-1 rounded text-[11px] font-medium glass-subtle cursor-pointer"
-                  >
-                    Check GeoIP instructions
-                  </button>
-                  {dlHint && (
-                    <p className="text-[11px] mt-1.5" style={{ color: "var(--accent-text)" }}>
-                      {dlHint}
-                    </p>
-                  )}
-                </div>
               </>
             )}
 
@@ -1161,18 +1144,7 @@ export function SettingsModal({
                     <div className="font-semibold">
                       Nettle v{updateResult?.current_version ?? status?.version ?? "0.1.0"}
                     </div>
-                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      Updates are fetched from{" "}
-                      <a
-                        href="https://github.com/hasi98/nettle/releases"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline"
-                        style={{ color: "var(--accent-text)" }}
-                      >
-                        github.com/hasi98/nettle
-                      </a>
-                    </div>
+
                   </div>
                   <button
                     type="button"
@@ -1337,20 +1309,6 @@ export function SettingsModal({
                   </a>{" "}
                   (CC BY 4.0) · Country flag icons by flag-icons (MIT).
                 </p>
-                {status && (
-                  <div className="glass-subtle rounded p-3 text-[11px] flex flex-col gap-1 tabular-nums">
-                    <div>Service version: v{status.version}</div>
-                    <div>Uptime: {status.uptime_secs}s</div>
-                    <div>Database size: {formatBytes(status.db_size_bytes)}</div>
-                    <div>Dropped ETW events: {status.dropped_events}</div>
-                    {enrichment && (
-                      <div>
-                        DNS cache: {enrichment.dns_cache_size} · rDNS cache:{" "}
-                        {enrichment.rdns_cache_size} (dropped {enrichment.dropped_lookups})
-                      </div>
-                    )}
-                  </div>
-                )}
               </>
             )}
           </div>

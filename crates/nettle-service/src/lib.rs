@@ -9,3 +9,6 @@ mod speed_limits;
 mod speed_primitives;
 mod speed_snapshot;
 pub use nettle_core::capture::is_elevated;
+mod lan_windows;
+mod device_mdns;
+pub mod devices;

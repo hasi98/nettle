@@ -5,6 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { AppSummary, ConnectionRow, GroupRow } from "../types";
 import { formatBytes, formatDateTime } from "../utils/format";
 import { CountryFlag } from "./CountryFlag";
+import { connectionTargetKey } from "../utils/connectionTargets";
+import { useWindowVisibility } from "../utils/useWindowVisibility";
 
 interface GlobalConnRow extends ConnectionRow {
   appName: string;
@@ -24,63 +26,80 @@ const GROUP_MODES: Array<{ key: GroupMode; label: string }> = [
 const PAGE_SIZE = 100;
 
 export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
+  const visible = useWindowVisibility();
   const [rows, setRows] = useState<GlobalConnRow[]>([]);
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [groupMode, setGroupMode] = useState<GroupMode>("app");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [groupState, setGroupState] = useState<"loading" | "ready" | "error">("loading");
   const [selectedAppId, setSelectedAppId] = useState<number | "all">("all");
   const [direction, setDirection] = useState<"all" | "in" | "out">("all");
   const [page, setPage] = useState(0);
 
-  useEffect(() => {
-    let cancelled = false;
-    const targetApps =
-      selectedAppId === "all"
-        ? apps.filter((a) => a.app_id > 0).slice(0, 25)
-        : apps.filter((a) => a.app_id === selectedAppId);
+  // Live rate updates replace the apps array every second. Only query again
+  // when the selected application IDs or names actually change.
+  const targetKey = connectionTargetKey(apps, selectedAppId);
 
-    if (targetApps.length === 0) {
-      setRows([]);
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const targetApps = JSON.parse(targetKey) as Array<Pick<AppSummary, "app_id" | "name">>;
+    setRows([]);
+    setLoadError(false);
+    if (!targetApps.length) {
+      setLoading(false);
       return;
     }
-
     setLoading(true);
-    Promise.all(
-      targetApps.map((app) =>
-        invoke<ConnectionRow[]>("get_connections", {
-          appId: app.app_id,
-          day: null,
-        })
-          .then((list) =>
-            list.map((c) => ({
-              ...c,
-              appName: app.name,
-            })),
-          )
-          .catch(() => [] as GlobalConnRow[]),
-      ),
-    ).then((batches) => {
-      if (cancelled) return;
-      const merged = batches
-        .flat()
-        .sort((a, b) => b.last_seen - a.last_seen || b.id - a.id);
-      setRows(merged);
-      setPage(0);
-      setLoading(false);
-    });
+    setPage(0);
+    // Show completed batches immediately and limit concurrent service queries.
+    const load = async (initial: boolean) => {
+      const merged: GlobalConnRow[] = [];
+      let failures = 0;
+      for (let i = 0; i < targetApps.length && !cancelled; i += 4) {
+        const batches = await Promise.all(targetApps.slice(i, i + 4).map(async app => {
+          try {
+            const list = await invoke<ConnectionRow[]>("get_connections", { appId: app.app_id, day: null });
+            return list.map(c => ({ ...c, appName: app.name }));
+          } catch {
+            failures++;
+            return [];
+          }
+        }));
+        if (cancelled) return;
+        merged.push(...batches.flat());
+        if (initial) setRows([...merged].sort((a, b) => b.last_seen - a.last_seen || b.id - a.id));
+      }
+      if (!cancelled) {
+        if (!initial && failures < targetApps.length) {
+          setRows([...merged].sort((a, b) => b.last_seen - a.last_seen || b.id - a.id));
+        }
+        setLoadError(failures > 0);
+        setLoading(false);
+        timer = setTimeout(() => void load(false), 15000);
+      }
+    };
+    void load(true);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [apps, selectedAppId]);
+  }, [targetKey, revision, visible]);
 
   useEffect(() => {
+    if (!visible) return;
     if (groupMode === "app") {
       setGroups([]);
       return;
     }
     let cancelled = false;
+    setGroups([]);
+    setGroupState("loading");
     invoke<GroupRow[]>("get_groups", {
       by: groupMode,
       from: null,
@@ -88,15 +107,15 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
       appId: selectedAppId === "all" ? null : selectedAppId,
     })
       .then((res) => {
-        if (!cancelled) setGroups(res);
+        if (!cancelled) { setGroups(res); setGroupState("ready"); }
       })
       .catch(() => {
-        if (!cancelled) setGroups([]);
+        if (!cancelled) { setGroups([]); setGroupState("error"); }
       });
     return () => {
       cancelled = true;
     };
-  }, [groupMode, selectedAppId]);
+  }, [groupMode, selectedAppId, revision, visible]);
 
   const filtered = useMemo(() => {
     return rows.filter((r) => direction === "all" || r.direction === direction);
@@ -204,6 +223,12 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
         </div>
       </div>
 
+      {loadError && (
+        <div role="status" className="px-4 py-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          Some connections couldn’t be loaded.{" "}
+          <button type="button" className="underline cursor-pointer" onClick={() => setRevision(v => v + 1)}>Retry</button>
+        </div>
+      )}
       {/* Edge-to-edge Scrollable Table */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {groupMode !== "app" ? (
@@ -220,7 +245,9 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
               {groups.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    No grouped data available.
+                    {groupState === "loading" ? "Loading groups…" : groupState === "error" ? (
+                      <>Couldn’t load groups. <button type="button" className="underline cursor-pointer" onClick={() => setRevision(v => v + 1)}>Retry</button></>
+                    ) : "No grouped data available."}
                   </td>
                 </tr>
               ) : (

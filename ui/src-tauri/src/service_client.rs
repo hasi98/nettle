@@ -576,6 +576,20 @@ impl NettleClient {
         Ok(r.muted_apps)
     }
 
+    #[cfg(not(feature = "devices-preview"))]
+    pub async fn device_request(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err("Device discovery is unavailable in demo mode.".into()); }
+        let (method, path) = match action {
+            "snapshot" => return self.get_json("/v1/devices").await,
+            "select" => (reqwest::Method::POST, "/v1/devices/select"),
+            "scan" => (reqwest::Method::POST, "/v1/devices/scan"),
+            "preferences" => (reqwest::Method::PUT, "/v1/devices/preferences"),
+            "rename" => (reqwest::Method::POST, "/v1/devices/rename"),
+            _ => return Err("Unknown device action.".into()),
+        };
+        self.send_json(method, path, Some(&body)).await
+    }
+
     pub async fn get_alert_settings(&self) -> Result<AlertSettings, String> {
         if demo::is_demo_mode() {
             return Ok(demo::demo_alert_settings());
@@ -896,11 +910,15 @@ pub struct AlertSettings {
     pub history_spike: bool,
     #[serde(default = "default_true")]
     pub history_data_plan: bool,
+    #[serde(default = "default_true")]
+    pub history_device: bool,
     pub toast_first_app: bool,
     pub toast_new_hosts: bool,
     pub toast_spike: bool,
     #[serde(default = "default_true")]
     pub toast_data_plan: bool,
+    #[serde(default = "default_true")]
+    pub toast_device: bool,
     pub first_app_min_bytes: u64,
     pub first_app_debounce_secs: i64,
     pub new_host_baseline_days: i64,
@@ -918,10 +936,12 @@ impl Default for AlertSettings {
             history_new_hosts: true,
             history_spike: true,
             history_data_plan: true,
+            history_device: true,
             toast_first_app: true,
             toast_new_hosts: false,
             toast_spike: true,
             toast_data_plan: true,
+            toast_device: true,
             first_app_min_bytes: 10 * 1024,
             first_app_debounce_secs: 60,
             new_host_baseline_days: 7,
@@ -964,20 +984,11 @@ pub struct AwaySummary {
     pub alerts_high: usize,
 }
 
-fn should_emit_live(
-    app: &AppHandle,
-    paused_live: &AtomicBool,
-    window_active: &AtomicBool,
-) -> bool {
+fn should_emit_live(paused_live: &AtomicBool, window_active: &AtomicBool) -> bool {
     if paused_live.load(Ordering::Relaxed) {
         return false;
     }
-    if window_active.load(Ordering::Relaxed) {
-        return true;
-    }
-    app.get_webview_window("tray-popup")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
+    window_active.load(Ordering::Relaxed)
 }
 
 pub fn spawn_live_ws_loop(
@@ -992,7 +1003,7 @@ pub fn spawn_live_ws_loop(
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 step = step.wrapping_add(1);
-                if should_emit_live(&app, &paused_live, &window_active) {
+                if should_emit_live(&paused_live, &window_active) {
                     let _ = app.emit("nettle:live-tick", demo::demo_tick(step));
                 }
             }
@@ -1048,7 +1059,7 @@ pub fn spawn_live_ws_loop(
                     while let Some(msg) = ws_stream.next().await {
                         match msg {
                             Ok(Message::Text(text)) => {
-                                if should_emit_live(&app, &paused_live, &window_active)
+                                if should_emit_live(&paused_live, &window_active)
                                     && let Ok(tick) = serde_json::from_str::<LiveTick>(&text)
                                 {
                                     let _ = app.emit("nettle:live-tick", tick);
@@ -1136,6 +1147,7 @@ fn should_toast(kind: &str, settings: &AlertSettings) -> bool {
         "new-hosts" => settings.toast_new_hosts,
         "spike" => settings.toast_spike,
         "data-plan" => settings.toast_data_plan,
+        "new-device" => settings.toast_device,
         _ => false,
     }
 }

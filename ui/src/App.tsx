@@ -2,7 +2,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   AlertRow,
   AlertsResponse,
@@ -19,33 +19,45 @@ import type {
 } from "./types";
 
 const EMPTY_ALERTS: AlertRow[] = [];
-import { resolveIsDark, useAppearance } from "./appearance";
+import { useWindowVisibility } from "./utils/useWindowVisibility";
+import { reportOpening } from "./utils/openingTiming";
+import { initialTheme, resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
 import { TopBar, type NavTab } from "./components/TopBar";
-import { TrafficView } from "./components/TrafficView";
-import { FirewallAppsView } from "./components/FirewallAppsView";
-import { AppDetailView } from "./components/AppDetailView";
-import { ConnectionsView } from "./components/ConnectionsView";
-import { AlertsView } from "./components/AlertsView";
-import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
-import { ToastPopupView } from "./components/ToastPopupView";
-import { TrayPopupView } from "./components/TrayPopupView";
+import { WorkspaceBoundary, WorkspaceError, WorkspaceLoading } from "./components/WorkspaceLoading";
+const TrafficView = lazy(() => import("./components/TrafficView").then(m => ({ default: m.TrafficView })));
+const FirewallAppsView = lazy(() => import("./components/FirewallAppsView").then(m => ({ default: m.FirewallAppsView })));
+const AppDetailView = lazy(() => import("./components/AppDetailView").then(m => ({ default: m.AppDetailView })));
+const ConnectionsView = lazy(() => import("./components/ConnectionsView").then(m => ({ default: m.ConnectionsView })));
+const AlertsView = lazy(() => import("./components/AlertsView").then(m => ({ default: m.AlertsView })));
+const DevicesView = lazy(() => import("./components/DevicesView").then(m => ({ default: m.DevicesView })));
+import type { SettingsSection } from "./components/SettingsModal";
+const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
+const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
 
 const preview = import.meta.env.DEV && !isTauri() && new URLSearchParams(location.search).has("preview");
 
 export function App() {
+  return <AppContent />;
+}
+
+function AppContent() {
   const viewParam = new URLSearchParams(window.location.search).get("view");
-  if (viewParam === "tray") {
-    return <TrayPopupView />;
-  }
   if (viewParam === "toast") {
-    return <ToastPopupView />;
+    return <Suspense fallback={null}><ToastPopupView /></Suspense>;
   }
 
   return <MainApp />;
 }
 
 function MainApp() {
+  useLayoutEffect(() => {
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => reportOpening("react_frame"));
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, []);
   const [activeTab, setActiveTab] = useState<NavTab>("traffic");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
@@ -65,20 +77,26 @@ function MainApp() {
     kind: "service_not_running",
     message: "Connecting to Nettle service...",
   });
+  const [checkingConnection, setCheckingConnection] = useState(true);
   useEffect(() => {
     if (connState.kind === "connected") setStartError("");
   }, [connState.kind]);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [apps, setApps] = useState<AppSummary[]>([]);
+  const [appsLoad, setAppsLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [alertsLoad, setAlertsLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [firewallLoad, setFirewallLoad] = useState<"loading" | "ready" | "error">("loading");
   const [latestTick, setLatestTick] = useState<LiveTick | null>(null);
   const [demoMode, setDemoMode] = useState(false);
 
-  const [windowActive, setWindowActive] = useState(true);
+  const windowActive = useWindowVisibility();
   const [trayPaused, setTrayPaused] = useState(false);
   const paused = !windowActive || trayPaused;
+  const visibleWorkspace = useRef({ tab: activeTab, paused });
+  visibleWorkspace.current = { tab: activeTab, paused };
 
   const [settings, setSettings] = useState<UiSettings>({
-    theme: "dark",
+    theme: initialTheme(),
     accent_color: "emerald",
     reduce_transparency: false,
     window_vibrancy: false,
@@ -149,42 +167,51 @@ function MainApp() {
       setFwStatus(fst);
       setFwRules(fr);
       setFwLogs(fl);
+      setFirewallLoad("ready");
     } catch {
-      // ignore if service not running
+      setFirewallLoad(previous => previous === "ready" ? previous : "error");
     }
   }, []);
 
   const refreshSnapshots = useCallback(async () => {
-    try {
-      const [s, a, al] = await Promise.all([
-        invoke<ServiceStatus>("get_service_status"),
-        invoke<AppSummary[]>("get_apps"),
-        invoke<AlertsResponse>("get_alerts", {}),
-      ]);
-      setStatus(s);
-      setApps(a);
-      setAlertsResp(al);
-      setConnState({ kind: "connected" });
-      void refreshFirewall();
-    } catch {
-      // Connection-state listener updates the banner.
-    }
-  }, [refreshFirewall]);
+    await Promise.all([
+      invoke<ServiceStatus>("get_service_status").then(s => {
+        setStatus(s);
+        setCheckingConnection(false);
+        setConnState({ kind: "connected" });
+      }).catch(() => setCheckingConnection(false)),
+      invoke<AppSummary[]>("get_apps").then(a => {
+        setApps(a);
+        setAppsLoad("ready");
+      }).catch(() => setAppsLoad(previous => previous === "ready" ? previous : "error")),
+      invoke<AlertsResponse>("get_alerts", {}).then(al => {
+        setAlertsResp(al);
+        setAlertsLoad("ready");
+      }).catch(() => setAlertsLoad(previous => previous === "ready" ? previous : "error")),
+      invoke<FirewallStatus>("get_firewall_status").then(setFwStatus).catch(() => {}),
+    ]);
+  }, []);
 
   useEffect(() => {
-    refreshSnapshots();
+    if (!paused && (activeTab === "protect" || activeTab === "alerts")) void refreshFirewall();
+  }, [activeTab, paused, refreshFirewall]);
+
+  useEffect(() => {
+    if (!paused) void refreshSnapshots();
 
     const unlistenConn = listen<ConnectionStateEvent>(
       "nettle:connection-state",
       (ev) => {
+        setCheckingConnection(false);
         setConnState(ev.payload);
-        if (ev.payload.kind === "connected") {
+        if (ev.payload.kind === "connected" && !paused) {
           refreshSnapshots();
         }
       },
     );
 
     const unlistenTick = listen<LiveTick>("nettle:live-tick", (ev) => {
+      if (paused) return;
       const tick = ev.payload;
       setConnState((prev) => (prev.kind === "connected" ? prev : { kind: "connected" }));
       setLatestTick(tick);
@@ -216,22 +243,25 @@ function MainApp() {
       });
     });
 
-    const unlistenActive = listen<boolean>("nettle:window-active", (ev) => {
-      setWindowActive(ev.payload);
-    });
     const unlistenPaused = listen<boolean>("nettle:live-paused", (ev) => {
       setTrayPaused(ev.payload);
     });
     const unlistenAlert = listen("nettle:alert-created", () => {
+      if (paused) return;
       invoke<AlertsResponse>("get_alerts", {})
-        .then(setAlertsResp)
+        .then(response => { setAlertsResp(response); setAlertsLoad("ready"); })
         .catch(() => {});
     });
     const unlistenAway = listen<AwaySummary>("nettle:away-summary", (ev) => {
       setAwaySummary(ev.payload);
     });
     const unlistenFw = listen("nettle:firewall-changed", () => {
-      void refreshFirewall();
+      const view = visibleWorkspace.current;
+      if (!view.paused && (view.tab === "protect" || view.tab === "alerts")) {
+        void refreshFirewall();
+      } else if (!view.paused) {
+        void invoke<FirewallStatus>("get_firewall_status").then(setFwStatus).catch(() => {});
+      }
     });
     const unlistenNotifSettings = listen("nettle:open-notification-settings", () => {
       openSettings("alerts");
@@ -246,7 +276,9 @@ function MainApp() {
 
     const interval = setInterval(() => {
       if (!paused) {
-        refreshSnapshots();
+        void refreshSnapshots();
+        const tab = visibleWorkspace.current.tab;
+        if (tab === "protect" || tab === "alerts") void refreshFirewall();
       }
     }, 10000);
 
@@ -254,7 +286,6 @@ function MainApp() {
       clearInterval(interval);
       unlistenConn.then((fn) => fn());
       unlistenTick.then((fn) => fn());
-      unlistenActive.then((fn) => fn());
       unlistenPaused.then((fn) => fn());
       unlistenAlert.then((fn) => fn());
       unlistenAway.then((fn) => fn());
@@ -315,6 +346,7 @@ function MainApp() {
             openSettings("updates");
           }}
           connState={connState}
+          checkingConnection={checkingConnection}
           status={status}
           fwStatus={fwStatus}
           demoMode={demoMode || preview}
@@ -376,16 +408,16 @@ function MainApp() {
           >
             <span>
               <strong>
-                {connState.kind === "token_permission_error"
+                {checkingConnection ? "Connecting…" : connState.kind === "token_permission_error"
                   ? "API Token Permission Error:"
                   : "Monitoring offline."}
               </strong>{" "}
               <span style={{ color: "var(--text-secondary)" }}>
-                {!isTauri() ? "Open Nettle for Windows to monitor live traffic." : startError || connState.message + " — retrying automatically."}
+                {checkingConnection ? "Checking the monitoring service." : !isTauri() ? "Open Nettle for Windows to monitor live traffic." : startError || connState.message + " — retrying automatically."}
               </span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
-              {isTauri() && connState.kind === "service_not_running" && (
+              {!checkingConnection && isTauri() && connState.kind === "service_not_running" && (
                 <button
                   type="button"
                   disabled={starting}
@@ -410,7 +442,7 @@ function MainApp() {
               )}
               <button
                 type="button"
-                hidden={!isTauri()} onClick={refreshSnapshots}
+                hidden={!isTauri() || checkingConnection} onClick={refreshSnapshots}
                 className="px-2.5 py-0.5 rounded glass-subtle cursor-pointer"
               >
                 Retry
@@ -432,10 +464,12 @@ function MainApp() {
         <main data-view={activeTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {activeTab !== "traffic" && !selectedApp && (
             <div className="section-heading">
-              <h1>{{protect: "Firewall", connections: "Connections", alerts: "Alerts"}[activeTab]}</h1>
-              <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : "Review changes in network activity"}</span>
+                <h1>{{protect: "Firewall", connections: "Connections", devices: "Devices", alerts: "Alerts"}[activeTab]}</h1>
+                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : "Review changes in network activity"}</span>
             </div>
           )}
+          <WorkspaceBoundary key={activeTab}><Suspense fallback={<WorkspaceLoading tab={activeTab} />}>
+          {activeTab === "devices" && <DevicesView paused={paused} />}
           {activeTab === "traffic" &&
             (selectedApp ? (
               <AppDetailView
@@ -461,7 +495,12 @@ function MainApp() {
               />
             ))}
 
+          {activeTab === "protect" && !selectedApp && (appsLoad === "error" || firewallLoad === "error") &&
+            <WorkspaceError label="Firewall" onRetry={() => { void refreshSnapshots(); void refreshFirewall(); }} />}
+          {activeTab === "protect" && !selectedApp && appsLoad !== "error" && firewallLoad !== "error" &&
+            (appsLoad === "loading" || firewallLoad === "loading") && <WorkspaceLoading tab="protect" />}
           {activeTab === "protect" &&
+            (selectedApp || (appsLoad === "ready" && firewallLoad === "ready")) &&
             (selectedApp ? (
               <AppDetailView
                 app={selectedApp}
@@ -479,9 +518,14 @@ function MainApp() {
               />
             ))}
 
-          {activeTab === "connections" && <ConnectionsView apps={apps} />}
+          {activeTab === "connections" && (appsLoad === "loading" ? <WorkspaceLoading tab="connections" /> :
+            appsLoad === "error" ? <WorkspaceError label="applications" onRetry={() => void refreshSnapshots()} /> :
+            <ConnectionsView apps={apps} />)}
 
-          {activeTab === "alerts" && (
+          {activeTab === "alerts" && alertsLoad === "loading" && <WorkspaceLoading tab="alerts" />}
+          {activeTab === "alerts" && alertsLoad === "error" &&
+            <WorkspaceError label="alerts" onRetry={() => void refreshSnapshots()} />}
+          {activeTab === "alerts" && alertsLoad === "ready" && (
             <AlertsView
               alertsResp={alertsResp}
               apps={apps}
@@ -490,7 +534,7 @@ function MainApp() {
               onDismissAway={() => setAwaySummary(null)}
               onRefreshAlerts={() => {
                 invoke<AlertsResponse>("get_alerts", {})
-                  .then(setAlertsResp)
+                  .then(response => { setAlertsResp(response); setAlertsLoad("ready"); })
                   .catch(() => {});
               }}
               onFirewallChanged={refreshFirewall}
@@ -499,10 +543,11 @@ function MainApp() {
               onSelectAlertId={setSelectedAlertId}
             />
           )}
+          </Suspense></WorkspaceBoundary>
         </main>
       </div>
 
-      <SettingsModal
+      {settingsOpen && <Suspense fallback={null}><SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}
         onClose={() => {
@@ -516,7 +561,7 @@ function MainApp() {
         onUpdateChecked={(res) => setAvailableUpdate(res.update_available ? res : null)}
         onDataPlanChanged={() => setDataPlanVersion((v) => v + 1)}
         onUpdateSettings={handleUpdateSettings}
-      />
+      /></Suspense>}
     </div>
   );
 }

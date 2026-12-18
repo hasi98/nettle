@@ -18,6 +18,28 @@ pub enum ThemeMode {
     System,
 }
 
+pub fn light_window_theme(theme: &ThemeMode) -> bool {
+    match theme {
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+        ThemeMode::System => {
+            let mut value: u32 = 0;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                    w!("AppsUseLightTheme"),
+                    RRF_RT_REG_DWORD,
+                    None,
+                    Some(&mut value as *mut u32 as *mut _),
+                    Some(&mut size),
+                )
+            }.is_ok() && value != 0
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AccentColor {

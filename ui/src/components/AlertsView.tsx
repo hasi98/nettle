@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { invoke } from "@tauri-apps/api/core";
-import * as echarts from "echarts";
+import type { ECharts } from "../charts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AlertKind,
@@ -18,7 +18,7 @@ import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import { CountryFlag } from "./CountryFlag";
 
-type FilterChip = "all" | "unread" | "first-app" | "spike" | "new-hosts" | "data-plan";
+type FilterChip = "all" | "unread" | "first-app" | "spike" | "new-hosts" | "data-plan" | "new-device";
 
 const CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: "all", label: "All" },
@@ -27,6 +27,7 @@ const CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: "spike", label: "Spikes" },
   { id: "new-hosts", label: "New hosts" },
   { id: "data-plan", label: "Data plan" },
+  { id: "new-device", label: "Devices" },
 ];
 
 interface ParsedAlertData {
@@ -56,6 +57,8 @@ function kindLabel(kind: AlertKind): string {
       return "New destinations";
     case "data-plan":
       return "Data plan limit";
+    case "new-device":
+      return "New device";
   }
 }
 
@@ -134,7 +137,12 @@ function SpikeMiniChart({ appId, centerTs }: { appId: number | null; centerTs: n
 
   useEffect(() => {
     if (!ref.current || !usage) return;
-    const chart = echarts.init(ref.current);
+    let disposed = false;
+    let chart: ECharts | undefined;
+    const onResize = () => chart?.resize();
+    void import("../charts").then(echarts => {
+    if (disposed || !ref.current) return;
+    chart = echarts.init(ref.current);
     const byTs = new Map<number, { down: number; up: number }>();
     for (const s of usage.series) {
       for (const p of s.points) {
@@ -171,11 +179,12 @@ function SpikeMiniChart({ appId, centerTs }: { appId: number | null; centerTs: n
         { name: "Upload", type: "line", smooth: true, showSymbol: false, data: ups, lineStyle: { color: warn, width: 1.5 }, areaStyle: { color: warn, opacity: 0.16 } },
       ],
     });
-    const onResize = () => chart.resize();
     window.addEventListener("resize", onResize);
+    }).catch(() => {});
     return () => {
+      disposed = true;
       window.removeEventListener("resize", onResize);
-      chart.dispose();
+      chart?.dispose();
     };
   }, [usage]);
 
@@ -231,7 +240,7 @@ export function AlertsView({
     const q = search.trim().toLowerCase();
     return list.filter((a) => {
       if (filter === "unread" && a.read_at !== null) return false;
-      if ((filter === "first-app" || filter === "spike" || filter === "new-hosts" || filter === "data-plan") && a.kind !== filter) {
+      if ((filter === "first-app" || filter === "spike" || filter === "new-hosts" || filter === "data-plan" || filter === "new-device") && a.kind !== filter) {
         return false;
       }
       if (!q) return true;

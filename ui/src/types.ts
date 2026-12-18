@@ -152,7 +152,7 @@ export interface UpdateProgressEvent {
   percent: number | null;
 }
 
-export type AlertKind = "first-app" | "new-hosts" | "spike" | "data-plan";
+export type AlertKind = "first-app" | "new-hosts" | "spike" | "data-plan" | "new-device";
 export type AlertSeverity = "info" | "warning" | "high";
 
 export interface AlertRow {
@@ -183,10 +183,12 @@ export interface AlertSettings {
   history_new_hosts: boolean;
   history_spike: boolean;
   history_data_plan: boolean;
+  history_device: boolean;
   toast_first_app: boolean;
   toast_new_hosts: boolean;
   toast_spike: boolean;
   toast_data_plan: boolean;
+  toast_device: boolean;
   first_app_min_bytes: number;
   first_app_debounce_secs: number;
   new_host_baseline_days: number;

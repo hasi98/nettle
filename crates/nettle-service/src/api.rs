@@ -174,6 +174,7 @@ fn lookup_loopback_peer_pid(peer: SocketAddr, api_port: u16) -> Option<u32> {
 
 #[derive(Clone)]
 pub struct ApiState {
+    pub devices: Arc<crate::devices::DeviceManager>,
     pub token: Arc<String>,
     pub port: u16,
     pub started_at: Instant,
@@ -288,6 +289,11 @@ async fn security_middleware(
 
 pub fn build_router(state: ApiState) -> Router {
     Router::new()
+        .route("/v1/devices", get(get_devices))
+        .route("/v1/devices/select", post(device_select))
+        .route("/v1/devices/scan", post(device_scan))
+        .route("/v1/devices/preferences", axum::routing::put(device_preferences))
+        .route("/v1/devices/rename", post(device_rename))
         .route("/v1/status", get(get_status))
         .route("/v1/apps", get(get_apps))
         .route("/v1/apps/{id}/domains", get(get_app_domains))
@@ -347,8 +353,17 @@ pub async fn serve_api(
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), String> {
     tracing::info!(port = state.port, "Local HTTP/WS API listening");
+    let devices = state.devices.clone();
+    let scheduler_shutdown = shutdown.clone();
+    let scheduler = tokio::spawn(async move {
+        while !scheduler_shutdown.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let devices = devices.clone();
+            let _ = tokio::task::spawn_blocking(move || devices.tick()).await;
+        }
+    });
     let router = build_router(state);
-    axum::serve(
+    let result = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -358,7 +373,9 @@ pub async fn serve_api(
         }
     })
     .await
-    .map_err(|e| format!("API server error: {e}"))
+    .map_err(|e| format!("API server error: {e}"));
+    scheduler.abort();
+    result
 }
 
 #[derive(Serialize)]
@@ -1555,13 +1572,16 @@ mod tests {
         ));
 
         let speed_limits = Arc::new(SpeedManager::new(db_path.with_file_name("test-speed-limits.json"), &read_db));
+        let write_db = Arc::new(Mutex::new(write_db));
+        let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
         let state = ApiState {
+            devices,
             token: Arc::new("secret-token-123".to_string()),
             port: 47821,
             started_at: Instant::now(),
             db_path: db_path.clone(),
             read_db: Arc::new(Mutex::new(read_db)),
-            write_db: Arc::new(Mutex::new(write_db)),
+            write_db,
             ring_buffer: Arc::new(Mutex::new(LiveRingBuffer::default())),
             capture_running: Arc::new(AtomicBool::new(true)),
             dropped_events: Arc::new(AtomicU64::new(0)),
@@ -1962,5 +1982,52 @@ mod tests {
             Some(r"D:\Projects\Nettle\ui\src-tauri\target\debug\ui.exe"),
         );
         assert_eq!(dev_res, cfg!(debug_assertions));
+    }
+}
+// Device discovery requests are local and require the same verified UI as firewall writes.
+#[derive(Deserialize)]
+struct DeviceAction { network: String }
+#[derive(Deserialize)]
+struct DevicePrefsAction { network: String, auto_scan: bool, interval_minutes: u32 }
+#[derive(Deserialize)]
+struct DeviceRenameAction { network: String, key: String, alias: String }
+
+fn device_guard(state: &ApiState, peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>) -> Result<(), Response> {
+    state.client_verifier.verify_peer(peer.map(|c| c.0 .0), state.port)
+        .map(|_| ()).map_err(|_| json_error(StatusCode::FORBIDDEN, "Nettle UI verification failed"))
+}
+async fn get_devices(State(state): State<ApiState>) -> Response {
+    let devices = state.devices.clone();
+    match tokio::task::spawn_blocking(move || devices.snapshot()).await {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(e)) => json_error(StatusCode::SERVICE_UNAVAILABLE, e),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Device inventory unavailable"),
+    }
+}
+async fn device_select(State(state): State<ApiState>, peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>, Json(body): Json<DeviceAction>) -> Response {
+    if let Err(r) = device_guard(&state, peer) { return r; }
+    let devices = state.devices.clone();
+    device_action_result(tokio::task::spawn_blocking(move || devices.select(&body.network)).await)
+}
+async fn device_scan(State(state): State<ApiState>, peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>) -> Response {
+    if let Err(r) = device_guard(&state, peer) { return r; }
+    let devices = state.devices.clone();
+    device_action_result(tokio::task::spawn_blocking(move || devices.start(false)).await)
+}
+async fn device_preferences(State(state): State<ApiState>, peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>, Json(body): Json<DevicePrefsAction>) -> Response {
+    if let Err(r) = device_guard(&state, peer) { return r; }
+    let devices = state.devices.clone();
+    device_action_result(tokio::task::spawn_blocking(move || devices.preferences(&body.network, body.auto_scan, body.interval_minutes)).await)
+}
+async fn device_rename(State(state): State<ApiState>, peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>, Json(body): Json<DeviceRenameAction>) -> Response {
+    if let Err(r) = device_guard(&state, peer) { return r; }
+    let devices = state.devices.clone();
+    device_action_result(tokio::task::spawn_blocking(move || devices.rename(&body.network, &body.key, &body.alias)).await)
+}
+fn device_action_result(result: Result<Result<(), String>, tokio::task::JoinError>) -> Response {
+    match result {
+        Ok(Ok(())) => Json(serde_json::json!({"ok":true})).into_response(),
+        Ok(Err(e)) => json_error(StatusCode::BAD_REQUEST, e),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Device request failed"),
     }
 }

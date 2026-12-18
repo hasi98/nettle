@@ -151,6 +151,19 @@ export function buildTop5PlusOther(
   });
 
   const timestamps = Array.from(tsSet).sort((a, b) => a - b);
+  // Build chart points directly at the display resolution. Avoid allocating
+  // a full set of points per band for unusually dense responses.
+  const stride = Math.max(1, Math.ceil(timestamps.length / 720));
+  const buckets: Array<{ start: number; end: number }> = [];
+  for (let start = 0; start < timestamps.length; start += stride) {
+    buckets.push({ start, end: Math.min(start + stride, timestamps.length) });
+  }
+  const chartTimestamps = buckets.map(({ start }) => timestamps[start]);
+  const average = (start: number, end: number, value: (ts: number) => number) => {
+    let sum = 0;
+    for (let index = start; index < end; index++) sum += value(timestamps[index]);
+    return sum / (end - start);
+  };
   withTotals.sort((a, b) => b.totalCombined - a.totalCombined);
 
   const top5 = withTotals.slice(0, 5);
@@ -161,13 +174,16 @@ export function buildTop5PlusOther(
     exePath: app.exePath,
     color: appColor(app.exePath),
     totalBytes: app.totalDir,
-    points: timestamps.map((ts) => [ts * 1000, app.byTs.get(ts) ?? 0]),
+    points: buckets.map(({ start, end }) => [
+      timestamps[start] * 1000,
+      average(start, end, ts => app.byTs.get(ts) ?? 0),
+    ]),
   }));
 
   if (rest.length > 0) {
-    const otherPoints: Array<[number, number]> = timestamps.map((ts) => [
-      ts * 1000,
-      rest.reduce((sum, app) => sum + (app.byTs.get(ts) ?? 0), 0),
+    const otherPoints: Array<[number, number]> = buckets.map(({ start, end }) => [
+      timestamps[start] * 1000,
+      average(start, end, ts => rest.reduce((sum, app) => sum + (app.byTs.get(ts) ?? 0), 0)),
     ]);
     const otherTotal = rest.reduce((sum, app) => sum + app.totalDir, 0);
     bands.push({
@@ -179,5 +195,5 @@ export function buildTop5PlusOther(
     });
   }
 
-  return { timestamps, bands, totalDown, totalUp };
+  return { timestamps: chartTimestamps, bands, totalDown, totalUp };
 }
