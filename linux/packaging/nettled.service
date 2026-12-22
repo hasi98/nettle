@@ -10,7 +10,20 @@ RestartSec=5
 StateDirectory=nettle
 StateDirectoryMode=0700
 RuntimeDirectory=nettle
-# Hardening is added in stage 3, once the exact kernel permissions are known.
+
+# BPF, PERFMON, NET_ADMIN: load and attach the monitoring programs.
+# SYS_PTRACE, DAC_READ_SEARCH: see which program owns a connection. CHOWN: share the socket.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_CHOWN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
 
 [Install]
 WantedBy=multi-user.target

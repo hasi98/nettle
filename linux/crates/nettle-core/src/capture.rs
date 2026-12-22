@@ -2,7 +2,7 @@
 
 //! Network capture types shared by the batcher, storage, and alerts.
 //!
-//! The eBPF source that produces these events is not written yet (stage 2 of `docs/PLAN.md`).
+//! On Linux these come from `nettled`, where `pid` is an app number rather than a process ID.
 
 use std::net::IpAddr;
 

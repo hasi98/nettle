@@ -20,3 +20,8 @@ pub fn data_dir() -> PathBuf {
 pub fn socket_path() -> PathBuf {
     from_env("NETTLE_SOCKET", "/run/nettle/nettled.sock")
 }
+
+/// Optional settings file.
+pub fn config_path() -> PathBuf {
+    from_env("NETTLE_CONFIG", "/etc/nettle/config.json")
+}

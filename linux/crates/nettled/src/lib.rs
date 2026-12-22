@@ -2,10 +2,14 @@
 
 //! Nettle's privileged Linux service.
 
+pub mod api;
+pub mod capture;
 pub mod check;
 pub mod device_mdns;
 pub mod devices;
+pub mod dns_packet;
 pub mod lan;
+pub mod service;
 pub mod speed_engine;
 pub mod speed_limits;
 pub mod speed_primitives;

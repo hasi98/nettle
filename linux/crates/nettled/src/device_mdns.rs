@@ -13,7 +13,7 @@ fn reverse(ip: Ipv4Addr) -> String {
     let [a, b, c, d] = ip.octets();
     format!("{d}.{c}.{b}.{a}.in-addr.arpa")
 }
-fn read_name(data: &[u8], pos: &mut usize) -> Option<String> {
+pub(crate) fn read_name(data: &[u8], pos: &mut usize) -> Option<String> {
     let mut p = *pos;
     let mut jumped = false;
     let mut labels = Vec::new();
