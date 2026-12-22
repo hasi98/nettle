@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Linux CLI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, "linux-**"]
+    paths: ["linux/**", ".github/workflows/linux.yml"]
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  # Independent checks, run in parallel on separate machines.
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Core tests
+            run: cargo test -p nettle-core
+          - name: Service and CLI tests
+            run: cargo test -p nettled -p nettle-cli
+          - name: Clippy
+            run: cargo clippy --workspace --all-targets -- -D warnings
+          - name: Kernel feature check
+            run: cargo build -p nettled && sudo ./target/debug/nettled check
+    defaults:
+      run:
+        working-directory: linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+        with:
+          workspaces: linux
+          key: ${{ matrix.name }}
+
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}

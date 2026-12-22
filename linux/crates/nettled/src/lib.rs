@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Nettle's privileged Linux service.
+
+pub mod check;
+pub mod device_mdns;
+pub mod devices;
+pub mod lan;
+pub mod speed_engine;
+pub mod speed_limits;
+pub mod speed_primitives;
+
+pub fn now_utc_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

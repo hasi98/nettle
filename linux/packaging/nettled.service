@@ -1,0 +1,16 @@
+[Unit]
+Description=Nettle network monitor
+Documentation=https://github.com/hasi98/nettle
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/nettled run
+Restart=on-failure
+RestartSec=5
+StateDirectory=nettle
+StateDirectoryMode=0700
+RuntimeDirectory=nettle
+# Hardening is added in stage 3, once the exact kernel permissions are known.
+
+[Install]
+WantedBy=multi-user.target
