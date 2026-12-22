@@ -1,6 +1,6 @@
 # Nettle for Linux
 
-A command-line version of Nettle for Linux desktops. **In development: it monitors traffic, but does not block or limit anything yet.**
+A command-line version of Nettle for Linux desktops. **In development: monitoring, blocking and speed limits work. Devices, alerts and the data plan are not available yet.**
 
 This folder is a separate Cargo workspace. It holds its own copy of the shared code, so changes here never affect the Windows app, and changes there do not arrive here automatically.
 
@@ -25,7 +25,17 @@ sudo ./target/release/nettled check
 
 Building needs `clang`, `libbpf-dev`, `libelf-dev` and `zlib1g-dev`.
 
-## Install a build by hand
+## Install a download
+
+Needs Ubuntu 22.04, Debian 12, Fedora 35, Oracle Linux 9 or newer.
+
+```bash
+tar xzf nettle-linux-*.tar.gz
+cd nettle-linux-*/
+sudo ./install.sh             # sudo ./install.sh uninstall removes it
+```
+
+## Install your own build
 
 ```bash
 sudo install -m755 target/release/nettled target/release/nettle /usr/bin/
@@ -41,10 +51,18 @@ sudo systemctl enable --now nettled
 | `nettle apps` | Today's traffic per app |
 | `nettle usage [app] --days 7` | Traffic per day and per app |
 | `nettle connections [app]` | Today's hosts, ports and traffic |
+| `nettle block APP --for 30m` | Blocks an app; `--direction in` or `out` for one way only |
+| `nettle unblock APP` | Removes the block |
+| `nettle rules` | What is blocked |
+| `nettle limit APP --down 2M --up 512K` | Limits speed in bytes per second; `--off` removes it |
+| `nettle limits` | Speed limits |
+| `nettle panic` | Removes every block and limit |
+
+Blocks and limits return after a restart. They stop while the service is stopped, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited, and SSH and network services are refused. A rule applies to a program file: blocking `python3` blocks every Python script.
 
 Add `--json` for scripts. New traffic appears in everything except `top` after about 5 seconds.
 
-Only root can see traffic data. To allow a user without `sudo`, run `sudo groupadd -f nettle && sudo usermod -aG nettle USER && sudo systemctl restart nettled`, then log in again. Members can see every user's traffic.
+Only root can see traffic data. To allow a user without `sudo`, run `sudo groupadd -f nettle && sudo usermod -aG nettle USER && sudo systemctl restart nettled`, then log in again. Members can see every user's traffic and block any app.
 
 Optional settings go in `/etc/nettle/config.json`; restart the service after a change:
 

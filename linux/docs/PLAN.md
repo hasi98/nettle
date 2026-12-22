@@ -26,7 +26,7 @@ The service does all the work. The CLI only asks it questions and sends commands
 | 1 | Folder structure, shared code building and tested on Linux | GitHub | Done |
 | 2 | Prototypes: count traffic, block one app, limit one app | VM | Works on GitHub (kernel test); VM still to do |
 | 3 | Service and socket, `status`, `top`, `apps`, `usage`, `connections` | VM, then PC | Works on GitHub (`scripts/e2e.sh`); VM and PC still to do |
-| 4 | `block`, `unblock`, `rules`, `limit`, `limits`, `panic` | PC first | |
+| 4 | `block`, `unblock`, `rules`, `limit`, `limits`, `panic` | PC first | Works on GitHub, Intel/AMD and ARM; VM and PC still to do |
 | 5 | `devices`, `alerts`, desktop notifications, GeoIP, `plan` | PC | |
 | 6 | `.deb` and `.tar.gz`, install guide, changelog, release workflow | Both | |
 
@@ -46,9 +46,10 @@ Measured over loopback on a GitHub Ubuntu 22.04 machine.
 
 Still to solve:
 
-- **Limits are too strict.** Dropping packets makes TCP slow down too far. Loopback uses very large packets, so measure on a real network, then try delaying uploads instead of dropping them.
+- **Limits were too strict**: solved in `nettled` with a half-second allowance. Over a simulated 20 ms link they reach 94-103% of the set speed.
 - **Connections opened before Nettle starts**: solved in `nettled`, which tags them at startup. Tested.
 - **Btrfs and overlay filesystems** can report a different device number to programs than the kernel uses, so apps there may not match.
+- **`nettle-core/firewall.rs`**: the rule manager copied from Windows is unused; `nettled/rules.rs` and `enforce.rs` replace it. Remove the copy when sharing code.
 - **Containers**: an app inside a container is listed by its path inside that container, so it is merged with a program at the same path on the host.
 - **Encrypted DNS inside a browser** hides host names. Nettle then falls back to reverse DNS.
 
