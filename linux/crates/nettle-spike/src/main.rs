@@ -37,7 +37,7 @@ fn app_key(path: &Path) -> Res<Vec<u8>> {
 impl Nettle {
     fn attach() -> Res<Self> {
         let cgroup = File::open("/sys/fs/cgroup")?;
-        let mut object = ObjectBuilder::default().open_memory(&PROGRAM.to_vec())?.load()?;
+        let object = ObjectBuilder::default().open_memory(PROGRAM)?.load()?;
         let mut links = Vec::new();
         for program in object.progs_mut() {
             links.push(program.attach_cgroup(cgroup.as_raw_fd())?);

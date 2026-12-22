@@ -23,14 +23,32 @@ The service does all the work. The CLI only asks it questions and sends commands
 
 | Stage | Work | Test on | Status |
 | --- | --- | --- | --- |
-| 1 | Folder structure, shared code building and tested on Linux | GitHub | Files created |
-| 2 | Prototypes: count traffic, block one app, limit one app | VM | |
+| 1 | Folder structure, shared code building and tested on Linux | GitHub | Done |
+| 2 | Prototypes: count traffic, block one app, limit one app | VM | Works on GitHub (kernel test); VM still to do |
 | 3 | Service and socket, `status`, `top`, `apps`, `usage`, `connections` | VM, then PC | |
 | 4 | `block`, `unblock`, `rules`, `limit`, `limits`, `panic` | PC first | |
 | 5 | `devices`, `alerts`, desktop notifications, GeoIP, `plan` | PC | |
 | 6 | `.deb` and `.tar.gz`, install guide, changelog, release workflow | Both | |
 
 Stage 2 decides whether per-app blocking and limiting are good enough before anything is built on them.
+
+## Prototype results (`crates/nettle-spike`)
+
+Measured over loopback on a GitHub Ubuntu 22.04 machine.
+
+| Test | Result |
+| --- | --- |
+| Count one app | Within 4% of the data moved (packet headers are included) |
+| Block one app | New connections refused, open connection stopped, identical app at another path unaffected |
+| Limit one app to 2 MB/s | Never exceeded, but only 60% (down) and 62% (up) of the limit was reached |
+| Incoming connections | Credited to the listening app |
+| Nettle killed | All rules disappear |
+
+Still to solve:
+
+- **Limits are too strict.** Dropping packets makes TCP slow down too far. Loopback uses very large packets, so measure on a real network, then try delaying uploads instead of dropping them.
+- **Connections opened before Nettle starts** are not tagged, so they are neither counted nor blocked.
+- **Btrfs and overlay filesystems** can report a different device number to programs than the kernel uses, so apps there may not match.
 
 ## Where each file came from
 
