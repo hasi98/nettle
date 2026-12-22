@@ -240,7 +240,7 @@ fn run(
 ) -> Result<(), String> {
     let text = |what: &'static str| move |e: libbpf_rs::Error| format!("{what}: {e:#}");
     let cgroup = File::open("/sys/fs/cgroup").map_err(|e| format!("Cannot open /sys/fs/cgroup: {e}"))?;
-    let mut object = ObjectBuilder::default()
+    let object = ObjectBuilder::default()
         .open_memory(PROGRAM)
         .and_then(|o| o.load())
         .map_err(text("The kernel rejected Nettle's monitoring program"))?;

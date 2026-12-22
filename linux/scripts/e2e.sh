@@ -6,9 +6,9 @@ set -u
 [ "${CI:-}" = true ] && [ "$(id -u)" = 0 ] || { echo "Run only as root on a throwaway CI machine"; exit 2; }
 cd "$(dirname "$0")/.." || exit 2
 
-failed=0
+failed=0 summary=""
 check() { # name, exit status, detail
-    if [ "$2" = 0 ]; then echo "[ ok ] $1: $3"; echo "::notice::$1: $3"
+    if [ "$2" = 0 ]; then echo "[ ok ] $1: $3"; summary+="$1: $3%0A"
     else echo "[FAIL] $1: $3"; failed=1; fi
 }
 # Evaluates a Python expression on the JSON answer `v` of a nettle command.
@@ -82,6 +82,6 @@ check "Broken settings are refused" "$([[ $log == *"Invalid settings"* ]]; echo 
 echo '{"reverse_dns": false}' > /etc/nettle/config.json
 systemctl reset-failed nettled; systemctl restart nettled; sleep 3
 check "Reverse DNS can be turned off" "$([ "$(ask "v['reverse_dns']" status)" = False ]; echo $?)" "off"
-echo "::notice::Memory: $(($(systemctl show -P MemoryCurrent nettled) / 1024)) KiB"
+summary+="Memory: $(($(systemctl show -P MemoryCurrent nettled) / 1024)) KiB"; echo "::notice::$summary"
 [ $failed = 0 ] || journalctl -u nettled -n 30 --no-pager
 exit $failed
