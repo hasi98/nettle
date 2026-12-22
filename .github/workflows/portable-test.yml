@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds an unsigned portable exe for manual testing. Does not publish a release.
+name: Portable test build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["fix/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install UI dependencies and run tests
+        working-directory: ui
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+
+      - name: Build portable exe
+        shell: pwsh
+        run: ./scripts/build-portable.ps1
+
+      - name: Upload portable exe
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Nettle-portable
+          path: target/portable
+          if-no-files-found: error
+
+      - name: Stage debug nettle-service sidecar for Tauri build script
+        shell: pwsh
+        run: ./scripts/stage-sidecar.ps1 -Debug
+
+      - name: Run Tauri tests and clippy
+        working-directory: ui/src-tauri
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --all-targets --locked -- -D warnings
