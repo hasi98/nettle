@@ -64,9 +64,9 @@ struct {
 	__type(value, struct rule);
 } rules SEC(".maps");
 
-// Key: bucket number * 2, plus 1 for uploads.
+// Key: bucket number * 2, plus 1 for uploads. The kernel does not allow spin locks in LRU maps.
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 4096);
 	__type(key, __u64);
 	__type(value, struct bucket);

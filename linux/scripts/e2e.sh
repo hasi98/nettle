@@ -1,10 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Usage: e2e.sh monitor|control. The parts are independent and run on separate machines.
 # Installs Nettle on a throwaway machine and checks it against real traffic. For CI only: it
 # replaces the service, its settings, and its data.
 set -u
 [ "${CI:-}" = true ] && [ "$(id -u)" = 0 ] || { echo "Run only as root on a throwaway CI machine"; exit 2; }
 cd "$(dirname "$0")/.." || exit 2
+
+part=${1:-}
+[ "$part" = monitor ] || [ "$part" = control ] || { echo "Usage: e2e.sh monitor|control"; exit 2; }
 
 failed=0 summary=""
 check() { # name, exit status, detail
@@ -26,6 +30,7 @@ server=$!
 trap 'kill $server 2>/dev/null; systemctl stop nettled' EXIT
 sleep 1
 
+if [ "$part" = monitor ]; then
 out=$(nettle status 2>&1); check "Clear message when stopped" "$([[ $out == *"not running"* ]]; echo $?)" "$out"
 
 # Still downloading when the service starts.
@@ -34,7 +39,7 @@ sleep 2
 systemctl daemon-reload; systemctl start nettled
 for _ in $(seq 50); do nettle status > /dev/null 2>&1 && break; sleep 0.2; done
 nettle status; check "Service starts under systemd" $? "$(systemctl is-active nettled)"
-[ "$(systemctl is-active nettled)" = active ] || { journalctl -u nettled -n 20 --no-pager | sed 's/^/FAIL log: /'; exit 1; }
+[ "$(systemctl is-active nettled)" = active ] || { journalctl -u nettled -n 60 --no-pager -o cat | grep -vE "^[0-9]+: \(| R[0-9]+(_w)?=|^;" | tail -8 | sed 's/^/FAIL log: /'; exit 1; }
 
 nettle-test-new -s -o /dev/null http://127.0.0.1:8123/file
 nettle-test-new -s -o /dev/null --max-time 10 https://example.com/
@@ -83,7 +88,11 @@ echo '{"reverse_dns": false}' > /etc/nettle/config.json
 systemctl reset-failed nettled; systemctl restart nettled; sleep 3
 check "Reverse DNS can be turned off" "$([ "$(ask "v['reverse_dns']" status)" = False ]; echo $?)" "off"
 
+fi
+if [ "$part" = control ]; then
 # --- Blocking and limits, over a separate network with 20 ms round trips ---
+rm /etc/nettle/config.json; systemctl daemon-reload; systemctl start nettled; sleep 2
+check "Service starts under systemd" "$(systemctl is-active -q nettled; echo $?)" "$(systemctl is-active nettled)"
 old=/usr/local/bin/nettle-test-old new=/usr/local/bin/nettle-test-new
 cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/nettle-test-py; export PYTHONHOME=/usr
 cat > "$web/server.py" <<'PY'
@@ -178,6 +187,7 @@ nettle limit nettle-test-new --off; nettle limit nettle-test-new --down 100K; ne
 nettle status
 out=$(nettle panic); speed=$($new -s -o /dev/null --max-time 5 -w '%{speed_download}' "$far/100")
 check "Panic removes everything" "$([ "${speed%.*}" -gt $((5 * MB)) ] && [[ $(nettle rules) == Nothing* ]] && [[ $(nettle limits) == *"no speed limits"* ]]; echo $?)" "$out"
+fi
 
 summary+="Memory: $(($(systemctl show -P MemoryCurrent nettled) / 1024)) KiB"; echo "::notice::$summary"
 [ $failed = 0 ] || journalctl -u nettled -n 30 --no-pager

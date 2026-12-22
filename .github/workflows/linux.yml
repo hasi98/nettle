@@ -34,13 +34,18 @@ jobs:
             run: cargo build -p nettled && sudo ./target/debug/nettled check
           - name: Per-app prototype
             run: cargo build --release -p nettle-spike && sudo timeout 90 ./target/release/nettle-spike test
-          - name: End-to-end (Intel and AMD)
+          - name: Monitoring (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 120 ./scripts/e2e.sh monitor
+          - name: Blocking and limits (Intel and AMD)
             download: nettle-linux-x86_64
-            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 300 ./scripts/e2e.sh
-          - name: End-to-end (ARM)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
+          - name: Monitoring (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 120 ./scripts/e2e.sh monitor
+          - name: Blocking and limits (ARM)
             os: ubuntu-22.04-arm
             download: nettle-linux-arm64
-            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 300 ./scripts/e2e.sh
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
     defaults:
       run:
         working-directory: linux
