@@ -26,9 +26,11 @@ jobs:
           - name: Service and CLI tests
             run: cargo test -p nettled -p nettle-cli
           - name: Clippy
-            run: cargo clippy --workspace --all-targets -- -D warnings
+            run: cargo clippy --workspace --all-targets --message-format short -- -D warnings
           - name: Kernel feature check
             run: cargo build -p nettled && sudo ./target/debug/nettled check
+          - name: Per-app prototype
+            run: cargo build --release -p nettle-spike && sudo timeout 90 ./target/release/nettle-spike test
     defaults:
       run:
         working-directory: linux
@@ -41,6 +43,10 @@ jobs:
         with:
           components: clippy
 
+      - name: Install eBPF build tools
+        if: matrix.name == 'Clippy' || matrix.name == 'Per-app prototype'
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang libbpf-dev libelf-dev zlib1g-dev
+
       - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
@@ -48,4 +54,11 @@ jobs:
           key: ${{ matrix.name }}
 
       - name: ${{ matrix.name }}
-        run: ${{ matrix.run }}
+        shell: bash
+        run: |
+          set -o pipefail
+          { ${{ matrix.run }}; } 2>&1 | tee "$RUNNER_TEMP/out.txt" || {
+            grep -E "error|FAIL|panicked" "$RUNNER_TEMP/out.txt" | grep -v "^::" | head -9 | sed "s/^/::error::/"
+            tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/"
+            exit 1
+          }

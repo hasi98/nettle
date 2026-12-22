@@ -1,7 +1,7 @@
 # Nettle for Linux. A separate workspace, so it never affects the Windows build.
 [workspace]
 resolver = "2"
-members = ["crates/nettle-core", "crates/nettled", "crates/nettle-cli"]
+members = ["crates/nettle-core", "crates/nettled", "crates/nettle-cli", "crates/nettle-spike"]
 
 [workspace.package]
 version = "0.1.0"
