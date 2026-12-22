@@ -28,6 +28,11 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    /// `speed_limits.rs` stops shaping by dropping the engine. The real one detaches here.
+    fn drop(&mut self) {}
+}
+
 pub fn available() -> Result<(), String> {
     Err(UNAVAILABLE.into())
 }
