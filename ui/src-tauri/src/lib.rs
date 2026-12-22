@@ -404,6 +404,15 @@ fn center_settings(app: &AppHandle, win: &tauri::WebviewWindow) -> tauri::Result
     ))
 }
 
+// Shown until the settings page paints, so it must match the resolved theme.
+fn settings_background(theme: &ThemeMode) -> tauri::window::Color {
+    if settings::light_window_theme(theme) {
+        tauri::window::Color(239, 245, 241, 255)
+    } else {
+        tauri::window::Color(17, 26, 22, 255)
+    }
+}
+
 // WebView2 is initialized offscreen once, then reused when Settings is opened.
 fn prepare_settings_window(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<SettingsWindowState>();
@@ -412,11 +421,7 @@ fn prepare_settings_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     state.ready.store(false, Ordering::SeqCst);
-    let background = if load_settings().theme == ThemeMode::Light {
-        tauri::window::Color(239, 245, 241, 255)
-    } else {
-        tauri::window::Color(17, 26, 22, 255)
-    };
+    let background = settings_background(&load_settings().theme);
     let win = tauri::WebviewWindowBuilder::new(app, "settings", tauri::WebviewUrl::App("settings.html".into()))
         .title("Nettle Settings")
         .inner_size(690.0, 480.0)
@@ -440,7 +445,6 @@ fn show_pending_settings(app: &AppHandle) -> Result<(), String> {
     if let Some(section) = section {
         let win = app.get_webview_window("settings").ok_or("Settings window unavailable")?;
         center_settings(app, &win).map_err(|e| e.to_string())?;
-        set_main_webview_memory_target(&win, true);
         win.emit("nettle:settings-section", section).map_err(|e| e.to_string())?;
         win.show().map_err(|e| e.to_string())?;
         win.unminimize().map_err(|e| e.to_string())?;
@@ -480,6 +484,9 @@ fn save_ui_settings(app: AppHandle, settings: UiSettings, is_dark: bool) -> Resu
     save_settings(&settings)?;
     if let Some(win) = app.get_webview_window("main") {
         apply_window_vibrancy(&win, settings.window_vibrancy, is_dark);
+    }
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.set_background_color(Some(settings_background(&settings.theme)));
     }
     let _ = app.emit("nettle:ui-settings-changed", &settings);
     Ok(())
@@ -757,8 +764,8 @@ pub fn run() {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         if let Some(settings) = window.app_handle().get_webview_window("settings") {
+                            // Keep its memory resident: trimming it leaves a blank window on reopen.
                             let _ = settings.hide();
-                            set_main_webview_memory_target(&settings, false);
                             let _ = settings.emit("nettle:settings-hidden", ());
                         }
                     }
