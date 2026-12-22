@@ -2446,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "dns-lookup",
  "ferrisetw",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-service"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "ctrlc",
@@ -4918,7 +4918,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

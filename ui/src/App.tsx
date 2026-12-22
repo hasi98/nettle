@@ -301,7 +301,11 @@ function MainApp() {
     invoke("save_ui_settings", {
       settings: next,
       isDark: resolveIsDark(next.theme),
-    }).catch(() => {});
+    }).catch((e) => {
+      console.error(e);
+      // Nothing was applied, so show the saved values again.
+      invoke<UiSettings>("get_ui_settings").then(setSettings).catch(() => {});
+    });
   };
 
   const handleSelectApp = useCallback((app: AppSummary) => {

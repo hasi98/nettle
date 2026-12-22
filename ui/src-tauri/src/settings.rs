@@ -2,7 +2,7 @@
 
 //! Persisted UI settings, OS transparency detection, and optional native window vibrancy.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::WebviewWindow;
@@ -109,15 +109,65 @@ pub fn settings_file_path() -> PathBuf {
     app_data.join("Nettle").join("ui-settings.json")
 }
 
+/// Privacy choices as `nettle-service` reads them. Mirrors `EnrichmentConfigFile` in
+/// `nettle-service/src/runner.rs`: a missing or invalid file means both are enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct EnrichmentConfig {
+    reverse_dns_enabled: bool,
+    geoip_auto_download: bool,
+}
+
+fn enrichment_file_path() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("Nettle")
+        .join("enrichment.json")
+}
+
+fn load_enrichment(path: &Path) -> EnrichmentConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(EnrichmentConfig {
+            reverse_dns_enabled: true,
+            geoip_auto_download: true,
+        })
+}
+
+/// Writes only on change, so unrelated settings still save when the shared file is not writable.
+fn save_enrichment(path: &Path, wanted: EnrichmentConfig) -> Result<(), String> {
+    if load_enrichment(path) == wanted {
+        return Ok(());
+    }
+    let json = serde_json::to_string_pretty(&wanted)
+        .map_err(|e| format!("Failed to serialize privacy settings: {e}"))?;
+    std::fs::write(path, json).map_err(|e| {
+        format!("Privacy setting not changed: could not update {}: {e}", path.display())
+    })
+}
+
 pub fn load_settings() -> UiSettings {
-    let path = settings_file_path();
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return UiSettings::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let mut settings: UiSettings = std::fs::read_to_string(settings_file_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    // Show what the service actually uses, not what this user last asked for.
+    let enrichment = load_enrichment(&enrichment_file_path());
+    settings.reverse_dns_enabled = enrichment.reverse_dns_enabled;
+    settings.geoip_auto_download = enrichment.geoip_auto_download;
+    settings
 }
 
 pub fn save_settings(settings: &UiSettings) -> Result<(), String> {
+    save_enrichment(
+        &enrichment_file_path(),
+        EnrichmentConfig {
+            reverse_dns_enabled: settings.reverse_dns_enabled,
+            geoip_auto_download: settings.geoip_auto_download,
+        },
+    )?;
+
     let path = settings_file_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -125,21 +175,7 @@ pub fn save_settings(settings: &UiSettings) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))?;
-
-    // Best-effort sync of enrichment settings to %ProgramData%\Nettle\enrichment.json.
-    let program_data = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    let enrichment_path = program_data.join("Nettle").join("enrichment.json");
-    let enrichment_json = serde_json::json!({
-        "reverse_dns_enabled": settings.reverse_dns_enabled,
-        "geoip_auto_download": settings.geoip_auto_download,
-    });
-    if let Ok(s) = serde_json::to_string_pretty(&enrichment_json) {
-        let _ = std::fs::write(enrichment_path, s);
-    }
-    Ok(())
+    std::fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))
 }
 
 /// Reads Windows HKCU Personalize\EnableTransparency (0 => OS reduce transparency is enabled).
@@ -174,5 +210,39 @@ pub fn apply_window_vibrancy(window: &WebviewWindow, enabled: bool, dark: bool) 
             (244, 248, 246, 185)
         };
         let _ = apply_acrylic(window, Some(tint));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OFF: EnrichmentConfig = EnrichmentConfig {
+        reverse_dns_enabled: false,
+        geoip_auto_download: false,
+    };
+    const ON: EnrichmentConfig = EnrichmentConfig {
+        reverse_dns_enabled: true,
+        geoip_auto_download: true,
+    };
+
+    #[test]
+    fn privacy_choices_round_trip_and_default_to_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("enrichment.json");
+        assert_eq!(load_enrichment(&path), ON);
+        save_enrichment(&path, OFF).unwrap();
+        assert_eq!(load_enrichment(&path), OFF);
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(load_enrichment(&path), ON);
+    }
+
+    #[test]
+    fn failed_privacy_write_is_reported_only_when_a_change_is_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("enrichment.json");
+        assert!(save_enrichment(&path, OFF).is_err());
+        assert_eq!(load_enrichment(&path), ON);
+        assert!(save_enrichment(&path, ON).is_ok());
     }
 }

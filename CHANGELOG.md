@@ -2,6 +2,45 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.1.1] - 2026-12-21
+
+### Fixed
+- The Settings window no longer shows a black screen while reopening.
+- The Settings window now opens with a background that matches the light or system theme.
+- The reverse DNS and GeoIP download switches now show what the monitoring service is actually using. If a change can't be saved, Settings shows an error instead of ignoring it.
+
+### Changed
+- Nettle keeps the Settings window in memory until the main window is closed, so it reopens quickly. This uses slightly more memory in the background.
+
+**After updating:** check your choices in **Settings → Privacy & GeoIP**. If an earlier "off" never reached the service, the switch now shows "on" and needs to be turned off again.
+
+## [1.1.0] - 2026-12-18
+
+### Added
+- **Devices tab:** find devices on your local network, with manufacturer lookup, custom names and per-network history. Optional auto-scan is off by default.
+- Alerts for newly seen devices.
+- Retry buttons when connections or groups can't be loaded.
+
+### Changed
+- Clicking the tray icon now opens the main window instead of a mini widget.
+- The Connections tab shows results as they load and refreshes every 15 seconds.
+- The main window shows its layout while it loads.
+
+## [1.0.0] - 2026-12-17
+
+### Added
+- **Per-app speed limits:** separate upload and download caps, which related programs can share.
+- Portable build that runs without the installer.
+- Settings now opens in its own window.
+- Choice of decimal (MB) or binary (MiB) units.
+
+### Fixed
+- Downloads now record the remote address correctly in connection history.
+- Traffic history is retried if a database write fails.
+
+### Security
+- The updater only installs the current Nettle release, and requires a matching SHA-256 checksum.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added
