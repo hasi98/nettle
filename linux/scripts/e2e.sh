@@ -82,6 +82,103 @@ check "Broken settings are refused" "$([[ $log == *"Invalid settings"* ]]; echo 
 echo '{"reverse_dns": false}' > /etc/nettle/config.json
 systemctl reset-failed nettled; systemctl restart nettled; sleep 3
 check "Reverse DNS can be turned off" "$([ "$(ask "v['reverse_dns']" status)" = False ]; echo $?)" "off"
+
+# --- Blocking and limits, over a separate network with 20 ms round trips ---
+old=/usr/local/bin/nettle-test-old new=/usr/local/bin/nettle-test-new
+cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/nettle-test-py; export PYTHONHOME=/usr
+cat > "$web/server.py" <<'PY'
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+        try:
+            for _ in range(int(self.path[1:] or 1)): self.wfile.write(bytes(1 << 20))
+        except OSError: pass
+    def do_POST(self):
+        while self.rfile.read1(1 << 16): pass
+ThreadingHTTPServer((sys.argv[1], 8124), Handler).serve_forever()
+PY
+ip netns add nettle-test
+ip link add nt0 type veth peer name nt1 netns nettle-test
+ip addr add 10.99.0.1/24 dev nt0; ip link set nt0 up
+ip -n nettle-test addr add 10.99.0.2/24 dev nt1; ip -n nettle-test link set nt1 up; ip -n nettle-test link set lo up
+delay="20 ms"
+modprobe sch_netem 2>/dev/null
+{ tc qdisc add dev nt0 root netem delay 10ms limit 10000 && tc -n nettle-test qdisc add dev nt1 root netem delay 10ms limit 10000; } || delay="none (netem missing)"
+ip netns exec nettle-test python3 "$web/server.py" 10.99.0.2 & remote=$!
+/usr/local/bin/nettle-test-py "$web/server.py" 0.0.0.0 & host=$!
+trap 'kill $server $remote $host 2>/dev/null; systemctl stop nettled; ip netns del nettle-test' EXIT
+sleep 1
+far=http://10.99.0.2:8124
+get() { "$1" -s -o /dev/null --max-time 3 "${2:-$far/1}"; }
+
+get $new && get $old; check "Test network works" $? "delay $delay"
+sleep 6
+
+$new -s -N --limit-rate 1M --max-time 12 -o "$web/open" "$far/50" & open=$!
+sleep 2
+nettle block nettle-test-new; check "Block command" $? "$(nettle rules | tail -1)"
+sleep 0.5; size=$(stat -c %s "$web/open")
+start=$(date +%s%N); get $new; code=$?; took=$((($(date +%s%N) - start) / 1000000))
+check "Blocked app fails at once" "$([ $code != 0 ] && [ $took -lt 1000 ]; echo $?)" "curl error $code after $took ms"
+get $old; check "Identical app still works" $? "ok"
+get $new http://127.0.0.1:8123/file; check "Traffic inside the computer still works" $? "ok"
+sleep 2
+check "Open connection stops" "$([ "$size" -gt 500000 ] && [ "$(stat -c %s "$web/open")" -le $((size + 300000)) ]; echo $?)" "$size bytes when blocked, $(stat -c %s "$web/open") later"
+kill $open 2>/dev/null
+
+cp "$(command -v curl)" "$web/newer"; mv "$web/newer" $new
+get $new; check "Still blocked after the program is updated" "$([ $? != 0 ]; echo $?)" "ok"
+systemctl kill -s KILL nettled; sleep 1
+get $new; check "Nothing is blocked while Nettle is down" $? "ok"
+sleep 7
+get $new; check "Block returns after a crash" "$([ $? != 0 ]; echo $?)" "$(systemctl is-active nettled)"
+nettle unblock nettle-test-new && get $new; check "Unblock" $? "ok"
+
+nettle block $new --for 3s; get $new; first=$?; sleep 6; get $new; second=$?
+check "Timed block ends by itself" "$([ $first != 0 ] && [ $second = 0 ]; echo $?)" "curl error $first, then $second"
+
+inbound() { ip netns exec nettle-test curl -s -o /dev/null --max-time 2 http://10.99.0.1:8124/1; }
+outbound() { /usr/local/bin/nettle-test-py -c "import urllib.request as u; u.urlopen('$far/1', timeout=2).read()" 2>/dev/null; }
+nettle block /usr/local/bin/nettle-test-py --direction in
+inbound; in=$?; outbound; out=$?
+check "Block incoming only" "$([ $in != 0 ] && [ $out = 0 ]; echo $?)" "incoming error $in, outgoing error $out"
+nettle unblock nettle-test-py; nettle block nettle-test-py --direction out
+inbound; in=$?; outbound; out=$?
+check "Block outgoing only" "$([ $in = 0 ] && [ $out != 0 ]; echo $?)" "incoming error $in, outgoing error $out"
+nettle unblock nettle-test-py
+
+out=$(nettle block /usr/sbin/sshd 2>&1); check "SSH cannot be blocked" "$([[ $out == *protected* ]]; echo $?)" "$out"
+out=$(nettle limit /usr/sbin/sshd --down 100K 2>&1); check "SSH cannot be limited" "$([[ $out == *protected* ]]; echo $?)" "$out"
+sudo -u nobody nettle block nettle-test-new 2>/dev/null; check "Other users cannot block" "$([ $? != 0 ]; echo $?)" "refused"
+
+# Moves data for 10 seconds over several connections, and prints the percentage of the limit used.
+measure() { # direction, connections, limit in bytes per second
+    for _ in $(seq "$2"); do
+        if [ "$1" = down ]; then $new -s -o /dev/null --max-time 10 -w '%{size_download}\n' "$far/9999" &
+        else head -c 2G /dev/zero | $new -s -X POST -T - -o /dev/null --max-time 10 -w '%{size_upload}\n' "$far/" & fi
+    done | python3 -c "import sys; print(round(sum(map(int, sys.stdin)) / 10 / $3 * 100))"
+}
+nettle limit nettle-test-new --down 2M; nettle limit nettle-test-new --up 1M
+check "Limits are kept together" "$([ "$(ask "[(l['download_bps'], l['upload_bps']) for l in v['limits']]" limits)" = "[(2097152, 1048576)]" ]; echo $?)" "$(nettle limits | tail -1)"
+for test in "down 1 2097152" "down 4 2097152" "up 1 1048576" "up 4 1048576"; do
+    read -r way count rate <<< "$test"
+    percent=$(measure "$way" "$count" "$rate")
+    # Uploads include data that is still waiting inside the sender.
+    most=115; [ "$way" = up ] && most=$((115 + 35 * count))
+    check "Limit $way, $count connections" "$([ "$percent" -ge 75 ] && [ "$percent" -le $most ]; echo $?)" "$percent% of the limit"
+done
+speed=$($old -s -o /dev/null --max-time 5 -w '%{speed_download}' "$far/200")
+check "Other app stays fast" "$([ "${speed%.*}" -gt $((10 * MB)) ]; echo $?)" "$((${speed%.*} / MB)) MB/s"
+systemctl restart nettled; sleep 2
+percent=$(measure down 1 2097152); check "Limit survives a restart" "$([ "$percent" -le 115 ]; echo $?)" "$percent% of the limit"
+nettle limit nettle-test-new --off; nettle limit nettle-test-new --down 100K; nettle block nettle-test-new
+nettle status
+out=$(nettle panic); speed=$($new -s -o /dev/null --max-time 5 -w '%{speed_download}' "$far/100")
+check "Panic removes everything" "$([ "${speed%.*}" -gt $((5 * MB)) ] && [[ $(nettle rules) == Nothing* ]] && [[ $(nettle limits) == *"no speed limits"* ]]; echo $?)" "$out"
+
 summary+="Memory: $(($(systemctl show -P MemoryCurrent nettled) / 1024)) KiB"; echo "::notice::$summary"
 [ $failed = 0 ] || journalctl -u nettled -n 30 --no-pager
 exit $failed

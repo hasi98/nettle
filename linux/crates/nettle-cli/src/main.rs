@@ -24,7 +24,6 @@ struct Cli {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-#[allow(dead_code)] // Used from stage 4.
 enum Direction {
     In,
     Out,
@@ -59,20 +58,21 @@ enum Command {
         #[arg(long, value_enum, default_value = "both")]
         direction: Direction,
         /// Unblock automatically, for example 30m or 2h
-        #[arg(long = "for", value_name = "TIME")]
-        duration: Option<String>,
+        #[arg(long = "for", value_name = "TIME", value_parser = seconds)]
+        duration: Option<i64>,
     },
     /// Remove an app's block
     Unblock { app: String },
     /// List firewall rules
     Rules,
-    /// Limit an app's speed, for example --down 512K. Use --off to remove the limit
+    /// Limit an app's speed, for example --down 512K or --up 1.5M (bytes per second)
     Limit {
         app: String,
-        #[arg(long)]
-        down: Option<String>,
-        #[arg(long)]
-        up: Option<String>,
+        #[arg(long, value_name = "SPEED", value_parser = bytes)]
+        down: Option<u64>,
+        #[arg(long, value_name = "SPEED", value_parser = bytes)]
+        up: Option<u64>,
+        /// Remove the limit
         #[arg(long, conflicts_with_all = ["down", "up"])]
         off: bool,
     },
@@ -94,6 +94,27 @@ enum Command {
     Plan,
     /// Remove every Nettle firewall rule and speed limit
     Panic,
+}
+
+/// Reads times such as 90s, 30m, 2h or 1d.
+fn seconds(text: &str) -> Result<i64, String> {
+    let units = [('s', 1), ('m', 60), ('h', 3600), ('d', 86_400)];
+    units
+        .iter()
+        .find_map(|(unit, size)| text.strip_suffix(*unit)?.parse::<u32>().ok().map(|n| i64::from(n) * size))
+        .ok_or_else(|| "use a number and s, m, h or d, for example 30m".into())
+}
+
+/// Reads speeds such as 512K, 1.5M or 1G, in bytes per second.
+fn bytes(text: &str) -> Result<u64, String> {
+    let upper = text.to_ascii_uppercase();
+    let units = [('K', 1024.0), ('M', 1024.0 * 1024.0), ('G', 1024.0 * 1024.0 * 1024.0)];
+    units
+        .iter()
+        .find_map(|(unit, size)| upper.strip_suffix(*unit)?.parse::<f64>().ok().map(|n| n * size))
+        .filter(|n| n.is_finite() && *n >= 1.0)
+        .map(|n| n as u64)
+        .ok_or_else(|| "use a number and K, M or G, for example 512K or 1.5M (bytes per second)".into())
 }
 
 /// Sends one request to the service and returns its answer.
@@ -131,6 +152,21 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Connections { app, limit } => {
             (json!({ "cmd": "connections", "app": app, "limit": limit }), output::connections)
         }
+        Command::Block { app, direction, duration } => {
+            let directions: &[&str] = match direction {
+                Direction::In => &["in"],
+                Direction::Out => &["out"],
+                Direction::Both => &["in", "out"],
+            };
+            (json!({ "cmd": "block", "app": app, "directions": directions, "seconds": duration }), output::blocked)
+        }
+        Command::Unblock { app } => (json!({ "cmd": "unblock", "app": app }), output::unblocked),
+        Command::Rules => (json!({ "cmd": "rules" }), output::rules),
+        Command::Limit { app, down, up, off } => {
+            (json!({ "cmd": "limit", "app": app, "down": down, "up": up, "off": off }), output::limited)
+        }
+        Command::Limits => (json!({ "cmd": "limits" }), output::limits),
+        Command::Panic => (json!({ "cmd": "panic" }), output::panic),
         _ => return Err("This command is not available on Linux yet.".into()),
     };
     let answer = ask(&request)?;
@@ -156,6 +192,16 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn reads_times_and_speeds() {
+        assert_eq!(seconds("90s"), Ok(90));
+        assert_eq!(seconds("2h"), Ok(7200));
+        assert!(seconds("30").is_err() && seconds("-1m").is_err() && seconds("1é").is_err());
+        assert_eq!(bytes("512K"), Ok(512 * 1024));
+        assert_eq!(bytes("1.5m"), Ok(1536 * 1024));
+        assert!(bytes("5").is_err() && bytes("-1M").is_err() && bytes("NaNM").is_err());
+    }
 
     #[test]
     fn command_definitions_are_valid() {

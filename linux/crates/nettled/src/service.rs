@@ -25,10 +25,14 @@ use serde::Deserialize;
 
 use crate::api;
 use crate::capture::{self, Apps, Message};
+use crate::enforce::Enforcer;
 use crate::now_utc_secs;
+use crate::rules::Rules;
 
 /// How soon to look again for a reverse DNS answer that is still on its way.
 const PENDING_NAME_TTL_SECS: i64 = 10;
+/// How often to end timed blocks and notice programs that were replaced on disk.
+const RULE_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -188,7 +192,12 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     };
     recorder.maintain(now_utc_secs());
 
-    let capture = capture::start(Arc::clone(&stop), apps, settings.include_loopback)?;
+    // Rules are ready before monitoring starts, so a blocked app gets no head start.
+    let enforcer = Arc::new(Enforcer::default());
+    let limits_path = nettle_core::paths::data_dir().join("speed-limits.json");
+    let rules = Rules::load(&db_path, limits_path, Arc::clone(&enforcer))?;
+
+    let capture = capture::start(Arc::clone(&stop), apps, Arc::clone(&enforcer), settings.include_loopback)?;
     tracing::info!(existing_sockets = capture.existing_sockets, "Monitoring started");
 
     let state = Arc::new(api::State {
@@ -202,12 +211,13 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         started_at: now_utc_secs(),
         db_path,
         settings,
+        rules,
     });
     api::serve(listener, Arc::clone(&state)).map_err(|e| format!("Cannot start the socket thread: {e}"))?;
 
     let flush_every = Duration::from_secs(recorder.config.flush_interval_secs);
     let maintain_every = Duration::from_secs(recorder.config.maintenance_interval_secs);
-    let (mut last_flush, mut last_maintenance) = (Instant::now(), Instant::now());
+    let (mut last_flush, mut last_maintenance, mut last_rules) = (Instant::now(), Instant::now(), Instant::now());
     loop {
         match capture.messages.recv_timeout(Duration::from_secs(1)) {
             Ok(Message::Dns(answer)) => {
@@ -218,6 +228,12 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if last_rules.elapsed() >= RULE_INTERVAL {
+            last_rules = Instant::now();
+            if let Err(error) = state.rules.expire() {
+                tracing::error!(%error, "Could not update rules");
+            }
         }
         if last_flush.elapsed() >= flush_every {
             last_flush = Instant::now();

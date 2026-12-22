@@ -91,6 +91,10 @@ pub fn status(v: &Value) -> String {
         speed(&v["down_bps"]),
         speed(&v["up_bps"]),
     );
+    let (blocked, limited) = (number(&v["blocked_apps"]), number(&v["limited_apps"]));
+    if blocked + limited > 0 {
+        out.push_str(&format!("\nBlocked apps: {blocked}, limited apps: {limited}\n"));
+    }
     if v["reverse_dns"] == false {
         out.push_str("\nReverse DNS lookups are off.\n");
     }
@@ -159,6 +163,69 @@ pub fn connections(v: &Value) -> String {
         return "No connections recorded today.\n".into();
     }
     table(&["LAST SEEN", "APP", "HOST", "PORT", "COUNTRY", ">DOWN", ">UP"], &list)
+}
+
+fn limit_speed(value: &Value) -> String {
+    if value.is_u64() { speed(value) } else { "no limit".into() }
+}
+
+pub fn blocked(v: &Value) -> String {
+    let until = if v["expires_at"].is_i64() {
+        format!(" until {} {}", date(&v["expires_at"]), clock(&v["expires_at"]))
+    } else {
+        String::new()
+    };
+    format!("Blocked {} ({}){until}\n", text(&v["app"]), text(&v["exe_path"]))
+}
+
+pub fn unblocked(v: &Value) -> String {
+    format!("Unblocked {}\n", text(&v["app"]))
+}
+
+pub fn rules(v: &Value) -> String {
+    let list: Vec<_> = rows(&v["rules"])
+        .iter()
+        .map(|r| {
+            let until = if r["expires_at"].is_i64() {
+                format!("{} {}", date(&r["expires_at"]), clock(&r["expires_at"]))
+            } else {
+                "unblocked".into()
+            };
+            let direction = if r["direction"] == "in" { "incoming" } else { "outgoing" };
+            vec![text(&r["app_name"]), direction.into(), until, text(&r["exe_path"])]
+        })
+        .collect();
+    if list.is_empty() {
+        return "Nothing is blocked.\n".into();
+    }
+    table(&["APP", "BLOCKED", "UNTIL", "PATH"], &list)
+}
+
+pub fn limited(v: &Value) -> String {
+    if v["download_bps"].is_null() && v["upload_bps"].is_null() {
+        return format!("Removed the speed limit of {}\n", text(&v["app"]));
+    }
+    format!("Limited {}: down {}, up {}\n", text(&v["app"]), limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]))
+}
+
+pub fn limits(v: &Value) -> String {
+    let list: Vec<_> = rows(&v["limits"])
+        .iter()
+        .map(|l| vec![limit_speed(&l["download_bps"]), limit_speed(&l["upload_bps"]), text(&l["app"]), text(&l["exe_path"])])
+        .collect();
+    let mut out = if list.is_empty() {
+        "There are no speed limits.\n".into()
+    } else {
+        table(&[">DOWN", ">UP", "APP", "PATH"], &list)
+    };
+    if v["error"].is_string() {
+        out.push_str(&format!("\nWarning: {}\n", text(&v["error"])));
+    }
+    out
+}
+
+pub fn panic(v: &Value) -> String {
+    format!("Removed {} blocks and {} speed limits. Nothing is restricted now.\n", number(&v["blocks"]), number(&v["limits"]))
 }
 
 #[cfg(test)]

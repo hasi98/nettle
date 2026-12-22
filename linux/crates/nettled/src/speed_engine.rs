@@ -1,38 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Per-app shaping engine. Placeholder: `speed_limits.rs` already validates, saves, and restores
-//! limits, and will drive this once the kernel side exists (stage 4 of `docs/PLAN.md`).
+//! Connects `speed_limits.rs` to the kernel rules. Dropping the engine removes every limit.
 
-const UNAVAILABLE: &str = "Speed limits are not available on Linux yet.";
+use std::sync::Arc;
 
+use crate::enforce::Enforcer;
+
+#[derive(Debug, Clone)]
 pub struct EngineRule {
     pub exe_path: String,
+    /// Apps with the same group share one limit.
     pub group_id: Option<i64>,
     pub upload_bps: Option<u64>,
     pub download_bps: Option<u64>,
 }
 
-pub struct Engine;
+pub struct Engine(Arc<Enforcer>);
 
 impl Engine {
-    pub fn start(_rules: Vec<EngineRule>) -> Result<Self, String> {
-        Err(UNAVAILABLE.into())
-    }
-
-    pub fn is_running(&self) -> bool {
-        false
-    }
-
-    pub fn warning(&self) -> Option<String> {
-        None
+    pub fn start(enforcer: Arc<Enforcer>, rules: Vec<EngineRule>) -> Result<Self, String> {
+        // Created first, so a partial failure is undone when it drops.
+        let engine = Self(enforcer);
+        engine.0.set_limits(rules)?;
+        Ok(engine)
     }
 }
 
 impl Drop for Engine {
-    /// `speed_limits.rs` stops shaping by dropping the engine. The real one detaches here.
-    fn drop(&mut self) {}
-}
-
-pub fn available() -> Result<(), String> {
-    Err(UNAVAILABLE.into())
+    fn drop(&mut self) {
+        if let Err(error) = self.0.set_limits(Vec::new()) {
+            tracing::error!(%error, "Could not remove speed limits");
+        }
+    }
 }

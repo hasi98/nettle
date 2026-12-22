@@ -3,13 +3,14 @@
 //! kernel until a nonempty, validated configuration is activated.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use nettle_core::firewall::{current_exe_path, validate_blockable_app};
 use nettle_core::storage::{AppInfoRow, Database};
 use serde::{Deserialize, Serialize};
 
-use crate::speed_engine::{self, Engine, EngineRule};
+use crate::enforce::Enforcer;
+use crate::speed_engine::{Engine, EngineRule};
 
 const MIN_RATE: u64 = 64 * 1024;
 const MAX_RATE: u64 = 1024 * 1024 * 1024;
@@ -47,6 +48,7 @@ struct State {
 
 pub struct SpeedManager {
     path: PathBuf,
+    enforcer: Arc<Enforcer>,
     state: Mutex<State>,
 }
 
@@ -63,7 +65,7 @@ pub(crate) fn validate_app(app: &AppInfoRow) -> Result<(), String> {
     Ok(())
 }
 
-fn start(rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<Option<Engine>, String> {
+fn start(enforcer: &Arc<Enforcer>, rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<Option<Engine>, String> {
     if rules.is_empty() {
         return Ok(None);
     }
@@ -76,7 +78,7 @@ fn start(rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<Option<Engine>, 
             download_bps: r.download_bps,
         })
         .collect();
-    Engine::start(entries).map(Some)
+    Engine::start(Arc::clone(enforcer), entries).map(Some)
 }
 
 impl SpeedManager {
@@ -89,7 +91,7 @@ impl SpeedManager {
             .collect()
     }
 
-    pub fn new(path: PathBuf, db: &Database) -> Self {
+    pub fn new(path: PathBuf, db: &Database, enforcer: Arc<Enforcer>) -> Self {
         let mut state = State {
             rules: BTreeMap::new(),
             engine: None,
@@ -136,40 +138,28 @@ impl SpeedManager {
             }
         }
         if state.config_error.is_none() {
-            match start(&state.rules) {
+            match start(&enforcer, &state.rules) {
                 Ok(engine) => state.engine = engine,
                 Err(e) => state.error = Some(format!("Speed limits are inactive: {e}")),
             }
         }
         Self {
             path,
+            enforcer,
             state: Mutex::new(state),
         }
     }
 
     pub fn status(&self) -> SpeedStatus {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state
-            .engine
-            .as_ref()
-            .is_some_and(|engine| !engine.is_running())
-        {
-            let detail = state.engine.as_ref().and_then(|engine| engine.warning());
-            drop(state.engine.take());
-            state.error = Some(detail.unwrap_or_else(|| {
-                "The speed limiter stopped and traffic was released. Save a limit to retry.".into()
-            }));
-        }
-        let engine_error = speed_engine::available().err();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let active = self.enforcer.is_active();
         SpeedStatus {
             limits: state.rules.values().map(|(r, _)| r.clone()).collect(),
-            available: engine_error.is_none() && state.config_error.is_none(),
+            available: active && state.config_error.is_none(),
             error: state
                 .config_error
                 .clone()
-                .or(engine_error)
-                .or_else(|| state.error.clone())
-                .or_else(|| state.engine.as_ref().and_then(|engine| engine.warning())),
+                .or_else(|| state.error.clone()),
         }
     }
 
@@ -264,10 +254,10 @@ impl SpeedManager {
     ) -> Result<(), String> {
         // Never run two engines over the same packets.
         drop(state.engine.take());
-        match start(&next) {
+        match start(&self.enforcer, &next) {
             Ok(engine) => state.engine = engine,
             Err(e) => {
-                let restore = start(&state.rules);
+                let restore = start(&self.enforcer, &state.rules);
                 let restore_error = match restore {
                     Ok(engine) => {
                         state.engine = engine;
@@ -282,7 +272,7 @@ impl SpeedManager {
         }
         if let Err(e) = save(&self.path, &next) {
             drop(state.engine.take());
-            match start(&state.rules) {
+            match start(&self.enforcer, &state.rules) {
                 Ok(engine) => {
                     state.engine = engine;
                     state.error = None;
@@ -296,9 +286,16 @@ impl SpeedManager {
         Ok(())
     }
 
-    pub fn stop(&self) {
+    /// Removes every limit, even when the saved file cannot be read.
+    pub fn clear(&self) -> Result<usize, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = state.rules.len();
         drop(state.engine.take());
+        state.rules.clear();
+        save(&self.path, &state.rules).map_err(|e| format!("Could not save speed limits: {e}"))?;
+        state.error = None;
+        state.config_error = None;
+        Ok(removed)
     }
 }
 

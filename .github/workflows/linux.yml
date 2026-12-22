@@ -19,7 +19,7 @@ jobs:
   # Independent checks, run in parallel on separate machines.
   check:
     name: ${{ matrix.name }}
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,8 +34,13 @@ jobs:
             run: cargo build -p nettled && sudo ./target/debug/nettled check
           - name: Per-app prototype
             run: cargo build --release -p nettle-spike && sudo timeout 90 ./target/release/nettle-spike test
-          - name: End-to-end
-            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh
+          - name: End-to-end (Intel and AMD)
+            download: nettle-linux-x86_64
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 300 ./scripts/e2e.sh
+          - name: End-to-end (ARM)
+            os: ubuntu-22.04-arm
+            download: nettle-linux-arm64
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 300 ./scripts/e2e.sh
     defaults:
       run:
         working-directory: linux
@@ -67,3 +72,19 @@ jobs:
             tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/"
             exit 1
           }
+
+      - name: Collect download
+        if: matrix.download
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack/${{ matrix.download }}"
+          cp target/release/nettled target/release/nettle packaging/nettled.service scripts/install.sh ../LICENSE README.md "$RUNNER_TEMP/pack/${{ matrix.download }}/"
+          tar -C "$RUNNER_TEMP/pack" -czf "$RUNNER_TEMP/${{ matrix.download }}.tar.gz" "${{ matrix.download }}"
+          echo "::notice::Needs $(objdump -T target/release/nettled | grep -o "GLIBC_[0-9.]*" | sort -Vu | tail -1); $(ldd target/release/nettled | awk '{print $1}' | xargs)"
+
+      - name: Upload download
+        if: matrix.download
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.download }}
+          path: ${{ runner.temp }}/${{ matrix.download }}.tar.gz
+          if-no-files-found: error

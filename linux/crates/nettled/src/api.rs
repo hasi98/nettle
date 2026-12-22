@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::now_utc_secs;
+use crate::rules::Rules;
 use crate::service::Settings;
 
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
@@ -35,6 +36,7 @@ pub struct State {
     pub started_at: i64,
     pub db_path: PathBuf,
     pub settings: Settings,
+    pub rules: Rules,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +47,12 @@ enum Request {
     Apps,
     Usage { app: Option<String>, days: u32 },
     Connections { app: Option<String>, limit: usize },
+    Block { app: String, directions: Vec<String>, seconds: Option<i64> },
+    Unblock { app: String },
+    Rules,
+    Limit { app: String, down: Option<u64>, up: Option<u64>, off: bool },
+    Limits,
+    Panic,
 }
 
 pub fn listen(path: &Path) -> Result<UnixListener, String> {
@@ -105,7 +113,7 @@ fn answer(mut stream: UnixStream, state: &State) {
 }
 
 /// Finds an app by path, name, or file name, then by part of a name.
-fn find_app<'a>(apps: &'a [AppSummaryRow], query: &str) -> Result<&'a AppSummaryRow, String> {
+pub(crate) fn find_app<'a>(apps: &'a [AppSummaryRow], query: &str) -> Result<&'a AppSummaryRow, String> {
     let wanted = query.to_lowercase();
     let file_name = |a: &AppSummaryRow| a.exe_path.rsplit('/').next().unwrap_or_default().to_lowercase();
     if let Some(app) = apps.iter().find(|a| a.exe_path == query) {
@@ -174,7 +182,17 @@ fn handle(request: Request, state: &State) -> Result<Value, String> {
     let text = |e: nettle_core::storage::StorageError| e.to_string();
     let open = || Database::open_read_only(&state.db_path).map_err(text);
     match request {
+        Request::Block { app, directions, seconds } => {
+            let directions: Vec<&str> = directions.iter().map(String::as_str).collect();
+            state.rules.block(&app, &directions, seconds)
+        }
+        Request::Unblock { app } => state.rules.unblock(&app),
+        Request::Rules => state.rules.list(),
+        Request::Limit { app, down, up, off } => state.rules.limit(&app, down, up, off),
+        Request::Limits => state.rules.limits(),
+        Request::Panic => state.rules.panic(),
         Request::Status => {
+            let (blocked, limited) = state.rules.counts();
             let live = state.live.lock().unwrap().clone();
             let apps = open()?.read_apps_with_today_totals(now, tz).map_err(text)?;
             Ok(json!({
@@ -184,6 +202,8 @@ fn handle(request: Request, state: &State) -> Result<Value, String> {
                 "today_bytes_up": apps.iter().map(|a| a.today_bytes_up).sum::<u64>(),
                 "down_bps": live.total_down_bps,
                 "up_bps": live.total_up_bps,
+                "blocked_apps": blocked,
+                "limited_apps": limited,
                 "uncounted_packets": live.dropped_events,
                 "reverse_dns": state.settings.reverse_dns,
                 "include_loopback": state.settings.include_loopback,
@@ -283,6 +303,12 @@ mod tests {
             r#"{"cmd":"apps"}"#,
             r#"{"cmd":"usage","app":null,"days":7}"#,
             r#"{"cmd":"connections","app":"curl","limit":50}"#,
+            r#"{"cmd":"block","app":"curl","directions":["in","out"],"seconds":null}"#,
+            r#"{"cmd":"unblock","app":"curl"}"#,
+            r#"{"cmd":"rules"}"#,
+            r#"{"cmd":"limit","app":"curl","down":65536,"up":null,"off":false}"#,
+            r#"{"cmd":"limits"}"#,
+            r#"{"cmd":"panic"}"#,
         ] {
             assert!(serde_json::from_str::<Request>(text).is_ok(), "{text}");
         }
