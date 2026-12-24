@@ -46,7 +46,7 @@ cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/nettle-test-door
 systemd-socket-activate -l 127.0.0.1:8130 -E PYTHONHOME=/usr /usr/local/bin/nettle-test-door -c "
 import socket
 c, _ = socket.socket(fileno=3).accept()
-c.recv(1); c.sendall(bytes(5 << 20)); c.close()" 2> /dev/null &
+c.recv(16); c.sendall(bytes(5 << 20)); c.close()" 2> /dev/null &
 sleep 0.5
 got=$(timeout 10 bash -c "exec 5<>/dev/tcp/127.0.0.1/8130; echo x >&5; cat <&5" | wc -c)
 
