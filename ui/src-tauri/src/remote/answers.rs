@@ -92,6 +92,12 @@ impl Request {
     }
 }
 
+/// Whether a request can change blocks or speed limits.
+pub fn is_change(request: &[u8]) -> bool {
+    let request = serde_json::from_slice::<Value>(request).and_then(serde_json::from_value::<Request>);
+    request.is_ok_and(|r| !r.only_reads())
+}
+
 /// Who is asked, as told in the greeting.
 pub struct Greeter<'a> {
     pub name: &'a str,

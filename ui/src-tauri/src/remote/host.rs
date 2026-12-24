@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, sleep_until, timeout, Instant};
 
-use super::answers::{answer, Greeter};
+use super::answers::{answer, is_change, Greeter};
 use super::net::{close, Close, PAIR_ALPN, PARALLEL_REQUESTS, REMOTE_ALPN};
 use super::pairing::{new_code, Broken, Shown, DECISION_TIME, STEP_TIME};
 use super::store::Controller;
@@ -370,7 +370,13 @@ impl Remote {
                 // Looked up for every request, so that a change applies to open connections at once.
                 let Some(access) = self.access(&conn.remote_id().to_string()) else { return close(&conn, Close::NotPaired) };
                 let us = Greeter { name: &self.name, can_control: access == Access::Control };
-                answer(&*self.service, &request, us).await
+                let changes = us.can_control && is_change(&request);
+                let answer = answer(&*self.service, &request, us).await;
+                if changes {
+                    // The Firewall page of this PC may be open. Also after an error: a part may be done.
+                    self.emit("nettle:firewall-changed", &());
+                }
+                answer
             }
             Ok(Err(_)) => Err("The request is too long.".into()),
             Err(_) => return,

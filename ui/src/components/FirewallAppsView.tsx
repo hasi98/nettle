@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSummary, ConnectionRow, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
 import { getBlockRefusal, isUnidentifiedPath, partitionFirewallApps } from "../utils/firewall";
@@ -115,6 +116,13 @@ export function FirewallAppsView({
     const timer = setInterval(refresh, 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [limitsRevision, windowVisible]);
+
+  // Rules come from the parent, which hears about changes made from another PC. Limits are read here.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const pending = listen("nettle:firewall-changed", () => setLimitsRevision((n) => n + 1));
+    return () => { void pending.then((unlisten) => unlisten()); };
+  }, []);
 
   const openLimit = (app: AppSummary) => {
     const current = limits.find((item) => item.app_id === app.app_id);

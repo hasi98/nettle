@@ -340,6 +340,8 @@ async fn pairs_with_the_right_code_and_obeys_the_access_at_once() {
     host.remote.host_set_access(&controller.id, Access::View).unwrap();
     assert_eq!(viewer.remote.request(&id, &changing_requests()[3]).await.unwrap_err(), other(VIEW_ONLY));
     assert_eq!(lock(&host.service.rules).len(), 2);
+    // The window of the controlled PC hears about the change, but not about looking or refusals.
+    assert_eq!(lock(&host.events).iter().filter(|e| e.0 == "nettle:firewall-changed").count(), 1);
 
     host.remote.host_forget(&controller.id).unwrap();
     eventually("the end", || matches!(viewer.state(&id), RemoteState::Error { error } if error.code == Code::NotPaired)).await;
