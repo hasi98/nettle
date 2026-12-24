@@ -177,9 +177,12 @@ fn served(row: &ConnectionRow) -> bool {
     row.direction == SERVED_IN || row.direction == SERVED_OUT
 }
 
+/// App, protocol, address, port and whether it was incoming.
+type Endpoint = (i64, String, String, u16, bool);
+
 /// Storage keeps each direction as its own row. People expect one line per remote endpoint.
 fn merge_directions(rows: Vec<(String, ConnectionRow)>, limit: usize) -> Vec<Value> {
-    let mut merged: HashMap<(i64, String, String, u16, bool), (String, ConnectionRow)> = HashMap::new();
+    let mut merged: HashMap<Endpoint, (String, ConnectionRow)> = HashMap::new();
     for (app, row) in rows {
         let key = (row.app_id, row.proto.clone(), row.remote_addr.clone(), row.remote_port, served(&row));
         match merged.get_mut(&key) {
