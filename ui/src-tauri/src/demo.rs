@@ -687,6 +687,49 @@ pub fn demo_firewall_log() -> Vec<FwLogRow> {
     }]
 }
 
+/// Ids of the presets switched on in demo mode.
+fn demo_presets_on() -> &'static Mutex<Vec<String>> {
+    static ON: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    ON.get_or_init(Default::default)
+}
+
+pub fn demo_firewall_presets() -> serde_json::Value {
+    let on = demo_presets_on().lock().unwrap();
+    [("windows-tools", &["mshta.exe", "certutil.exe", "bitsadmin.exe"][..]), ("script-hosts", &["wscript.exe"][..])]
+        .iter()
+        .map(|(id, names)| {
+            let active = on.iter().any(|x| x == id);
+            let programs: Vec<_> = names.iter().map(|name| serde_json::json!({
+                "path": format!(r"C:\Windows\System32\{name}"),
+                "status": if active { "blocked" } else { "open" },
+            })).collect();
+            serde_json::json!({ "id": id, "state": if active { "on" } else { "off" }, "programs": programs })
+        })
+        .collect()
+}
+
+pub fn demo_set_preset(id: &str, enabled: bool) {
+    let mut on = demo_presets_on().lock().unwrap();
+    on.retain(|x| x != id);
+    if enabled {
+        on.push(id.to_string());
+    }
+}
+
+pub fn demo_policy_check() -> serde_json::Value {
+    serde_json::json!({
+        "standard": "Microsoft Windows Defender Firewall with Advanced Security STIG, Version 2 Release 2",
+        "items": [
+            { "id": "WNFWA-000002", "profile": "private", "title": "Windows Firewall is on",
+              "status": "pass", "current": "On", "expected": "On", "note": null, "fix": null },
+            { "id": "WNFWA-000028", "profile": "public", "title": "Blocked connections are written to the firewall log",
+              "status": "fail", "current": "Off", "expected": "On", "note": null,
+              "fix": { "command": "Set-NetFirewallProfile -Profile Public -LogBlocked True",
+                       "effect": "Writes every blocked connection to the firewall log file on this PC." } },
+        ],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

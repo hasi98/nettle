@@ -83,9 +83,9 @@ function MainApp() {
   }, [connState.kind]);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [apps, setApps] = useState<AppSummary[]>([]);
-  const [appsLoad, setAppsLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [appsLoad, setAppsLoad] = useState<"loading" | "ready" | "error">(preview ? "ready" : "loading");
   const [alertsLoad, setAlertsLoad] = useState<"loading" | "ready" | "error">("loading");
-  const [firewallLoad, setFirewallLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [firewallLoad, setFirewallLoad] = useState<"loading" | "ready" | "error">(preview ? "ready" : "loading");
   const [latestTick, setLatestTick] = useState<LiveTick | null>(null);
   const [demoMode, setDemoMode] = useState(false);
 

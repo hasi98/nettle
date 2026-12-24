@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::ThreadId;
 
@@ -608,6 +609,9 @@ unsafe fn com_fw_status() -> Result<WinFwStatus, FwError> {
 /// In-memory fake backend for unit tests.
 #[derive(Default)]
 pub struct FakeFirewallBackend {
+    /// How many more `apply` and `remove` calls succeed.
+    pub applies_left: AtomicUsize,
+    pub removes_left: AtomicUsize,
     pub rules: Mutex<HashMap<String, WinFwRule>>,
     pub status_override: Mutex<WinFwStatus>,
     pub fail_next_apply: Mutex<Option<String>>,
@@ -616,6 +620,8 @@ pub struct FakeFirewallBackend {
 impl FakeFirewallBackend {
     pub fn new_healthy() -> Self {
         Self {
+            applies_left: AtomicUsize::new(usize::MAX),
+            removes_left: AtomicUsize::new(usize::MAX),
             rules: Mutex::new(HashMap::new()),
             status_override: Mutex::new(WinFwStatus {
                 domain_enabled: true,
@@ -631,8 +637,15 @@ impl FakeFirewallBackend {
     }
 }
 
+fn take_one(left: &AtomicUsize) -> Result<(), FwError> {
+    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .map(|_| ())
+        .map_err(|_| FwError("access denied".to_string()))
+}
+
 impl FirewallBackend for FakeFirewallBackend {
     fn apply(&self, rule: &FwRuleSpec) -> Result<(), FwError> {
+        take_one(&self.applies_left)?;
         if let Some(err) = self.fail_next_apply.lock().unwrap().take() {
             return Err(FwError(err));
         }
@@ -652,6 +665,7 @@ impl FirewallBackend for FakeFirewallBackend {
     }
 
     fn remove(&self, win_rule_name: &str) -> Result<(), FwError> {
+        take_one(&self.removes_left)?;
         self.rules.lock().unwrap().remove(win_rule_name);
         Ok(())
     }

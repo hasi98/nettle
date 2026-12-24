@@ -313,6 +313,21 @@ async fn get_firewall_log(client: State<'_, NettleClient>) -> Result<Vec<FwLogRo
 }
 
 #[tauri::command]
+async fn get_firewall_presets(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_firewall_presets().await
+}
+
+#[tauri::command]
+async fn set_firewall_preset(client: State<'_, NettleClient>, id: String, enabled: bool) -> Result<(), String> {
+    client.set_firewall_preset(&id, enabled).await
+}
+
+#[tauri::command]
+async fn get_firewall_policy_check(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_firewall_policy_check().await
+}
+
+#[tauri::command]
 fn start_local_service() -> Result<String, String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -815,6 +830,9 @@ pub fn run() {
             remove_drift_rule,
             panic_firewall,
             get_firewall_log,
+            get_firewall_presets,
+            set_firewall_preset,
+            get_firewall_policy_check,
             start_local_service,
             get_app_icon,
             open_settings_window,

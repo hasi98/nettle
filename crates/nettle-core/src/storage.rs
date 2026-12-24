@@ -18,6 +18,8 @@ use crate::ports::lookup_port;
 mod device_storage;
 pub use device_storage::*;
 
+/// Start of the `meta` keys that hold the rule ids created by each firewall preset.
+pub const FW_PRESET_META_PREFIX: &str = "fw_preset:";
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE apps (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3228,6 +3230,7 @@ impl Database {
     pub fn delete_all_fw_rules_on_panic(&mut self, now_utc: i64, actor: &str) -> Result<usize, StorageError> {
         let tx = self.conn.transaction()?;
         let count = tx.execute("DELETE FROM fw_rules", [])?;
+        tx.execute("DELETE FROM meta WHERE key GLOB ?1 || '*'", params![FW_PRESET_META_PREFIX])?;
         tx.execute(
             "INSERT INTO fw_log (ts, action, rule_id, detail, actor)
              VALUES (?1, 'panic', NULL, 'Panic: removed all Nettle firewall rules', ?2)",

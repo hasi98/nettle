@@ -822,6 +822,33 @@ impl NettleClient {
         let r: LogResp = self.get_json("/v1/firewall/log").await?;
         Ok(r.logs)
     }
+
+    pub async fn get_firewall_presets(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_firewall_presets());
+        }
+        let mut r: serde_json::Value = self.get_json("/v1/firewall/presets").await?;
+        Ok(r["presets"].take())
+    }
+
+    pub async fn set_firewall_preset(&self, id: &str, enabled: bool) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            demo::demo_set_preset(id, enabled);
+            return Ok(());
+        }
+        let body = serde_json::json!({ "enabled": enabled });
+        let _: serde_json::Value = self
+            .send_json(reqwest::Method::POST, &format!("/v1/firewall/presets/{id}"), Some(&body))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_firewall_policy_check(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_policy_check());
+        }
+        self.get_json("/v1/firewall/policy-check").await
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
