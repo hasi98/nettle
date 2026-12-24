@@ -312,6 +312,21 @@ async fn get_firewall_log(client: State<'_, NettleClient>) -> Result<Vec<FwLogRo
     client.get_firewall_log().await
 }
 
+#[tauri::command]
+async fn get_firewall_presets(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_firewall_presets().await
+}
+
+#[tauri::command]
+async fn set_firewall_preset(client: State<'_, NettleClient>, id: String, enabled: bool) -> Result<(), String> {
+    client.set_firewall_preset(&id, enabled).await
+}
+
+#[tauri::command]
+async fn get_firewall_policy_check(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_firewall_policy_check().await
+}
+
 /// While the installed service runs, a standalone copy can only show that service's data:
 /// they share a port, and the service takes changes only from the installed app.
 #[tauri::command]
@@ -832,6 +847,9 @@ pub fn run() {
             panic_firewall,
             get_firewall_log,
             installed_service_running,
+            get_firewall_presets,
+            set_firewall_preset,
+            get_firewall_policy_check,
             start_local_service,
             get_app_icon,
             open_settings_window,

@@ -536,7 +536,7 @@ mod tests {
     use super::*;
     use crate::storage::{
         AlertQuery, AppBatchEntry, AppDomainKey, AppDomainTotals, ConnectionKey, ConnectionTotals,
-        FlushBatch,
+        FlushBatch, HostRecord,
     };
 
     #[test]
@@ -699,6 +699,65 @@ mod tests {
         assert_eq!(alerts[0].kind, "new-hosts");
         assert!(alerts[0].data_json.contains("brandnew.org"));
         assert!(!alerts[0].data_json.contains("cdn2.example.com"));
+    }
+
+    /// The owner of an address chooses its reverse DNS name, so that name must not hide the address.
+    #[test]
+    fn new_hosts_lists_an_address_that_only_has_a_reverse_dns_name() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        let old = now - 10 * 86400;
+        db.set_meta("baseline_started_at", &old.to_string(), old).unwrap();
+
+        let mut batch = FlushBatch::default();
+        batch.apps.insert(
+            "C:\\app.exe".to_string(),
+            AppBatchEntry { name: "app.exe".to_string(), sha256: None, first_seen: old, last_seen: now },
+        );
+        for remote_addr in ["203.0.113.7", "203.0.113.8"] {
+            batch.connections.insert(
+                ConnectionKey {
+                    exe_path: "C:\\app.exe".to_string(),
+                    day_ts: local_midnight_utc(now, 0),
+                    direction: "out",
+                    proto: "tcp",
+                    remote_addr: remote_addr.to_string(),
+                    remote_port: 443,
+                },
+                ConnectionTotals {
+                    first_seen: now,
+                    last_seen: now,
+                    bytes_down: 200,
+                    bytes_up: 100,
+                    domain: None,
+                    domain_source: None,
+                },
+            );
+        }
+        db.flush_batch(&batch, 500).unwrap();
+        let app = db.find_app_by_exe_path("C:\\app.exe").unwrap().unwrap();
+        db.mark_app_known(app.id, old).unwrap();
+        for (ip, domain, source) in [
+            ("203.0.113.7", "update.microsoft.com", "reverse-dns"),
+            ("203.0.113.8", "www.example.com", "dns-query"),
+        ] {
+            db.upsert_hosts(&[HostRecord {
+                ip: ip.to_string(),
+                domain: Some(domain.to_string()),
+                domain_source: Some(source.to_string()),
+                country_code: None,
+                asn: None,
+                asn_org: None,
+                resolved_at: now,
+                expires_at: now + 86400,
+            }])
+            .unwrap();
+        }
+
+        let alerts = evaluate_alerts(&db, now, 0).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].data_json.contains("203.0.113.7"), "{}", alerts[0].data_json);
+        assert!(!alerts[0].data_json.contains("203.0.113.8"), "{}", alerts[0].data_json);
     }
 
     #[test]

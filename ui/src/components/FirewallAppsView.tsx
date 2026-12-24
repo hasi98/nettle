@@ -9,6 +9,7 @@ import { useWindowVisibility } from "../utils/useWindowVisibility";
 import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import type { RelatedAppExe } from "./BlockConfirmModal";
+import { FirewallPresetsView } from "./FirewallPresetsView";
 
 interface CloseConnectionsReport {
   matched_pids: number;
@@ -42,7 +43,7 @@ interface SpeedLimitStatus {
   error: string | null;
 }
 
-type SubTab = "apps" | "rules";
+type SubTab = "apps" | "rules" | "presets";
 type FilterChip = "all" | "active" | "blocked";
 type SortKey = "name" | "down" | "up" | "today";
 
@@ -525,6 +526,18 @@ export function FirewallAppsView({
             >
               Rules &amp; Log ({rules.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("presets")}
+              className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
+              style={
+                subTab === "presets"
+                  ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Presets
+            </button>
           </div>
 
           {subTab === "apps" && (
@@ -570,7 +583,7 @@ export function FirewallAppsView({
               style={{ color: "var(--text-primary)" }}
             />
           )}
-          {subTab !== "apps" && (
+          {subTab === "rules" && (
           <button
             type="button"
             onClick={() => setConfirmPanic(true)}
@@ -718,7 +731,9 @@ export function FirewallAppsView({
           setFrozen(null);
         }}
       >
-        {subTab === "apps" ? (
+        {subTab === "presets" ? (
+          <FirewallPresetsView rules={rules} onChanged={onRefresh} />
+        ) : subTab === "apps" ? (
           <table className="w-full min-w-[770px] table-fixed text-left border-collapse">
             <thead
               className="sticky top-0 z-10 backdrop-blur-md"

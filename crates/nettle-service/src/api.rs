@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::broadcast;
 
+use crate::presets;
 use crate::runner::now_utc_secs;
 use crate::service_scm::grant_interactive_read_acl;
 use crate::speed_limits::{SpeedLimit, SpeedManager, SpeedStatus};
@@ -329,6 +330,9 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/firewall/drift/adopt", post(post_firewall_drift_adopt))
         .route("/v1/firewall/drift/remove", post(post_firewall_drift_remove))
         .route("/v1/firewall/panic", post(post_firewall_panic))
+        .route("/v1/firewall/presets", get(get_firewall_presets))
+        .route("/v1/firewall/presets/{id}", post(post_firewall_preset))
+        .route("/v1/firewall/policy-check", get(get_firewall_policy_check))
         .route("/v1/firewall/log", get(get_firewall_log))
         .route("/v1/remote-access", axum::routing::put(put_remote_access))
         .route("/v1/speed-limits", get(get_speed_limits).put(put_speed_limit))
@@ -1236,14 +1240,8 @@ async fn post_firewall_rule(
         return json_error_code(StatusCode::BAD_REQUEST, refusal.code(), refusal.message());
     }
 
-    if let Ok(st) = state.fw.backend.status() {
-        if !st.active_profile_enabled() {
-            return json_error_code(
-                StatusCode::CONFLICT,
-                "firewall_off",
-                "Windows Firewall is disabled for the active network profile; rules would have no effect.",
-            );
-        }
+    if let Some(resp) = firewall_off_error(&state.fw) {
+        return resp;
     }
 
     let mut expires_at = match body.duration {
@@ -1303,29 +1301,11 @@ async fn post_firewall_rule(
         "Applied Windows Firewall rule"
     );
 
-    let closed_connections: Option<CloseConnectionsReport> =
-        if body.action == "block" && row.enabled {
-            match close_connections_for_exe(&row.exe_path) {
-                Ok(rep) => {
-                    tracing::info!(
-                        exe_path = %row.exe_path,
-                        ?rep,
-                        "Closed existing TCP connections on block"
-                    );
-                    Some(rep)
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        exe_path = %row.exe_path,
-                        error = %err,
-                        "Failed to close existing TCP connections on block"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+    let closed_connections = if body.action == "block" && row.enabled {
+        close_connections_on_block(&row.exe_path)
+    } else {
+        None
+    };
 
     Json(serde_json::json!({
         "rule": row,
@@ -1333,6 +1313,31 @@ async fn post_firewall_rule(
         "closed_connections": closed_connections,
     }))
     .into_response()
+}
+
+/// The error for a new rule while Windows Firewall is off on the current network.
+fn firewall_off_error(fw: &FirewallManager) -> Option<Response> {
+    let status = fw.backend.status().ok()?;
+    (!status.active_profile_enabled()).then(|| {
+        json_error_code(
+            StatusCode::CONFLICT,
+            "firewall_off",
+            "Windows Firewall is disabled for the active network profile; rules would have no effect.",
+        )
+    })
+}
+
+fn close_connections_on_block(exe_path: &str) -> Option<CloseConnectionsReport> {
+    match close_connections_for_exe(exe_path) {
+        Ok(rep) => {
+            tracing::info!(exe_path, ?rep, "Closed existing TCP connections on block");
+            Some(rep)
+        }
+        Err(err) => {
+            tracing::warn!(exe_path, error = %err, "Failed to close existing TCP connections on block");
+            None
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1535,6 +1540,89 @@ async fn post_firewall_panic(
     }
 }
 
+async fn get_firewall_presets(State(state): State<ApiState>) -> Response {
+    let db = state.read_db.lock().unwrap();
+    let views: Result<Vec<_>, _> = presets::PRESETS
+        .iter()
+        .map(|preset| {
+            let programs = presets::installed_programs(preset, state.fw.install_dir.as_deref());
+            presets::view(&db, preset, &programs)
+        })
+        .collect();
+    match views {
+        Ok(presets) => Json(serde_json::json!({ "presets": presets })).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn post_firewall_preset(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PatchRuleBody>,
+) -> Response {
+    if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return resp;
+    }
+    let Some(preset) = presets::find(&id) else {
+        return json_error_code(StatusCode::NOT_FOUND, "preset_not_found", "Preset not found");
+    };
+    tokio::task::spawn_blocking(move || {
+        let programs = presets::installed_programs(preset, state.fw.install_dir.as_deref());
+        switch_firewall_preset(&state, preset, &programs, body.enabled)
+    })
+    .await
+    .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Firewall preset task failed."))
+}
+
+fn switch_firewall_preset(
+    state: &ApiState,
+    preset: &presets::Preset,
+    programs: &[String],
+    enable: bool,
+) -> Response {
+    if enable {
+        if let Some(resp) = firewall_off_error(&state.fw) {
+            return resp;
+        }
+    }
+    let now = now_utc_secs();
+    let mut db = state.write_db.lock().unwrap();
+    let changed = if enable {
+        presets::turn_on(&mut db, &state.fw, preset, programs, now)
+    } else {
+        presets::turn_off(&mut db, &state.fw, preset, now)
+    };
+    let (action, detail) = match &changed {
+        Ok(paths) if enable => ("enable", format!("Preset '{}' switched on: {} rules added", preset.id, paths.len())),
+        Ok(paths) => ("disable", format!("Preset '{}' switched off: {} rules removed", preset.id, paths.len())),
+        Err(error) => ("reconcile", format!("Preset '{}' not switched {}: {error}", preset.id, if enable { "on" } else { "off" })),
+    };
+    let _ = db.append_fw_log(now, action, None, &detail, "ui");
+    let view = presets::view(&db, preset, programs);
+    drop(db);
+
+    match (changed, view) {
+        (Err(error), _) => json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", error),
+        (_, Err(error)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        (Ok(paths), Ok(view)) => {
+            if enable {
+                for path in &paths {
+                    close_connections_on_block(path);
+                }
+            }
+            Json(serde_json::json!({ "preset": view })).into_response()
+        }
+    }
+}
+
+async fn get_firewall_policy_check() -> Response {
+    match tokio::task::spawn_blocking(|| crate::policy_check::check(&crate::policy_check::ThisPc)).await {
+        Ok(result) => Json(result).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Firewall check failed."),
+    }
+}
+
 async fn get_firewall_log(State(state): State<ApiState>) -> Response {
     let db = state.read_db.lock().unwrap();
     match db.read_fw_log(200) {
@@ -1684,6 +1772,91 @@ mod tests {
         };
         assert_eq!(app.clone().oneshot(request("wrong", 65536)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         assert_eq!(app.oneshot(request("secret-token-123", 1)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn preset_request(method: &str, path: &str, body: &str) -> Request {
+        Request::builder()
+            .method(method)
+            .uri(format!("/v1/firewall/{path}"))
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn json_body(resp: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn preset_changes_need_the_write_guard_and_count_once() {
+        let (mut state, dir) = setup_test_state();
+        let app = build_router(state.clone());
+        let resp = app.clone().oneshot(preset_request("GET", "presets", "")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let presets = json_body(resp).await;
+        assert_eq!(presets["presets"][0]["id"], "windows-tools");
+        assert_eq!(presets["presets"][1]["state"], "off");
+
+        let off = r#"{"enabled":false}"#;
+        let resp = app.clone().oneshot(preset_request("POST", "presets/no-such-preset", off)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_body(resp).await["code"], "preset_not_found");
+        let resp = app.clone().oneshot(preset_request("POST", "presets/script-hosts", off)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.fw_rate_limiter.lock().unwrap().len(), 2);
+
+        state.client_verifier = Arc::new(RejectFakeProcess);
+        let resp = build_router(state.clone())
+            .oneshot(preset_request("POST", "presets/script-hosts", r#"{"enabled":true}"#)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(state.read_db.lock().unwrap().read_fw_rules().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn preset_switch_reports_state_errors_and_a_disabled_firewall() {
+        let (mut state, dir) = setup_test_state();
+        let backend = Arc::new(nettle_core::firewall::FakeFirewallBackend::new_healthy());
+        state.fw = Arc::new(FirewallManager::new(backend.clone(), None));
+        let preset = presets::find("windows-tools").unwrap();
+        // Made-up paths: closing connections must not touch programs of this PC.
+        let programs = [r"Z:\nettle-test\mshta.exe".to_string(), r"Z:\nettle-test\hh.exe".to_string()];
+        let switch = |enable| switch_firewall_preset(&state, preset, &programs, enable);
+        let log = || state.read_db.lock().unwrap().read_fw_log(1).unwrap()[0].detail.clone();
+
+        backend.status_override.lock().unwrap().private_enabled = false;
+        let resp = switch(true);
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(resp).await["code"], "firewall_off");
+        backend.status_override.lock().unwrap().private_enabled = true;
+
+        backend.applies_left.store(1, Ordering::SeqCst);
+        let resp = switch(true);
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(json_body(resp).await["error"], "access denied");
+        assert!(backend.rules.lock().unwrap().is_empty());
+        assert!(log().contains("not switched on"));
+        backend.applies_left.store(usize::MAX, Ordering::SeqCst);
+
+        let view = json_body(switch(true)).await;
+        assert_eq!(view["preset"]["state"], "on");
+        assert_eq!(view["preset"]["programs"][1]["status"], "blocked");
+        assert_eq!(log(), "Preset 'windows-tools' switched on: 2 rules added");
+        assert_eq!(json_body(switch(false)).await["preset"]["state"], "off");
+        assert_eq!(log(), "Preset 'windows-tools' switched off: 2 rules removed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn policy_check_reads_this_pc() {
+        let (state, dir) = setup_test_state();
+        let resp = build_router(state).oneshot(preset_request("GET", "policy-check", "")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(json_body(resp).await["items"].as_array().unwrap().len(), 21);
         let _ = std::fs::remove_dir_all(dir);
     }
 
