@@ -182,13 +182,16 @@ sleep 6
 $new -s -N --limit-rate 1M --max-time 12 -o "$web/open" "$far/50" & open=$!
 sleep 2
 nettle block nettle-test-new; check "Block command" $? "$(nettle rules | tail -1)"
-sleep 0.5; size=$(stat -c %s "$web/open")
+# What the kernel accepted for this connection. The file is no measure: curl reads slowly, so data
+# that came before the block is still written afterwards.
+received() { ss -tinpHO | grep "pid=$open," | grep -o 'bytes_received:[0-9]*' | cut -d: -f2; }
+sleep 0.5; size=$(received)
 start=$(date +%s%N); get $new; code=$?; took=$((($(date +%s%N) - start) / 1000000))
 check "Blocked app fails at once" "$([ $code != 0 ] && [ $took -lt 1000 ]; echo $?)" "curl error $code after $took ms"
 get $old; check "Identical app still works" $? "ok"
 get $new http://127.0.0.1:8123/file; check "Traffic inside the computer still works" $? "ok"
 sleep 2
-check "Open connection stops" "$([ "$size" -gt 500000 ] && [ "$(stat -c %s "$web/open")" -le $((size + 300000)) ]; echo $?)" "$size bytes when blocked, $(stat -c %s "$web/open") later"
+check "Open connection stops" "$([ "${size:-0}" -gt 500000 ] && [ "$(received)" = "$size" ]; echo $?)" "$size bytes received when blocked, $(received) later"
 kill $open 2>/dev/null
 
 cp "$(command -v curl)" "$web/newer"; mv "$web/newer" $new
