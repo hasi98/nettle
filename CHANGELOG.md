@@ -2,6 +2,19 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.2.0] - Unreleased
+
+### Added
+- **Remote tab:** see and control other computers from one window. Linux servers connect through SSH with your own key. Windows PCs on the same network pair with an 8-digit code. Remote control of your PC is off by default, and you choose whether the other side can only look or also make changes. See [the guide](Docs/remote.md).
+- **Firewall presets:** block Windows tools that malware often misuses, and check your Windows Firewall settings against the public DISA STIG. This is a check, not a certification.
+- Export usage and connections to CSV files.
+- **Copy problem report** in Settings, without app names, addresses or history.
+- The window can be resized and maximised, and remembers its size.
+- The standalone copy can take over from the installed Nettle, which starts again when you close the copy.
+
+### Fixed
+- Host names found by reverse DNS were never saved, so many addresses showed no name. Existing addresses get their names after the update.
+
 ## [1.1.1] - 2026-12-21
 
 ### Fixed

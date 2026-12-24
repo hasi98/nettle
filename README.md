@@ -42,7 +42,9 @@ Screenshots show the actual frontend rendered in a browser with **sample data**.
 - **Monitor traffic** with a live stacked graph, application and host breakdowns, a country map and historical usage.
 - **Control applications** with inbound and outbound Windows Firewall rules, including temporary blocks.
 - **Limit bandwidth** with separate upload and download caps shared across an application's connections. Related executables can be selected for a shared limit. See [speed limits and limitations](Docs/speed-limits.md).
-- **Investigate activity** through connection history, DNS and optional GeoIP enrichment.
+- **Investigate activity** through connection history, DNS and optional GeoIP enrichment, and export it to CSV.
+- **See and control other computers** running Nettle: Linux servers over SSH, and Windows PCs on the same network. Off by default. See [the guide](Docs/remote.md).
+- **Use firewall presets** to block Windows tools that malware often misuses, and check Windows Firewall against the public DISA STIG.
 - **Discover local devices** on a directly connected LAN with IPv4 discovery, cached IPv6 neighbors, offline IEEE manufacturer lookup, device labels and per-network history. Optional auto-scan is off by default.
 - **Receive alerts** for new applications, new destinations, bandwidth spikes and newly seen devices. The first successful device scan establishes a silent baseline.
 - **Stay local** with a Windows service and SQLite storage. No account is required.
@@ -116,7 +118,8 @@ Run **Uninstall** from Windows **Apps & Features** (or `C:\Program Files\Nettle\
 - **Program files:** `C:\Program Files\Nettle\` (`Nettle.exe`, `nettle-service.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`).
 - **Windows service:** Registers `Nettle` (`LocalSystem`, `Automatic (Delayed)`, restart-on-failure).
 - **Data directory:** `%ProgramData%\Nettle\` (`nettle.db` SQLite history/rules, `api.token`, `logs\`, `geo\`).
-- **Windows Firewall:** Creates rules strictly inside the `"Nettle"` rule group (`Nettle: ...`). Never modifies or deletes rules outside that group.
+- **Windows Firewall:** Creates rules strictly inside the `"Nettle"` rule group (`Nettle: ...`). While remote control is in use, also one rule named `Nettle remote control`, which lets only Nettle receive UDP from your local subnet on private and domain networks. Never modifies or deletes other rules.
+- **Remote control (optional):** Saved computers and pairings in `%APPDATA%\Nettle\remote.json`, trusted servers in `%APPDATA%\Nettle\known_hosts`.
 - **Outbound network requests:** Optional DB-IP database updates, DNS lookups and GitHub release checks can contact external services. These features can be controlled in Settings. Nettle does not send telemetry.
 - **Autostart (optional):** Only if enabled in the installer or Settings, adds `HKCU\Software\Microsoft\CurrentVersion\Run\Nettle` (`--hidden`).
 
