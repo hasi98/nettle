@@ -312,8 +312,18 @@ async fn get_firewall_log(client: State<'_, NettleClient>) -> Result<Vec<FwLogRo
     client.get_firewall_log().await
 }
 
+/// While the installed service runs, a standalone copy can only show that service's data:
+/// they share a port, and the service takes changes only from the installed app.
 #[tauri::command]
-fn start_local_service() -> Result<String, String> {
+fn installed_service_running() -> bool {
+    #[cfg(feature = "portable")]
+    return nettle_service::service_scm::is_installed_service_running();
+    #[cfg(not(feature = "portable"))]
+    false
+}
+
+#[tauri::command]
+fn start_local_service(replace_installed: Option<bool>) -> Result<String, String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
@@ -327,8 +337,14 @@ fn start_local_service() -> Result<String, String> {
     #[cfg(feature = "portable")]
     let (exe, args) = (
         std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned(),
-        format!("--monitor-parent {}", std::process::id()),
+        format!(
+            "--monitor-parent {}{}",
+            std::process::id(),
+            if replace_installed == Some(true) { " --replace-installed" } else { "" }
+        ),
     );
+    #[cfg(not(feature = "portable"))]
+    let _ = replace_installed;
     #[cfg(not(feature = "portable"))]
     let svc_installed = std::process::Command::new("sc")
         .args(["query", "Nettle"])
@@ -815,6 +831,7 @@ pub fn run() {
             remove_drift_rule,
             panic_firewall,
             get_firewall_log,
+            installed_service_running,
             start_local_service,
             get_app_icon,
             open_settings_window,

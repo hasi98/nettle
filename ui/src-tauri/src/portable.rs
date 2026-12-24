@@ -14,6 +14,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, PWSTR, w};
 
+use nettle_service::service_scm;
+
 pub fn run() {
     if let Err(error) = monitor() {
         unsafe {
@@ -68,5 +70,15 @@ fn monitor() -> Result<(), String> {
             stop.store(true, Ordering::SeqCst);
         })
         .map_err(|e| e.to_string())?;
-    nettle_service::runner::run_with_ready(shutdown, Some(pid), || {})
+    // Only after the user chose this copy over the installed service, which returns when this copy closes.
+    let replace = std::env::args().nth(3).as_deref() == Some("--replace-installed")
+        && service_scm::is_installed_service_running();
+    if replace {
+        service_scm::stop_installed_service()?;
+    }
+    let result = nettle_service::runner::run_with_ready(shutdown, Some(pid), || {});
+    if replace {
+        let _ = service_scm::start_service_cmd();
+    }
+    result
 }

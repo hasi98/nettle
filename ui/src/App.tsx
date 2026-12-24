@@ -24,6 +24,7 @@ import { reportOpening } from "./utils/openingTiming";
 import { initialTheme, resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
 import { TopBar, type NavTab } from "./components/TopBar";
+import { InstalledServiceNotice } from "./components/InstalledServiceNotice";
 import { WorkspaceBoundary, WorkspaceError, WorkspaceLoading } from "./components/WorkspaceLoading";
 const TrafficView = lazy(() => import("./components/TrafficView").then(m => ({ default: m.TrafficView })));
 const FirewallAppsView = lazy(() => import("./components/FirewallAppsView").then(m => ({ default: m.FirewallAppsView })));
@@ -398,6 +399,7 @@ function MainApp() {
         )}
 
         {preview && <div className="preview-label">Design preview &nbsp; / &nbsp; Sample traffic only · Windows service disconnected</div>}
+        {isTauri() && !demoMode && <InstalledServiceNotice connection={connState.kind} onChanged={refreshSnapshots} />}
         {!preview && !demoMode && connState.kind !== "connected" && (
           <div
             role="status" data-service
