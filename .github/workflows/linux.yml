@@ -39,6 +39,8 @@ jobs:
           - name: Blocking and limits (Intel and AMD)
             download: nettle-linux-x86_64
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
+          - name: Remote control over SSH
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 120 ./scripts/e2e.sh remote
           - name: Monitoring (ARM)
             os: ubuntu-22.04-arm
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 120 ./scripts/e2e.sh monitor

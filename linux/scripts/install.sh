@@ -17,7 +17,17 @@ fi
 systemctl stop nettled 2>/dev/null || true
 install -m755 nettled nettle /usr/bin/
 install -m644 nettled.service /etc/systemd/system/nettled.service
+# Members of this group can use Nettle without sudo, and from the Nettle app on another computer.
+getent group nettle > /dev/null || groupadd --system nettle
 systemctl daemon-reload
 systemctl enable --now nettled
 sleep 2
 nettle status
+
+user=${SUDO_USER:-USER}
+if ! id -nG "$user" 2> /dev/null | tr ' ' '\n' | grep -qx nettle; then
+    echo
+    echo "To use Nettle without sudo, or from the Nettle app on your own computer, run this and log in again:"
+    echo "  sudo usermod -aG nettle $user"
+    echo "Members of this group can see every user's traffic and block any app."
+fi

@@ -62,7 +62,19 @@ Blocks and limits return after a restart. They stop while the service is stopped
 
 Add `--json` for scripts. New traffic appears in everything except `top` after about 5 seconds.
 
-Only root can see traffic data. To allow a user without `sudo`, run `sudo groupadd -f nettle && sudo usermod -aG nettle USER && sudo systemctl restart nettled`, then log in again. Members can see every user's traffic and block any app.
+Only root and members of the `nettle` group can use Nettle. `install.sh` creates the group; add a user with `sudo usermod -aG nettle USER`, then log in again. Members can see every user's traffic and block any app. If you installed your own build, run `sudo groupadd -f nettle && sudo systemctl restart nettled` first.
+
+## Use it from the Windows app
+
+Nettle 1.2 for Windows can show and control this computer: open **Remote**, then **Add computer**. It logs in with your SSH key and runs `nettle bridge`, so the server needs no extra open port. The SSH user must be root or in the `nettle` group.
+
+To give someone a key that can only look, put this in front of it in `~/.ssh/authorized_keys`:
+
+```
+command="nettle bridge --read-only",restrict ssh-ed25519 AAAA...
+```
+
+## Settings
 
 Optional settings go in `/etc/nettle/config.json`; restart the service after a change:
 

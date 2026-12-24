@@ -2,6 +2,7 @@
 
 //! `nettle`: the command-line interface to the `nettled` service.
 
+mod bridge;
 mod output;
 mod top;
 
@@ -94,6 +95,12 @@ enum Command {
     Plan,
     /// Remove every Nettle firewall rule and speed limit
     Panic,
+    /// Used by the Nettle app on another computer, through SSH
+    Bridge {
+        /// Refuse every change
+        #[arg(long)]
+        read_only: bool,
+    },
 }
 
 /// Reads times such as 90s, 30m, 2h or 1d.
@@ -167,6 +174,10 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Limits => (json!({ "cmd": "limits" }), output::limits),
         Command::Panic => (json!({ "cmd": "panic" }), output::panic),
+        Command::Bridge { read_only } => {
+            let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+            return bridge::run(BufReader::new(std::io::stdin()), std::io::stdout(), name.trim(), read_only, ask);
+        }
         _ => return Err("This command is not available on Linux yet.".into()),
     };
     let answer = ask(&request)?;
