@@ -6,7 +6,7 @@ There is no Nettle account and no Nettle server in between. Linux servers are re
 
 ## Linux server
 
-You need Nettle on the server ([install it](../linux/README.md)) and an SSH key that logs in without asking for a password.
+You need Nettle on the server ([install it](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md)) and an SSH key that logs in without asking for a password.
 
 1. On the server, let your user use Nettle, then log out and in again:
 
@@ -23,7 +23,7 @@ You need Nettle on the server ([install it](../linux/README.md)) and an SSH key 
 
 The server needs no extra open port. Nettle runs `nettle bridge` through Windows' own SSH client and never asks for or stores your server password.
 
-To hand out a key that can only look, see [Use it from the Windows app](../linux/README.md#use-it-from-the-windows-app).
+To hand out a key that can only look, see [Use it from the Windows app](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md#use-it-from-the-windows-app).
 
 ## Windows PC on the same network
 
