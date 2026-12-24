@@ -248,8 +248,27 @@ pub fn refused(text: String) -> RemoteError {
     service_error(&text, "").unwrap_or_else(|| other(text))
 }
 
+/// SSH prints a backslash in a path twice, and each byte outside ASCII as `\ooo` in octal.
+fn unescape(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let octal = after.get(..3).filter(|d| first == b'\\' && d.iter().all(|b| (b'0'..=b'7').contains(b)));
+        let byte = octal.and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok());
+        let used = match byte {
+            Some(_) => 4,
+            None if first == b'\\' && after.first() == Some(&b'\\') => 2,
+            None => 1,
+        };
+        bytes.push(byte.unwrap_or(first));
+        rest = &rest[used..];
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Turns what SSH printed into a short reason and what to do about it.
 pub fn explain(stderr: &str, exit: Option<i32>, server: &ServerInput) -> RemoteError {
+    let stderr = &unescape(stderr);
     let text = stderr.to_lowercase();
     let has = |parts: &[&str]| parts.iter().any(|p| text.contains(p));
     let host = &server.host;
@@ -430,10 +449,13 @@ mod tests {
         let full = ServerInput { user: "anna".into(), identity_file: Some(r"C:\keys\web".into()), ..server("web") };
         let denied = "anna@web: Permission denied (publickey,password).\r\n";
         let ignored = format!("WARNING: UNPROTECTED PRIVATE KEY FILE!\r\nLoad key \"C:/keys/web\": bad permissions\r\n{denied}");
+        // As SSH really prints C:\keys\é.
+        let escaped = ignored.replace("C:/keys/web", r"C:\\keys\\\303\251");
         let broken = format!("Load key \"C:/keys/web\": invalid format\r\n{denied}");
         for (text, exit, code, part) in [
             (denied, 255, Code::AuthFailed, "authorized_keys"),
             (&ignored, 255, Code::AuthFailed, r#"icacls "C:\keys\web" /inheritance:r /grant:r "$($env:USERNAME):F""#),
+            (&escaped, 255, Code::AuthFailed, r#"icacls "C:\keys\é" /inheritance"#),
             (&broken, 255, Code::AuthFailed, "PuTTYgen"),
             ("Received disconnect from 1.2.3.4 port 22:2: Too many authentication failures\r\n", 255, Code::AuthFailed, "too many keys"),
             ("No ED25519 host key is known for web and you have requested strict checking.\r\nHost key verification failed.\r\n", 255, Code::HostKeyUnknown, "does not know"),
