@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use nettle_lock::{open, verify_command, Challenge, EphemeralPrivateKey, LOCKED};
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout, Instant};
 
@@ -31,12 +32,43 @@ struct Fake {
     changes: Mutex<u32>,
     stopped: Mutex<bool>,
     extra_app: Mutex<Option<String>>,
+    /// The key of the PC that manages this one. Some means locked.
+    owner: Mutex<Option<String>>,
+    seed: Mutex<[u8; 32]>,
+    challenge: Mutex<Option<(Challenge, EphemeralPrivateKey)>>,
+    passcode: Mutex<Option<String>>,
+    commands: Mutex<Vec<String>>,
 }
 
 impl Fake {
-    fn change(&self) -> Result<(), String> {
+    /// What the real service does with a command, as far as the lock matters.
+    fn run(&self, command: &str, signed: Option<(String, String)>) -> Result<Value, String> {
+        let private = match (lock(&self.owner).as_deref(), signed) {
+            (Some(_), None) => return Err(LOCKED.into()),
+            (None, Some(_)) => return Err("No other PC manages this one.".into()),
+            (None, None) => None,
+            (Some(owner), Some((nonce, signature))) => {
+                let (challenge, private) = lock(&self.challenge).take().ok_or("This took too long. Try again.")?;
+                verify_command(owner, &challenge.service, &nonce, command, &signature).map_err(|_| format!("{LOCKED} Only Desk can change it."))?;
+                Some((nonce, private))
+            }
+        };
         *lock(&self.changes) += 1;
-        Ok(())
+        lock(&self.commands).push(command.into());
+        let request: Value = serde_json::from_str(command).unwrap();
+        match request["cmd"].as_str().unwrap() {
+            "block" => lock(&self.rules).push(FwRuleRow {
+                id: 1, app_id: 1, app_name: "Chrome".into(), exe_path: CHROME.into(), direction: "out".into(), action: "block".into(), profiles: 7,
+                created_at: 0, expires_at: None, source: "user".into(), win_rule_name: String::new(), enabled: true, exe_missing: false,
+            }),
+            "lock_passcode" => {
+                let (nonce, private) = private.unwrap();
+                *lock(&self.passcode) = serde_json::from_value::<Option<_>>(request["sealed"].clone()).unwrap().map(|sealed| open(private, &nonce, &sealed).unwrap());
+            }
+            "lock_off" => *lock(&self.owner) = None,
+            _ => {}
+        }
+        Ok(json!({ "app": "Chrome" }))
     }
 
     fn reply<'a, T: Send + 'a>(&self, value: T) -> BoxFuture<'a, Result<T, String>> {
@@ -74,38 +106,21 @@ impl Service for Fake {
     fn rules(&self) -> BoxFuture<'_, Result<Vec<FwRuleRow>, String>> {
         self.reply(lock(&self.rules).clone())
     }
-    fn block<'a>(&'a self, app_id: i64, direction: &'a str, seconds: Option<i64>) -> BoxFuture<'a, Result<FwRuleRow, String>> {
-        let _ = self.change();
-        let mut rules = lock(&self.rules);
-        let rule = FwRuleRow {
-            id: rules.len() as i64 + 1, app_id, app_name: "Chrome".into(), exe_path: CHROME.into(), direction: direction.into(), action: "block".into(), profiles: 7,
-            created_at: 0, expires_at: seconds.map(|s| 1000 + s), source: "user".into(), win_rule_name: String::new(), enabled: true, exe_missing: false,
-        };
-        rules.push(rule.clone());
-        self.reply(rule)
-    }
-    fn delete_rule(&self, id: i64) -> BoxFuture<'_, Result<(), String>> {
-        lock(&self.rules).retain(|r| r.id != id);
-        self.reply(())
-    }
-    fn delete_all_rules(&self) -> BoxFuture<'_, Result<usize, String>> {
-        let _ = self.change();
-        self.reply(std::mem::take(&mut *lock(&self.rules)).len())
-    }
     fn limits(&self) -> BoxFuture<'_, Result<SpeedLimitsResponse, String>> {
         self.reply(self.current())
     }
-    fn set_limit(&self, limit: SpeedLimit) -> BoxFuture<'_, Result<SpeedLimitsResponse, String>> {
-        let _ = self.change();
-        lock(&self.limits).retain(|l| l.app_id != limit.app_id);
-        if limit.upload_bps.is_some() || limit.download_bps.is_some() {
-            lock(&self.limits).push(limit);
-        }
-        self.reply(self.current())
+    fn change(&self, command: String, signed: Option<(String, String)>) -> BoxFuture<'_, Result<Value, String>> {
+        let result = self.run(&command, signed);
+        Box::pin(async { result })
     }
-    fn delete_limit_group(&self, group_id: i64) -> BoxFuture<'_, Result<SpeedLimitsResponse, String>> {
-        lock(&self.limits).retain(|l| l.group_id != Some(group_id));
-        self.reply(self.current())
+    fn lock_status(&self) -> BoxFuture<'_, Result<Value, String>> {
+        let owner = lock(&self.owner).clone();
+        self.reply(json!({ "available": true, "locked": owner.is_some(), "open_until": null, "owner": owner.map(|id| json!({ "id": id, "name": "Desk" })) }))
+    }
+    fn lock_challenge(&self) -> BoxFuture<'_, Result<Value, String>> {
+        let (challenge, private) = Challenge::new(&lock(&self.seed)).unwrap();
+        *lock(&self.challenge) = Some((challenge.clone(), private));
+        self.reply(json!(challenge))
     }
     fn set_remote_access(&self, enabled: bool) -> BoxFuture<'_, Result<(), String>> {
         lock(&self.firewall).push(enabled);
@@ -121,12 +136,13 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 4] {
+fn changing_requests() -> [Value; 5] {
     [
         json!({ "cmd": "block", "app": CHROME, "directions": ["in", "out"], "seconds": null }),
         json!({ "cmd": "unblock", "app": CHROME }),
         json!({ "cmd": "limit", "app": CHROME, "down": MIB, "up": null, "off": false }),
         json!({ "cmd": "panic" }),
+        json!({ "cmd": "signed", "command": "{\"cmd\":\"panic\"}", "nonce": "", "signature": "" }),
     ]
 }
 
@@ -144,7 +160,7 @@ async fn answers_as_the_protocol_says() {
     let rules = ask(&fake, true, json!({ "cmd": "rules" })).await.unwrap();
     assert_eq!(rules["rules"][0], json!({ "app_name": "Chrome", "exe_path": CHROME, "direction": "out", "action": "block", "expires_at": null, "enabled": true }));
     assert_eq!(ask(&fake, true, json!({ "cmd": "apps" })).await.unwrap()["apps"][1]["exe_path"], STEAM);
-    for bad in [json!({}), json!({ "cmd": "format" }), json!({ "cmd": "block" }), json!([1])] {
+    for bad in [json!({}), json!({ "cmd": "format" }), json!({ "cmd": "signed" }), json!([1])] {
         assert!(ask(&fake, true, bad).await.unwrap_err().contains("Unknown request"));
     }
     *lock(&fake.stopped) = true;
@@ -173,39 +189,15 @@ async fn view_only_changes_nothing() {
 }
 
 #[tokio::test]
-async fn blocks_and_limits_only_what_was_asked() {
+async fn passes_changes_on_as_they_came() {
     let fake = Fake::default();
-    let blocked = ask(&fake, true, json!({ "cmd": "block", "app": CHROME.to_uppercase(), "directions": ["in"], "seconds": 60 })).await.unwrap();
-    assert_eq!(blocked, json!({ "app": "Chrome", "exe_path": CHROME, "expires_at": 1060 }));
-    assert_eq!(lock(&fake.rules).len(), 1);
-    ask(&fake, true, json!({ "cmd": "unblock", "app": CHROME })).await.unwrap();
-    assert_eq!(ask(&fake, true, json!({ "cmd": "unblock", "app": CHROME })).await.unwrap_err(), "Chrome is not blocked.");
-    for bad in [json!({ "directions": [] }), json!({ "directions": ["up"] }), json!({ "directions": ["in"], "seconds": 0 }), json!({ "directions": ["in"], "app": "chrome.exe" })] {
-        let mut request = json!({ "cmd": "block", "app": CHROME, "seconds": null });
-        request.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
-        assert!(ask(&fake, true, request).await.is_err(), "{bad}");
+    for request in &changing_requests()[..4] {
+        ask(&fake, true, request.clone()).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(lock(&fake.commands).last().unwrap()).unwrap(), *request);
     }
-
-    let limit = |change: Value| {
-        let mut request = json!({ "cmd": "limit", "app": CHROME, "down": null, "up": null, "off": false });
-        request.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
-        ask(&fake, true, request)
-    };
-    assert!(limit(json!({})).await.is_err() && limit(json!({ "off": true })).await.is_err());
-    limit(json!({ "down": MIB })).await.unwrap();
-    let both = limit(json!({ "up": 2 * MIB })).await.unwrap();
-    assert_eq!(both, json!({ "app": "Chrome", "exe_path": CHROME, "download_bps": MIB, "upload_bps": 2 * MIB }));
+    lock(&fake.limits).push(SpeedLimit { app_id: 1, group_id: None, upload_bps: None, download_bps: Some(MIB) });
     let listed = ask(&fake, true, json!({ "cmd": "limits" })).await.unwrap();
-    assert_eq!(listed, json!({ "limits": [both], "error": null }));
-    limit(json!({ "off": true })).await.unwrap();
-    assert!(lock(&fake.limits).is_empty());
-
-    let member = |app_id| SpeedLimit { app_id, group_id: Some(1), upload_bps: None, download_bps: Some(MIB) };
-    lock(&fake.limits).extend([member(1), member(2)]);
-    assert!(limit(json!({ "down": MIB })).await.unwrap_err().contains("shares its speed limit"));
-    ask(&fake, true, changing_requests()[0].clone()).await.unwrap();
-    assert_eq!(ask(&fake, true, json!({ "cmd": "panic" })).await.unwrap(), json!({ "blocks": 2, "limits": 2 }));
-    assert!(lock(&fake.limits).is_empty() && lock(&fake.rules).is_empty());
+    assert_eq!(listed, json!({ "limits": [{ "app": "Chrome", "exe_path": CHROME, "download_bps": MIB, "upload_bps": null }], "error": null }));
 }
 
 #[tokio::test]
@@ -339,7 +331,7 @@ async fn pairs_with_the_right_code_and_obeys_the_access_at_once() {
     assert_eq!(viewer.remote.request(&id, &changing_requests()[0]).await.unwrap()["app"], "Chrome");
     host.remote.host_set_access(&controller.id, Access::View).unwrap();
     assert_eq!(viewer.remote.request(&id, &changing_requests()[3]).await.unwrap_err(), other(VIEW_ONLY));
-    assert_eq!(lock(&host.service.rules).len(), 2);
+    assert_eq!(lock(&host.service.rules).len(), 1);
     // The window of the controlled PC hears about the change, but not about looking or refusals.
     assert_eq!(lock(&host.events).iter().filter(|e| e.0 == "nettle:firewall-changed").count(), 1);
 
@@ -446,7 +438,7 @@ async fn a_new_attempt_ends_the_one_that_waits() {
 }
 
 fn unknown_device(id: &str) -> Device {
-    Device { id: id.into(), kind: Kind::Pc, name: "Desk".into(), pc_name: "host".into(), added_at: 0, server: None, addresses: Vec::new() }
+    Device { id: id.into(), kind: Kind::Pc, name: "Desk".into(), pc_name: "host".into(), added_at: 0, server: None, addresses: Vec::new(), lock_service: None }
 }
 
 #[tokio::test]
@@ -539,4 +531,66 @@ async fn manages_servers_and_reports_a_damaged_list_once() {
     assert!(a.list().is_empty() && a.connect(&device.id).is_err());
     // Servers need no socket and no firewall rule.
     assert!(a.net.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn manages_a_locked_pc_with_signed_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, viewer, id) = connected(dir.path(), Access::Control).await;
+    let us = viewer.remote.store.secret_key().unwrap().public().to_string();
+    let block = &changing_requests()[0];
+
+    // The other user sees who asks. Nothing is locked before an administrator agreed.
+    viewer.remote.lock_request(&id).await.unwrap();
+    eventually("the question", || host.remote.host_status().lock_request.is_some()).await;
+    assert!(host.remote.host_take_lock_request("another").is_none());
+    let asked = host.remote.host_take_lock_request(&us).unwrap();
+    assert_eq!((asked.id.as_str(), asked.name.as_str()), (us.as_str(), "viewer"));
+    assert!(host.remote.host_status().lock_request.is_none());
+    assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], false);
+    host.remote.host_check_lock(None).await.unwrap();
+
+    *lock(&host.service.owner) = Some(us.clone());
+    let status = viewer.remote.lock_status(&id).await.unwrap();
+    assert!(status["mine"] == true && status["admin_account"].is_boolean());
+    viewer.remote.request(&id, block).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&lock(&host.service.commands).pop().unwrap()).unwrap(), *block);
+
+    assert!(viewer.remote.lock_passcode(&id, Some("short")).await.unwrap_err().message.contains("at least 6"));
+    viewer.remote.lock_passcode(&id, Some("secret1")).await.unwrap();
+    assert_eq!(lock(&host.service.passcode).as_deref(), Some("secret1"));
+    assert!(!lock(&host.service.commands).pop().unwrap().contains("secret1"));
+    viewer.remote.lock_passcode(&id, None).await.unwrap();
+    assert!(lock(&host.service.passcode).is_none());
+
+    // The buttons that would let go of the managing PC do not work. Those for other PCs do.
+    for refused in [host.remote.host_check_lock(None).await, host.remote.host_check_lock(Some(&us)).await] {
+        assert_eq!(refused.unwrap_err().message, LOCKED);
+    }
+    host.remote.host_check_lock(Some("another")).await.unwrap();
+
+    // Something else answers in the name of the service: nothing is sent to it, above all no passcode.
+    let before = lock(&host.service.commands).len();
+    *lock(&host.service.seed) = [9; 32];
+    assert!(viewer.remote.lock_passcode(&id, Some("secret2")).await.unwrap_err().message.contains("could not be trusted"));
+    assert!(viewer.remote.request(&id, block).await.is_err());
+    assert_eq!(lock(&host.service.commands).len(), before);
+    *lock(&host.service.seed) = [0; 32];
+
+    viewer.remote.lock_off(&id).await.unwrap();
+    assert!(lock(&host.service.owner).is_none());
+    host.remote.host_check_lock(None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_paired_pc_that_does_not_manage_a_locked_one_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, viewer, id) = connected(dir.path(), Access::Control).await;
+    *lock(&host.service.owner) = Some("ab".repeat(32));
+    assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], false);
+    for request in &changing_requests()[..4] {
+        assert!(viewer.remote.request(&id, request).await.unwrap_err().message.contains("Only Desk"));
+    }
+    assert!(viewer.remote.lock_off(&id).await.is_err() && viewer.remote.lock_passcode(&id, None).await.is_err());
+    assert_eq!(*lock(&host.service.changes), 0);
 }

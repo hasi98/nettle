@@ -84,6 +84,9 @@ pub async fn remote_host_status(remote: App<'_>) -> Result<HostStatus> {
 
 #[tauri::command]
 pub async fn remote_host_enable(remote: App<'_>, enabled: bool) -> Result<HostStatus> {
+    if !enabled {
+        remote.host_check_lock(None).await?;
+    }
     remote.host_enable(enabled).await
 }
 
@@ -104,10 +107,32 @@ pub async fn remote_host_answer(remote: App<'_>, request_id: String, access: Opt
 
 #[tauri::command]
 pub async fn remote_host_set_access(remote: App<'_>, id: String, access: Access) -> Result<HostStatus> {
+    remote.host_check_lock(Some(&id)).await?;
     remote.host_set_access(&id, access)
 }
 
 #[tauri::command]
 pub async fn remote_host_forget(remote: App<'_>, id: String) -> Result<HostStatus> {
+    remote.host_check_lock(Some(&id)).await?;
     remote.host_forget(&id)
+}
+
+#[tauri::command]
+pub async fn remote_lock_status(remote: App<'_>, id: String) -> Result<Value> {
+    remote.lock_status(&id).await
+}
+
+#[tauri::command]
+pub async fn remote_lock_request(remote: App<'_>, id: String) -> Result<()> {
+    remote.lock_request(&id).await
+}
+
+#[tauri::command]
+pub async fn remote_lock_passcode(remote: App<'_>, id: String, passcode: Option<String>) -> Result<()> {
+    remote.lock_passcode(&id, passcode.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn remote_lock_off(remote: App<'_>, id: String) -> Result<()> {
+    remote.lock_off(&id).await
 }

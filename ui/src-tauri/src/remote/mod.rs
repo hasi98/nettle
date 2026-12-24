@@ -9,6 +9,7 @@ mod host;
 mod host_keys;
 mod icon_store;
 mod lines;
+mod locking;
 mod manager;
 mod net;
 mod pairing;
@@ -17,6 +18,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub use locking::passcode_problem;
 pub use manager::{Options, Remote};
 
 use std::sync::{Mutex, MutexGuard};
@@ -176,6 +178,13 @@ pub struct PairingRequest {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LockRequest {
+    /// The endpoint id of the PC that asks.
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct HostStatus {
     pub enabled: bool,
@@ -183,6 +192,7 @@ pub struct HostStatus {
     pub error: Option<String>,
     pub pairing: Option<PairingCode>,
     pub request: Option<PairingRequest>,
+    pub lock_request: Option<LockRequest>,
     pub controllers: Vec<RemoteController>,
 }
 

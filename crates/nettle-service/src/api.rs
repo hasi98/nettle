@@ -329,6 +329,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/connections", get(get_connections))
         .route("/v1/groups", get(get_groups))
         .route("/v1/enrichment/status", get(get_enrichment_status))
+        .route("/v1/enrichment/settings", axum::routing::put(put_enrichment_settings))
         .route("/v1/live", get(ws_live))
         .route("/v1/alerts", get(get_alerts))
         .route("/v1/alerts/live", get(ws_alerts_live))
@@ -655,6 +656,14 @@ async fn get_enrichment_status(State(state): State<ApiState>) -> Response {
         dropped_lookups: state.rdns.dropped_lookups(),
     })
     .into_response()
+}
+
+/// The app cannot write this file itself: it is in a folder that belongs to the service.
+async fn put_enrichment_settings(Json(body): Json<crate::runner::EnrichmentConfigFile>) -> Response {
+    match crate::runner::save_enrichment_config(&crate::runner::enrichment_config_path(), &body) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("The privacy settings could not be saved: {e}")),
+    }
 }
 
 async fn ws_live(ws: WebSocketUpgrade, State(state): State<ApiState>) -> Response {
@@ -1350,7 +1359,7 @@ pub(crate) fn create_rule(
             last_error: Some(err.0.clone()),
             ..Default::default()
         };
-        return Err(Refusal(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0.into()));
+        return Err(Refusal(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0));
     }
 
     tracing::info!(
@@ -1810,6 +1819,7 @@ mod tests {
         ("POST", "/v1/alerts/apps/1/mute", r#"{"muted":true}"#),
         ("PUT", "/v1/alerts/settings", "{}"),
         ("PUT", "/v1/data-plan", "{}"),
+        ("PUT", "/v1/enrichment/settings", r#"{"reverse_dns_enabled":false,"geoip_auto_download":false}"#),
         ("POST", "/v1/data-plan/reset", ""),
         ("POST", "/v1/alerts/learning/reset", ""),
         ("POST", "/v1/firewall/rules", r#"{"app_id":1,"direction":"out","action":"allow"}"#),
@@ -1830,7 +1840,7 @@ mod tests {
         let (mut state, dir) = setup_test_state();
         let (lock, store) = locked(&["on"]);
         state.lock = Arc::new(lock);
-        assert_eq!(send(&state, "POST", "/v1/firewall/rules", CHANGES[8].2).await.unwrap().status(), StatusCode::LOCKED);
+        assert_eq!(send(&state, "POST", "/v1/firewall/rules", CHANGES[9].2).await.unwrap().status(), StatusCode::LOCKED);
         // The list above must stay complete: every route that is not a GET is in it or allowed on purpose.
         let source = include_str!("api.rs");
         let routes = &source[source.find("pub fn build_router").unwrap()..source.find("pub async fn bind_api").unwrap()];

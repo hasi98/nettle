@@ -33,6 +33,9 @@ pub struct Device {
     /// Where the PC was reached last, for networks that block discovery.
     #[serde(default)]
     pub addresses: Vec<SocketAddr>,
+    /// The key of the Nettle service on that PC, if this PC manages it.
+    #[serde(default)]
+    pub lock_service: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

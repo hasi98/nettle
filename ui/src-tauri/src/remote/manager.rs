@@ -161,7 +161,7 @@ impl Remote {
         self.store.problem().filter(|_| !self.told_problem.swap(true, Ordering::Relaxed))
     }
 
-    fn device(&self, id: &str) -> Result<Device> {
+    pub(super) fn device(&self, id: &str) -> Result<Device> {
         self.store.read(|d| d.devices.iter().find(|d| d.id == id).cloned()).ok_or_else(|| other("This device is no longer in the list."))
     }
 
@@ -169,7 +169,7 @@ impl Remote {
         self.device(id)?.server.ok_or_else(|| other("This device is not a server."))
     }
 
-    fn change(&self, id: &str, change: impl FnOnce(&mut Device)) -> Result<RemoteDevice> {
+    pub(super) fn change(&self, id: &str, change: impl FnOnce(&mut Device)) -> Result<RemoteDevice> {
         let device = self.store.update(|d| {
             let device = d.devices.iter_mut().find(|d| d.id == id).ok_or_else(|| other("This device is no longer in the list."))?;
             change(device);
@@ -188,6 +188,7 @@ impl Remote {
             added_at: now(),
             server: Some(server),
             addresses: Vec::new(),
+            lock_service: None,
         };
         self.store.update(|d| { d.devices.push(device.clone()); Ok(()) })?;
         Ok(self.show(&device))
@@ -355,7 +356,15 @@ impl Remote {
         }
     }
 
+    /// A locked PC refuses a change until it is signed.
     pub async fn request(&self, id: &str, request: &Value) -> Result<Value> {
+        match self.send(id, request).await {
+            Err(e) if e.message == nettle_lock::LOCKED => self.send_signed(id, |_| Ok(request.clone())).await,
+            answer => answer,
+        }
+    }
+
+    pub(super) async fn send(&self, id: &str, request: &Value) -> Result<Value> {
         let session = lock(&self.sessions).get(id).map(|s| (s.link.clone(), s.state.clone()));
         match session {
             Some((Some(link), _)) => link.ask(request).await,
@@ -398,7 +407,7 @@ impl Remote {
                 known.addresses = addresses;
                 return Ok(known.clone());
             }
-            let device = Device { id: endpoint_id.into(), kind: Kind::Pc, name, pc_name, added_at: now(), server: None, addresses };
+            let device = Device { id: endpoint_id.into(), kind: Kind::Pc, name, pc_name, added_at: now(), server: None, addresses, lock_service: None };
             d.devices.push(device.clone());
             Ok(device)
         })?;

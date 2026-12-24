@@ -75,6 +75,16 @@ pub fn load_enrichment_config() -> EnrichmentConfigFile {
         .unwrap_or_default()
 }
 
+/// Replaces the file, also one that a user of this PC made earlier.
+pub fn save_enrichment_config(path: &std::path::Path, config: &EnrichmentConfigFile) -> std::io::Result<()> {
+    let new = path.with_extension("json.new");
+    let _ = std::fs::remove_file(&new);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(config)?)?;
+    drop(file);
+    std::fs::rename(&new, path)
+}
+
 pub fn now_utc_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -558,6 +568,18 @@ pub fn run_with_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_the_privacy_settings() {
+        let path = std::env::temp_dir().join(format!("nettle-enrichment-{}.json", std::process::id()));
+        for on in [false, true] {
+            save_enrichment_config(&path, &EnrichmentConfigFile { reverse_dns_enabled: on, geoip_auto_download: !on }).unwrap();
+            let saved: EnrichmentConfigFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.reverse_dns_enabled == on && saved.geoip_auto_download != on);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(save_enrichment_config(&path.join("missing").join("x.json"), &EnrichmentConfigFile::default()).is_err());
+    }
     use nettle_core::dns::DnsAnswerEvent;
     use nettle_core::rdns::{PtrAnswer, PtrResolver, FAILED_RDNS_RETRY_SECS};
     use std::sync::atomic::AtomicUsize;

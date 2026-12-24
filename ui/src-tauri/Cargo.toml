@@ -21,6 +21,7 @@ reopen-probe = []
 [dependencies]
 nettle-service = { path = "../../crates/nettle-service", optional = true }
 nettle-core = { path = "../../crates/nettle-core", optional = true }
+nettle-lock = { path = "../../crates/nettle-lock" }
 base64 = "0.22"
 futures-util = "0.3"
 getrandom = "0.4"
@@ -46,9 +47,11 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

@@ -3,6 +3,7 @@
 mod demo;
 mod export;
 mod icons;
+mod lock;
 mod opening;
 #[cfg(feature = "reopen-probe")]
 mod opening_probe;
@@ -515,7 +516,10 @@ fn get_ui_settings() -> UiSettings {
 }
 
 #[tauri::command]
-fn save_ui_settings(app: AppHandle, settings: UiSettings, is_dark: bool) -> Result<(), String> {
+async fn save_ui_settings(app: AppHandle, client: tauri::State<'_, NettleClient>, settings: UiSettings, is_dark: bool) -> Result<(), String> {
+    if let Some(wanted) = settings::wanted_enrichment(&settings) {
+        client.save_enrichment(&wanted).await.map_err(|e| format!("Privacy setting not changed: {e}"))?;
+    }
     save_settings(&settings)?;
     if let Some(win) = app.get_webview_window("main") {
         apply_window_vibrancy(&win, settings.window_vibrancy, is_dark);
@@ -758,6 +762,8 @@ pub fn run() {
                     }
                 });
             }
+            let handle = app.handle().clone();
+            let _ = app.state::<NettleClient>().on_locked.set(Box::new(move || { let _ = handle.emit("nettle:locked", ()); }));
             spawn_live_ws_loop(app.handle().clone(), paused_setup, active_setup);
             spawn_alerts_ws_loop(app.handle().clone());
             let handle = app.handle().clone();
@@ -903,6 +909,17 @@ pub fn run() {
             remote::commands::remote_host_answer,
             remote::commands::remote_host_set_access,
             remote::commands::remote_host_forget,
+            remote::commands::remote_lock_status,
+            remote::commands::remote_lock_request,
+            remote::commands::remote_lock_passcode,
+            remote::commands::remote_lock_off,
+            lock::lock_status,
+            lock::lock_open,
+            lock::lock_close,
+            lock::lock_remove,
+            lock::lock_set_passcode,
+            lock::lock_as_admin,
+            lock::lock_answer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -10,9 +10,7 @@ use serde_json::{json, Value};
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
 use super::VIEW_ONLY;
-use crate::service_client::{
-    AppSummary, ConnectionRow, FwRuleRow, NettleClient, ServiceStatus, SpeedLimit, SpeedLimitsResponse, UsageResponse,
-};
+use crate::service_client::{AppSummary, ConnectionRow, FwRuleRow, NettleClient, ServiceStatus, SpeedLimitsResponse, UsageResponse};
 
 const DAY: i64 = 86_400;
 const MAX_DAYS: u32 = 3660;
@@ -29,12 +27,11 @@ pub trait Service: Send + Sync {
     fn daily_usage(&self, from: i64, to: i64, app_id: Option<i64>) -> Reply<'_, UsageResponse>;
     fn connections(&self, app_id: i64) -> Reply<'_, Vec<ConnectionRow>>;
     fn rules(&self) -> Reply<'_, Vec<FwRuleRow>>;
-    fn block<'a>(&'a self, app_id: i64, direction: &'a str, seconds: Option<i64>) -> Reply<'a, FwRuleRow>;
-    fn delete_rule(&self, id: i64) -> Reply<'_, ()>;
-    fn delete_all_rules(&self) -> Reply<'_, usize>;
     fn limits(&self) -> Reply<'_, SpeedLimitsResponse>;
-    fn set_limit(&self, limit: SpeedLimit) -> Reply<'_, SpeedLimitsResponse>;
-    fn delete_limit_group(&self, group_id: i64) -> Reply<'_, SpeedLimitsResponse>;
+    /// Runs a changing request. `signed` is a nonce and a signature.
+    fn change(&self, command: String, signed: Option<(String, String)>) -> Reply<'_, Value>;
+    fn lock_status(&self) -> Reply<'_, Value>;
+    fn lock_challenge(&self) -> Reply<'_, Value>;
     /// Lets this app through Windows Firewall, on private and domain networks only.
     fn set_remote_access(&self, enabled: bool) -> Reply<'_, ()>;
     /// Bits of the active network types: 1 domain, 2 private, 4 public. `None` if unknown.
@@ -49,19 +46,10 @@ impl Service for NettleClient {
     }
     fn connections(&self, app_id: i64) -> Reply<'_, Vec<ConnectionRow>> { Box::pin(self.get_connections(app_id, None)) }
     fn rules(&self) -> Reply<'_, Vec<FwRuleRow>> { Box::pin(self.get_firewall_rules()) }
-    fn block<'a>(&'a self, app_id: i64, direction: &'a str, seconds: Option<i64>) -> Reply<'a, FwRuleRow> {
-        let duration = seconds.map_or(json!("forever"), |s| json!(s));
-        Box::pin(async move {
-            Ok(self.create_firewall_rule(app_id, None, None, direction, "block", duration, "user").await?.rule)
-        })
-    }
-    fn delete_rule(&self, id: i64) -> Reply<'_, ()> { Box::pin(self.delete_firewall_rule(id)) }
-    fn delete_all_rules(&self) -> Reply<'_, usize> { Box::pin(self.panic_firewall()) }
     fn limits(&self) -> Reply<'_, SpeedLimitsResponse> { Box::pin(self.get_speed_limits()) }
-    fn set_limit(&self, limit: SpeedLimit) -> Reply<'_, SpeedLimitsResponse> { Box::pin(self.set_speed_limit(limit)) }
-    fn delete_limit_group(&self, group_id: i64) -> Reply<'_, SpeedLimitsResponse> {
-        Box::pin(self.set_speed_group(group_id, Vec::new(), None, None))
-    }
+    fn change(&self, command: String, signed: Option<(String, String)>) -> Reply<'_, Value> { Box::pin(self.run_command(command, signed)) }
+    fn lock_status(&self) -> Reply<'_, Value> { Box::pin(NettleClient::lock_status(self)) }
+    fn lock_challenge(&self) -> Reply<'_, Value> { Box::pin(self.lock_action("challenge", json!({}))) }
     fn set_remote_access(&self, enabled: bool) -> Reply<'_, ()> { Box::pin(self.set_remote_access(enabled)) }
     fn network_types(&self) -> BoxFuture<'_, Option<i64>> { Box::pin(self.get_network_types()) }
 }
@@ -78,24 +66,42 @@ pub enum Request {
     Rules,
     Limits,
     Icon { app: String },
-    Block { app: String, directions: Vec<String>, seconds: Option<i64> },
-    Unblock { app: String },
-    Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool },
+    Lock,
+    LockChallenge,
+    /// Asks the user of this PC to let the other PC manage it.
+    LockRequest,
+    /// The service reads the details of these.
+    Block {},
+    Unblock {},
+    Limit {},
     Panic,
+    /// Any changing command, signed by the PC that manages this one. The service checks it.
+    Signed { command: String, nonce: String, signature: String },
 }
 
 impl Request {
     /// Everything not listed counts as a change, so a new request is refused until it is added here.
     fn only_reads(&self) -> bool {
         use Request::*;
-        matches!(self, Hello | Status | Live | Apps | Usage { .. } | Connections { .. } | Rules | Limits | Icon { .. })
+        matches!(self, Hello | Status | Live | Apps | Usage { .. } | Connections { .. } | Rules | Limits | Icon { .. } | Lock)
     }
 }
 
-/// Whether a request can change blocks or speed limits.
-pub fn is_change(request: &[u8]) -> bool {
-    let request = serde_json::from_slice::<Value>(request).and_then(serde_json::from_value::<Request>);
-    request.is_ok_and(|r| !r.only_reads())
+/// What else this PC has to do after a request was answered.
+pub enum After {
+    Nothing,
+    /// Blocks, speed limits or the lock may have changed.
+    Refresh,
+    AskForLock,
+}
+
+pub fn after(request: &[u8]) -> After {
+    use Request::*;
+    match serde_json::from_slice::<Value>(request).and_then(serde_json::from_value::<Request>) {
+        Ok(Block {} | Unblock {} | Limit {} | Panic | Signed { .. }) => After::Refresh,
+        Ok(LockRequest) => After::AskForLock,
+        _ => After::Nothing,
+    }
 }
 
 /// Who is asked, as told in the greeting.
@@ -106,9 +112,9 @@ pub struct Greeter<'a> {
 
 pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> Result<Value, String> {
     // Through a `Value`, so that a repeated key means the same thing everywhere.
-    let request = serde_json::from_slice::<Value>(request)
-        .and_then(serde_json::from_value::<Request>)
-        .map_err(|_| "Unknown request. Is Nettle up to date on both PCs?")?;
+    const UNKNOWN: &str = "Unknown request. Is Nettle up to date on both PCs?";
+    let text = serde_json::from_slice::<Value>(request).map_err(|_| UNKNOWN)?;
+    let request = Request::deserialize(&text).map_err(|_| UNKNOWN)?;
     if !us.can_control && !request.only_reads() {
         return Err(VIEW_ONLY.into());
     }
@@ -136,10 +142,14 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
         }),
         Request::Limits => limits(service).await,
         Request::Icon { app } => icon(service, &app).await,
-        Request::Block { app, directions, seconds } => block(service, &app, &directions, seconds).await,
-        Request::Unblock { app } => unblock(service, &app).await,
-        Request::Limit { app, down, up, off } => limit(service, &app, down, up, off).await,
-        Request::Panic => panic(service).await,
+        Request::Lock => service.lock_status().await.map(with_account),
+        Request::LockChallenge => service.lock_challenge().await,
+        Request::LockRequest => match service.lock_status().await {
+            Ok(lock) if lock["available"] != true => Err("The lock needs the installed Nettle on that PC, not the portable one.".into()),
+            lock => lock.map(|_| json!({})),
+        },
+        Request::Block {} | Request::Unblock {} | Request::Limit {} | Request::Panic => service.change(text.to_string(), None).await,
+        Request::Signed { command, nonce, signature } => service.change(command, Some((nonce, signature))).await,
     };
     result.map_err(|e| {
         if e.starts_with("Service not running") {
@@ -305,83 +315,8 @@ async fn limits(service: &dyn Service) -> Result<Value, String> {
     Ok(json!({ "limits": rows, "error": limits.error }))
 }
 
-async fn block(service: &dyn Service, app: &str, directions: &[String], seconds: Option<i64>) -> Result<Value, String> {
-    if directions.is_empty() || directions.iter().any(|d| d != "in" && d != "out") {
-        return Err("The direction must be in, out or both.".into());
-    }
-    if seconds.is_some_and(|s| !(1..=366 * DAY).contains(&s)) {
-        return Err("The time must be between 1 second and 1 year.".into());
-    }
-    let app = find_app(service, app).await?;
-    let mut expires_at = None;
-    let mut done = false;
-    for direction in ["out", "in"] {
-        if !directions.iter().any(|d| d == direction) {
-            continue;
-        }
-        match service.block(app.app_id, direction, seconds).await {
-            Ok(rule) => expires_at = rule.expires_at,
-            Err(e) if done => return Err(format!("Only outgoing connections of {} were blocked: {e}", app.name)),
-            Err(e) => return Err(e),
-        }
-        done = true;
-    }
-    Ok(json!({ "app": app.name, "exe_path": app.exe_path, "expires_at": expires_at }))
-}
-
-async fn unblock(service: &dyn Service, app: &str) -> Result<Value, String> {
-    let app = find_app(service, app).await?;
-    let mut rules = service.rules().await?;
-    rules.retain(|r| r.app_id == app.app_id && r.action == "block");
-    if rules.is_empty() {
-        return Err(format!("{} is not blocked.", app.name));
-    }
-    for rule in rules {
-        service.delete_rule(rule.id).await?;
-    }
-    Ok(json!({ "app": app.name, "exe_path": app.exe_path }))
-}
-
-async fn limit(service: &dyn Service, app: &str, down: Option<u64>, up: Option<u64>, off: bool) -> Result<Value, String> {
-    if !off && down.is_none() && up.is_none() {
-        return Err("Give a download or an upload speed.".into());
-    }
-    let app = find_app(service, app).await?;
-    let current = service.limits().await?.limits.into_iter().find(|l| l.app_id == app.app_id);
-    if current.as_ref().is_some_and(|l| l.group_id.is_some()) {
-        return Err(format!("{} shares its speed limit with related programs. Change it in Nettle on that PC.", app.name));
-    }
-    if off && current.is_none() {
-        return Err(format!("{} has no speed limit.", app.name));
-    }
-    let current = current.filter(|_| !off);
-    let given = |new: Option<u64>, old: fn(&SpeedLimit) -> Option<u64>| if off { None } else { new.or(current.as_ref().and_then(old)) };
-    let limit = SpeedLimit {
-        app_id: app.app_id,
-        group_id: None,
-        download_bps: given(down, |l| l.download_bps),
-        upload_bps: given(up, |l| l.upload_bps),
-    };
-    let answer = json!({
-        "app": app.name, "exe_path": app.exe_path, "download_bps": limit.download_bps, "upload_bps": limit.upload_bps,
-    });
-    service.set_limit(limit).await?;
-    Ok(answer)
-}
-
-/// Removes every block and every speed limit.
-async fn panic(service: &dyn Service) -> Result<Value, String> {
-    let blocks = service.delete_all_rules().await?;
-    let limits = service.limits().await?.limits;
-    let mut groups = HashSet::new();
-    for (done, limit) in limits.iter().enumerate() {
-        let removed = match limit.group_id {
-            Some(group) if !groups.insert(group) => continue,
-            Some(group) => service.delete_limit_group(group).await,
-            None => service.set_limit(SpeedLimit { app_id: limit.app_id, group_id: None, upload_bps: None, download_bps: None }).await,
-        };
-        // The service allows only some changes a minute.
-        removed.map_err(|e| format!("All blocks were removed, but only {done} of {} speed limits: {e}", limits.len()))?;
-    }
-    Ok(json!({ "blocks": blocks, "limits": limits.len() }))
+/// A lock does not hold against an administrator, so the other side is told what kind of account uses this PC.
+pub fn with_account(mut lock: Value) -> Value {
+    lock["admin_account"] = crate::lock::is_admin_account().into();
+    lock
 }

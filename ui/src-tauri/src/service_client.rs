@@ -292,9 +292,31 @@ pub struct DataPlanStatus {
 pub struct NettleClient {
     http: reqwest::Client,
     port: u16,
+    /// Called when the service refused a change of this window because Nettle is locked.
+    pub on_locked: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl NettleClient {
+    pub async fn lock_status(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(serde_json::json!({ "available": false, "locked": false })); }
+        self.get_json("/v1/lock").await
+    }
+
+    pub async fn lock_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.send_json(reqwest::Method::POST, &format!("/v1/lock/{action}"), Some(&body)).await
+    }
+
+    pub async fn save_enrichment(&self, wanted: &crate::settings::EnrichmentConfig) -> Result<(), String> {
+        self.send(reqwest::Method::PUT, "/v1/enrichment/settings", Some(wanted)).await.map(|_| ())
+    }
+
+    /// Runs a command of the remote protocol. `signed` proves that it comes from the PC that manages this one.
+    pub async fn run_command(&self, command: String, signed: Option<(String, String)>) -> Result<serde_json::Value, String> {
+        let signed = signed.map(|(nonce, signature)| serde_json::json!({ "nonce": nonce, "signature": signature }));
+        let body = serde_json::json!({ "command": command, "signed": signed });
+        self.send_json(reqwest::Method::POST, "/v1/commands", Some(&body)).await
+    }
+
     pub async fn get_speed_limits(&self) -> Result<SpeedLimitsResponse, String> {
         if demo::is_demo_mode() {
             return Ok(SpeedLimitsResponse { limits: vec![], available: false, error: Some("Speed limits are unavailable in preview mode.".into()) });
@@ -332,6 +354,7 @@ impl NettleClient {
         Self {
             http,
             port: DEFAULT_PORT,
+            on_locked: Default::default(),
         }
     }
 
@@ -492,6 +515,12 @@ impl NettleClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
+            // A refused command of another PC is that PC's business.
+            if status == reqwest::StatusCode::LOCKED && path != "/v1/commands"
+                && let Some(tell) = self.on_locked.get()
+            {
+                tell();
+            }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
                 && let Some(msg) = v.get("error").and_then(|e| e.as_str())
             {

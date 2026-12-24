@@ -112,7 +112,7 @@ pub fn settings_file_path() -> PathBuf {
 /// Privacy choices as `nettle-service` reads them. Mirrors `EnrichmentConfigFile` in
 /// `nettle-service/src/runner.rs`: a missing or invalid file means both are enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct EnrichmentConfig {
+pub struct EnrichmentConfig {
     reverse_dns_enabled: bool,
     geoip_auto_download: bool,
 }
@@ -135,16 +135,17 @@ fn load_enrichment(path: &Path) -> EnrichmentConfig {
         })
 }
 
-/// Writes only on change, so unrelated settings still save when the shared file is not writable.
-fn save_enrichment(path: &Path, wanted: EnrichmentConfig) -> Result<(), String> {
-    if load_enrichment(path) == wanted {
-        return Ok(());
-    }
-    let json = serde_json::to_string_pretty(&wanted)
-        .map_err(|e| format!("Failed to serialize privacy settings: {e}"))?;
-    std::fs::write(path, json).map_err(|e| {
-        format!("Privacy setting not changed: could not update {}: {e}", path.display())
-    })
+/// The privacy choices that the service has to change, or `None` if it uses them already.
+pub fn wanted_enrichment(settings: &UiSettings) -> Option<EnrichmentConfig> {
+    changed_enrichment(&enrichment_file_path(), settings)
+}
+
+fn changed_enrichment(path: &Path, settings: &UiSettings) -> Option<EnrichmentConfig> {
+    let wanted = EnrichmentConfig {
+        reverse_dns_enabled: settings.reverse_dns_enabled,
+        geoip_auto_download: settings.geoip_auto_download,
+    };
+    (load_enrichment(path) != wanted).then_some(wanted)
 }
 
 pub fn load_settings() -> UiSettings {
@@ -160,14 +161,6 @@ pub fn load_settings() -> UiSettings {
 }
 
 pub fn save_settings(settings: &UiSettings) -> Result<(), String> {
-    save_enrichment(
-        &enrichment_file_path(),
-        EnrichmentConfig {
-            reverse_dns_enabled: settings.reverse_dns_enabled,
-            geoip_auto_download: settings.geoip_auto_download,
-        },
-    )?;
-
     let path = settings_file_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -217,32 +210,18 @@ pub fn apply_window_vibrancy(window: &WebviewWindow, enabled: bool, dark: bool) 
 mod tests {
     use super::*;
 
-    const OFF: EnrichmentConfig = EnrichmentConfig {
-        reverse_dns_enabled: false,
-        geoip_auto_download: false,
-    };
-    const ON: EnrichmentConfig = EnrichmentConfig {
-        reverse_dns_enabled: true,
-        geoip_auto_download: true,
-    };
-
     #[test]
-    fn privacy_choices_round_trip_and_default_to_enabled() {
+    fn asks_the_service_only_for_a_change_of_the_privacy_choices() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("enrichment.json");
-        assert_eq!(load_enrichment(&path), ON);
-        save_enrichment(&path, OFF).unwrap();
-        assert_eq!(load_enrichment(&path), OFF);
+        let on = UiSettings::default();
+        let off = UiSettings { reverse_dns_enabled: false, ..on.clone() };
+        // Both are on without a file, and with a damaged one.
+        assert!(changed_enrichment(&path, &on).is_none());
         std::fs::write(&path, "not json").unwrap();
-        assert_eq!(load_enrichment(&path), ON);
-    }
-
-    #[test]
-    fn failed_privacy_write_is_reported_only_when_a_change_is_needed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("missing").join("enrichment.json");
-        assert!(save_enrichment(&path, OFF).is_err());
-        assert_eq!(load_enrichment(&path), ON);
-        assert!(save_enrichment(&path, ON).is_ok());
+        assert!(changed_enrichment(&path, &on).is_none());
+        let wanted = changed_enrichment(&path, &off).unwrap();
+        std::fs::write(&path, serde_json::to_string(&wanted).unwrap()).unwrap();
+        assert!(changed_enrichment(&path, &off).is_none() && changed_enrichment(&path, &on).is_some());
     }
 }
