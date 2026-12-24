@@ -1,0 +1,9 @@
+[package]
+name = "nettle-lock"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }

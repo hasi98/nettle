@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::broadcast;
 
+use crate::lock::Lock;
 use crate::presets;
 use crate::runner::now_utc_secs;
 use crate::service_scm::grant_interactive_read_acl;
@@ -194,6 +195,7 @@ pub struct ApiState {
     pub client_verifier: Arc<dyn ClientProcessVerifier>,
     pub fw_rate_limiter: Arc<Mutex<VecDeque<Instant>>>,
     pub speed_limits: Arc<SpeedManager>,
+    pub lock: Arc<Lock>,
 }
 
 #[derive(Serialize)]
@@ -201,7 +203,7 @@ struct ErrorBody {
     error: String,
 }
 
-fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
+pub(crate) fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(ErrorBody { error: msg.into() })).into_response()
 }
 
@@ -288,6 +290,30 @@ async fn security_middleware(
     next.run(req).await
 }
 
+/// What is still possible while Nettle is locked, besides looking. Everything else that is not a GET
+/// counts as a change, so a new request is refused until it is added here.
+fn works_while_locked(path: &str) -> bool {
+    // These check for themselves who asks.
+    path == "/v1/commands"
+        || path.starts_with("/v1/lock/")
+        // The app on this PC needs it for the managing PC to reach it.
+        || path == "/v1/remote-access"
+        || matches!(path, "/v1/ui/seen" | "/v1/devices/scan")
+        || (path.starts_with("/v1/alerts/") && (path.ends_with("/read") || path.ends_with("/dismiss")))
+}
+
+async fn lock_middleware(State(state): State<ApiState>, req: Request, next: Next) -> Response {
+    let only_looks = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+    if !only_looks && !works_while_locked(req.uri().path()) && state.lock.is_closed() {
+        return locked_error();
+    }
+    next.run(req).await
+}
+
+pub(crate) fn locked_error() -> Response {
+    json_error_code(StatusCode::LOCKED, "locked", nettle_lock::LOCKED)
+}
+
 pub fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/v1/devices", get(get_devices))
@@ -338,6 +364,8 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/speed-limits", get(get_speed_limits).put(put_speed_limit))
         .route("/v1/speed-limit-groups", axum::routing::put(put_speed_limit_group))
         .route("/v1/speed-limit-groups/{id}/related", get(get_speed_group_related))
+        .merge(crate::remote_commands::routes())
+        .layer(middleware::from_fn_with_state(state.clone(), lock_middleware))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_middleware,
@@ -839,7 +867,7 @@ async fn post_ui_seen(
     Json(UiSeenResponse { away_summary }).into_response()
 }
 
-fn json_error_code(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {
+pub(crate) fn json_error_code(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {
     (
         status,
         Json(serde_json::json!({ "error": msg.into(), "code": code })),
@@ -848,7 +876,7 @@ fn json_error_code(status: StatusCode, code: &str, msg: impl Into<String>) -> Re
 }
 
 /// Returns the path of the calling program, which was checked.
-fn check_fw_write_guard(
+pub(crate) fn check_fw_write_guard(
     state: &ApiState,
     peer: Option<SocketAddr>,
 ) -> Result<String, Response> {
@@ -1166,24 +1194,24 @@ async fn get_firewall_rules(State(state): State<ApiState>) -> Response {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum RuleDuration {
+pub(crate) enum RuleDuration {
     Label(String),
     Seconds(i64),
 }
 
 #[derive(Deserialize)]
-struct CreateRuleBody {
-    app_id: i64,
+pub(crate) struct CreateRuleBody {
+    pub app_id: i64,
     #[serde(default)]
-    exe_path: Option<String>,
+    pub exe_path: Option<String>,
     #[serde(default)]
-    app_name: Option<String>,
-    direction: String,
-    action: String,
+    pub app_name: Option<String>,
+    pub direction: String,
+    pub action: String,
     #[serde(default = "default_forever")]
-    duration: RuleDuration,
+    pub duration: RuleDuration,
     #[serde(default = "default_source_user")]
-    source: String,
+    pub source: String,
 }
 
 fn default_forever() -> RuleDuration {
@@ -1202,15 +1230,47 @@ async fn post_firewall_rule(
     if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
         return resp;
     }
+    match create_rule(&state, body) {
+        Ok((row, created, closed_connections)) => Json(serde_json::json!({
+            "rule": row,
+            "created": created,
+            "closed_connections": closed_connections,
+        }))
+        .into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
 
+/// Why a change was not made: the status, a code for the app and a text for people.
+pub(crate) struct Refusal(StatusCode, &'static str, pub String);
+
+impl Refusal {
+    fn internal(error: impl ToString) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "", error.to_string())
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self(status, "", text) => json_error(status, text),
+            Self(status, code, text) => json_error_code(status, code, text),
+        }
+    }
+}
+
+pub(crate) fn create_rule(
+    state: &ApiState,
+    body: CreateRuleBody,
+) -> Result<(FwRuleRow, bool, Option<CloseConnectionsReport>), Refusal> {
     if body.direction != "in" && body.direction != "out" {
-        return json_error_code(StatusCode::BAD_REQUEST, "invalid_direction", "direction must be 'in' or 'out'");
+        return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_direction", "direction must be 'in' or 'out'".into()));
     }
     if body.action != "block" && body.action != "allow" {
-        return json_error_code(StatusCode::BAD_REQUEST, "invalid_action", "action must be 'block' or 'allow'");
+        return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_action", "action must be 'block' or 'allow'".into()));
     }
     if body.source != "user" && body.source != "alert" {
-        return json_error_code(StatusCode::BAD_REQUEST, "invalid_source", "source must be 'user' or 'alert'");
+        return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_source", "source must be 'user' or 'alert'".into()));
     }
 
     let now = now_utc_secs();
@@ -1218,8 +1278,8 @@ async fn post_firewall_rule(
         let db = state.read_db.lock().unwrap();
         match db.read_app_by_id(body.app_id) {
             Ok(Some(a)) => a,
-            Ok(None) => return json_error_code(StatusCode::NOT_FOUND, "app_not_found", "App not found"),
-            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            Ok(None) => return Err(Refusal(StatusCode::NOT_FOUND, "app_not_found", "App not found".into())),
+            Err(e) => return Err(Refusal::internal(e)),
         }
     } else if let Some(ref raw_exe) = body.exe_path {
         let fname = std::path::Path::new(raw_exe)
@@ -1230,18 +1290,18 @@ async fn post_firewall_rule(
         let mut wdb = state.write_db.lock().unwrap();
         match wdb.ensure_app_for_exe(raw_exe, name, now) {
             Ok(a) => a,
-            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            Err(e) => return Err(Refusal::internal(e)),
         }
     } else {
-        return json_error_code(StatusCode::NOT_FOUND, "app_not_found", "App not found");
+        return Err(Refusal(StatusCode::NOT_FOUND, "app_not_found", "App not found".into()));
     };
 
     if let Err(refusal) = validate_blockable_app(&app_info.exe_path, state.fw.install_dir.as_deref()) {
-        return json_error_code(StatusCode::BAD_REQUEST, refusal.code(), refusal.message());
+        return Err(Refusal(StatusCode::BAD_REQUEST, refusal.code(), refusal.message().into()));
     }
 
-    if let Some(resp) = firewall_off_error(&state.fw) {
-        return resp;
+    if let Some(refusal) = firewall_off_error(&state.fw) {
+        return Err(refusal);
     }
 
     let mut expires_at = match body.duration {
@@ -1250,14 +1310,14 @@ async fn post_firewall_rule(
             if let Ok(secs) = s.parse::<i64>() {
                 if secs > 0 { Some(now + secs) } else { None }
             } else {
-                return json_error_code(StatusCode::BAD_REQUEST, "invalid_duration", "Invalid duration");
+                return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_duration", "Invalid duration".into()));
             }
         }
         RuleDuration::Seconds(secs) => {
             if secs > 0 {
                 Some(now + secs)
             } else {
-                return json_error_code(StatusCode::BAD_REQUEST, "invalid_duration", "Duration seconds must be > 0");
+                return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_duration", "Duration seconds must be > 0".into()));
             }
         }
     };
@@ -1280,7 +1340,7 @@ async fn post_firewall_rule(
             "ui",
         ) {
             Ok(res) => res,
-            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            Err(e) => return Err(Refusal::internal(e)),
         }
     };
 
@@ -1290,7 +1350,7 @@ async fn post_firewall_rule(
             last_error: Some(err.0.clone()),
             ..Default::default()
         };
-        return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
+        return Err(Refusal(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0.into()));
     }
 
     tracing::info!(
@@ -1307,22 +1367,17 @@ async fn post_firewall_rule(
         None
     };
 
-    Json(serde_json::json!({
-        "rule": row,
-        "created": created,
-        "closed_connections": closed_connections,
-    }))
-    .into_response()
+    Ok((row, created, closed_connections))
 }
 
 /// The error for a new rule while Windows Firewall is off on the current network.
-fn firewall_off_error(fw: &FirewallManager) -> Option<Response> {
+fn firewall_off_error(fw: &FirewallManager) -> Option<Refusal> {
     let status = fw.backend.status().ok()?;
     (!status.active_profile_enabled()).then(|| {
-        json_error_code(
+        Refusal(
             StatusCode::CONFLICT,
             "firewall_off",
-            "Windows Firewall is disabled for the active network profile; rules would have no effect.",
+            "Windows Firewall is disabled for the active network profile; rules would have no effect.".into(),
         )
     })
 }
@@ -1399,22 +1454,25 @@ async fn delete_firewall_rule(
     if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
         return resp;
     }
+    match delete_rule(&state, id) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+pub(crate) fn delete_rule(state: &ApiState, id: i64) -> Result<(), Refusal> {
     let existing = {
         let db = state.read_db.lock().unwrap();
-        match db.read_fw_rule_by_id(id) {
-            Ok(Some(r)) => r,
-            Ok(None) => return json_error(StatusCode::NOT_FOUND, "Rule not found"),
-            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
+        db.read_fw_rule_by_id(id)
+            .map_err(Refusal::internal)?
+            .ok_or_else(|| Refusal(StatusCode::NOT_FOUND, "", "Rule not found".into()))?
     };
     if let Err(err) = state.fw.backend.remove(&existing.win_rule_name) {
-        return json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0);
+        return Err(Refusal(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", err.0));
     }
     let mut db = state.write_db.lock().unwrap();
-    match db.delete_fw_rule(id, now_utc_secs(), "delete", "ui") {
-        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    }
+    db.delete_fw_rule(id, now_utc_secs(), "delete", "ui").map_err(Refusal::internal)?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1582,8 +1640,8 @@ fn switch_firewall_preset(
     enable: bool,
 ) -> Response {
     if enable {
-        if let Some(resp) = firewall_off_error(&state.fw) {
-            return resp;
+        if let Some(refusal) = firewall_off_error(&state.fw) {
+            return refusal.into_response();
         }
     }
     let now = now_utc_secs();
@@ -1706,6 +1764,7 @@ mod tests {
             client_verifier: Arc::new(AllowFakeUi),
             fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
             speed_limits,
+            lock: Arc::new(Lock::new(None)),
         };
         (state, dir)
     }
@@ -1729,6 +1788,156 @@ mod tests {
         fn resolve_ptr(&self, _ip: std::net::IpAddr) -> nettle_core::rdns::PtrAnswer {
             nettle_core::rdns::PtrAnswer::NoName
         }
+    }
+
+    async fn send(state: &ApiState, method: &str, uri: &str, body: &str) -> Result<Response, std::convert::Infallible> {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:47821")
+            .header(header::AUTHORIZATION, "Bearer secret-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        build_router(state.clone()).oneshot(request).await
+    }
+
+    /// Every request that changes something, with a body that would work if Nettle were open.
+    const CHANGES: &[(&str, &str, &str)] = &[
+        ("POST", "/v1/devices/select", r#"{"network_id":"x"}"#),
+        ("PUT", "/v1/devices/preferences", "{}"),
+        ("POST", "/v1/devices/rename", "{}"),
+        ("POST", "/v1/alerts/apps/1/mute", r#"{"muted":true}"#),
+        ("PUT", "/v1/alerts/settings", "{}"),
+        ("PUT", "/v1/data-plan", "{}"),
+        ("POST", "/v1/data-plan/reset", ""),
+        ("POST", "/v1/alerts/learning/reset", ""),
+        ("POST", "/v1/firewall/rules", r#"{"app_id":1,"direction":"out","action":"allow"}"#),
+        ("PATCH", "/v1/firewall/rules/1", r#"{"enabled":false}"#),
+        ("DELETE", "/v1/firewall/rules/1", ""),
+        ("POST", "/v1/firewall/drift/adopt", r#"{"win_rule_name":"x"}"#),
+        ("POST", "/v1/firewall/drift/remove", r#"{"win_rule_name":"x"}"#),
+        ("POST", "/v1/firewall/panic", ""),
+        ("POST", "/v1/firewall/presets/windows-tools", r#"{"enabled":false}"#),
+        ("PUT", "/v1/speed-limits", r#"{"app_id":1}"#),
+        ("PUT", "/v1/speed-limit-groups", r#"{"root_id":1}"#),
+        ("POST", "/v1/commands", r#"{"command":"{\"cmd\":\"panic\"}"}"#),
+    ];
+
+    #[tokio::test]
+    async fn a_locked_service_refuses_every_change_and_answers_every_look() {
+        use crate::lock::tests::{as_admin, locked};
+        let (mut state, dir) = setup_test_state();
+        let (lock, store) = locked(&["on"]);
+        state.lock = Arc::new(lock);
+        assert_eq!(send(&state, "POST", "/v1/firewall/rules", CHANGES[8].2).await.unwrap().status(), StatusCode::LOCKED);
+        // The list above must stay complete: every route that is not a GET is in it or allowed on purpose.
+        let source = include_str!("api.rs");
+        let routes = &source[source.find("pub fn build_router").unwrap()..source.find("pub async fn bind_api").unwrap()];
+        let writes = ["post(", "put(", "patch(", "delete("].iter().map(|w| routes.matches(w).count()).sum::<usize>();
+        let allowed_on_purpose = 5;
+        assert_eq!(writes, CHANGES.len() - 1 + allowed_on_purpose, "a new request: decide what the lock does with it");
+
+        for (method, path, body) in CHANGES {
+            assert_eq!(send(&state, method, path, body).await.unwrap().status(), StatusCode::LOCKED, "{method} {path}");
+        }
+        // Other spellings of an address do not slip through.
+        for path in ["/v1/firewall/panic/", "//v1/firewall/panic", "/v1/lock/../firewall/panic", "/v1/lock/%2e%2e/firewall/panic", "/V1/firewall/panic", "/v1/firewall/panic?x=/read"] {
+            let status = send(&state, "POST", path, "").await.unwrap().status();
+            assert!(matches!(status, StatusCode::LOCKED | StatusCode::NOT_FOUND), "{path}: {status}");
+        }
+        assert_eq!(send(&state, "POST", "/v1/firewall/rules/1/read", "").await.unwrap().status(), StatusCode::LOCKED);
+        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/alerts"] {
+            assert_eq!(send(&state, "GET", path, "").await.unwrap().status(), StatusCode::OK, "{path}");
+        }
+        assert_eq!(send(&state, "PUT", "/v1/remote-access", r#"{"enabled":true}"#).await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert!(state.read_db.lock().unwrap().read_fw_rules().unwrap().is_empty());
+
+        as_admin(&store, &["open"]);
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::OK);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_managing_pc_changes_a_locked_pc() {
+        use crate::lock::tests::{managed_by, Manager};
+        async fn body(response: Response) -> (StatusCode, serde_json::Value) {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+        let (mut state, dir) = setup_test_state();
+        let main = Manager::new(1);
+        state.lock = Arc::new(managed_by(&main).0);
+        let ask = |by: Manager, command: &'static str| {
+            let state = state.clone();
+            async move {
+                let (status, challenge) = body(send(&state, "POST", "/v1/lock/challenge", "").await.unwrap()).await;
+                assert_eq!(status, StatusCode::OK);
+                let challenge: nettle_lock::Challenge = serde_json::from_value(challenge).unwrap();
+                let signature = by.sign(&challenge, command);
+                let request = serde_json::json!({ "command": command, "signed": { "nonce": challenge.nonce, "signature": signature } });
+                body(send(&state, "POST", "/v1/commands", &request.to_string()).await.unwrap()).await
+            }
+        };
+        const BLOCK: &str = r#"{"cmd":"block","app":"c:\\TEST.exe","directions":["in","out"],"seconds":60}"#;
+        let rules = || state.read_db.lock().unwrap().read_fw_rules().unwrap().len();
+        assert_eq!(ask(Manager::new(2), BLOCK).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(rules(), 0);
+        let (status, answer) = ask(Manager::new(1), BLOCK).await;
+        assert_eq!((status, answer["exe_path"].as_str()), (StatusCode::OK, Some(r"C:\test.exe")), "{answer}");
+        assert!(answer["expires_at"].is_i64());
+        assert_eq!(rules(), 2);
+        assert_eq!(ask(Manager::new(1), r#"{"cmd":"unblock","app":"C:\\test.exe"}"#).await.0, StatusCode::OK);
+        assert_eq!(rules(), 0);
+        for (bad, why) in [
+            (r#"{"cmd":"unblock","app":"C:\\test.exe"}"#, "is not blocked"),
+            (r#"{"cmd":"block","app":"C:\\other.exe","directions":["in"],"seconds":null}"#, "does not know"),
+            (r#"{"cmd":"block","app":"C:\\test.exe","directions":[],"seconds":null}"#, "direction"),
+            (r#"{"cmd":"block","app":"C:\\test.exe","directions":["in"],"seconds":0}"#, "between"),
+            (r#"{"cmd":"limit","app":"C:\\test.exe","down":null,"up":null}"#, "Give a"),
+            (r#"{"cmd":"limit","app":"C:\\test.exe","down":null,"up":null,"off":true}"#, "no speed limit"),
+            (r#"{"cmd":"format"}"#, "Unknown request"),
+        ] {
+            let (status, answer) = ask(Manager::new(1), bad).await;
+            assert!(status == StatusCode::BAD_REQUEST && answer["error"].as_str().unwrap().contains(why), "{bad}: {answer}");
+        }
+        assert_eq!(ask(Manager::new(1), BLOCK).await.0, StatusCode::OK);
+        assert_eq!(ask(Manager::new(1), r#"{"cmd":"panic"}"#).await.1, serde_json::json!({ "blocks": 2, "limits": 0 }));
+        assert_eq!(ask(Manager::new(1), r#"{"cmd":"lock_off"}"#).await.0, StatusCode::OK);
+
+        // Open again: the usual commands need no signature, those of the lock always do.
+        let plain = |command: &str| serde_json::json!({ "command": command }).to_string();
+        assert_eq!(send(&state, "POST", "/v1/commands", &plain(BLOCK)).await.unwrap().status(), StatusCode::OK);
+        for command in [r#"{"cmd":"lock_off"}"#, r#"{"cmd":"lock_passcode","sealed":null}"#] {
+            assert_eq!(send(&state, "POST", "/v1/commands", &plain(command)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn only_the_nettle_app_can_try_a_passcode() {
+        use crate::lock::tests::locked;
+        let (mut state, dir) = setup_test_state();
+        state.lock = Arc::new(locked(&["on", "passcode"]).0);
+        let new = r#"{"new":"secret1","old":null}"#;
+        let right = r#"{"passcode":"secret1"}"#;
+        state.client_verifier = Arc::new(RejectFakeProcess);
+        assert_eq!(send(&state, "POST", "/v1/lock/passcode", new).await.unwrap().status(), StatusCode::FORBIDDEN);
+        state.client_verifier = Arc::new(AllowFakeUi);
+        assert_eq!(send(&state, "POST", "/v1/lock/passcode", new).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(send(&state, "POST", "/v1/lock/open", r#"{"passcode":"secret2"}"#).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::LOCKED);
+        assert_eq!(send(&state, "POST", "/v1/lock/open", right).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::OK);
+        assert_eq!(send(&state, "POST", "/v1/lock/close", "").await.unwrap().status(), StatusCode::OK);
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::LOCKED);
+        assert_eq!(send(&state, "POST", "/v1/lock/remove", right).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::OK);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -2052,17 +2261,6 @@ mod tests {
     #[tokio::test]
     async fn remote_access_opens_only_the_calling_app_and_survives_removing_all_blocks() {
         let (mut state, dir) = setup_test_state();
-        let send = |state: &ApiState, method: &str, uri: &str, body: &str| {
-            let request = Request::builder()
-                .method(method)
-                .uri(uri)
-                .header(header::HOST, "127.0.0.1:47821")
-                .header(header::AUTHORIZATION, "Bearer secret-token-123")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap();
-            build_router(state.clone()).oneshot(request)
-        };
         let open = |state: &ApiState| state.fw.backend.exists(REMOTE_ACCESS_RULE).unwrap();
 
         state.client_verifier = Arc::new(RejectFakeProcess);

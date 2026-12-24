@@ -2,7 +2,7 @@
 
 //! Nettle Windows service and CLI entry point.
 
-use nettle_service::{api, runner, service_scm};
+use nettle_service::{api, lock, runner, service_scm};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -116,6 +116,7 @@ fn print_usage() {
          \x20 wait-ready    Wait up to 15s for /v1/status to respond\n\
          \x20 run-console     Run in foreground console mode (requires Admin)\n\
          \x20 panic           Remove all Nettle firewall rules (requires Admin, no DB/API needed)\n\
+         \x20 lock on|off|open|passcode  Lock or unlock Nettle on this PC (requires Admin)\n\
          \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\
          \x20 --report        Print today's per-app usage report from SQLite\n"
     );
@@ -148,6 +149,7 @@ fn main() {
             Ok(())
         }
         "panic" => run_panic(),
+        "lock" => run_lock(&args[1..]),
         "download-geoip" => {
             let dir = nettle_core::geoip::default_geo_dir();
             nettle_core::geoip::download_dbip_databases(&dir, now_utc_secs()).map(|()| {
@@ -167,6 +169,22 @@ fn main() {
 
     if let Err(err) = res {
         exit_with_error(&err);
+    }
+}
+
+/// The exit code tells the app what happened: 0 done, 1 failed, 2 refused.
+fn run_lock(args: &[String]) -> Result<(), String> {
+    if !is_elevated().unwrap_or(false) {
+        return Err("Error: nettle-service lock requires Administrator privileges.".into());
+    }
+    match lock::admin_command(args) {
+        Ok(true) => Ok(()),
+        Ok(false) => std::process::exit(2),
+        Err(error) => {
+            // The app starts this without a console.
+            lock::show_error(&error);
+            std::process::exit(1);
+        }
     }
 }
 

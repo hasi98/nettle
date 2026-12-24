@@ -355,6 +355,10 @@ pub fn run_with_ready(
         client_verifier: Arc::new(WindowsClientProcessVerifier(portable_parent)),
         fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
         speed_limits: Arc::clone(&speed_limits),
+        lock: Arc::new(crate::lock::Lock::new(match portable_parent {
+            Some(_) => None,
+            None => Some(Box::new(crate::lock::RegistryStore::default())),
+        })),
     };
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()

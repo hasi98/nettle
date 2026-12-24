@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Changes asked for by another PC, and the requests of the lock.
+//!
+//! A command is the JSON text of `Docs/remote-protocol.md`. While Nettle is locked it must carry the
+//! signature of the PC that manages this one, so the command itself says what is changed.
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use nettle_core::storage::AppInfoRow;
+use nettle_lock::Sealed;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::api::{check_fw_write_guard, create_rule, delete_rule, json_error, locked_error, ApiState, CreateRuleBody, RuleDuration};
+use crate::lock::{Lock, Signed};
+use crate::runner::now_utc_secs;
+use crate::speed_limits::SpeedLimit;
+
+const DAY: i64 = 86_400;
+
+type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/commands", post(post_command))
+        .route("/v1/lock", get(get_lock))
+        .route("/v1/lock/challenge", post(post_challenge))
+        .route("/v1/lock/open", post(post_open))
+        .route("/v1/lock/close", post(post_close))
+        .route("/v1/lock/passcode", post(post_passcode))
+        .route("/v1/lock/remove", post(post_remove))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum Command {
+    Block { app: String, directions: Vec<String>, seconds: Option<i64> },
+    Unblock { app: String },
+    Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool },
+    Panic,
+    /// `null` leaves only the managing PC and administrators.
+    LockPasscode { sealed: Option<Sealed> },
+    LockOff,
+}
+
+#[derive(Deserialize)]
+struct CommandBody {
+    /// Text, because that is what was signed.
+    command: String,
+    signed: Option<Signature>,
+}
+
+#[derive(Deserialize)]
+struct Signature {
+    nonce: String,
+    signature: String,
+}
+
+/// File, firewall and passcode work does not belong on the threads that answer requests.
+async fn away<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Response> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "The change failed."))
+}
+
+fn answer(result: Result<Result<Value, String>, Response>) -> Response {
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => json_error(StatusCode::BAD_REQUEST, error),
+        Err(response) => response,
+    }
+}
+
+async fn post_command(State(state): State<ApiState>, peer: Peer, Json(body): Json<CommandBody>) -> Response {
+    let signed = match &body.signed {
+        Some(s) => match state.lock.check_signed(&body.command, &s.nonce, &s.signature) {
+            Ok(signed) => Some(signed),
+            Err(error) => return json_error(StatusCode::FORBIDDEN, error),
+        },
+        None if state.lock.is_closed() => return locked_error(),
+        None => None,
+    };
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    // Through a `Value`, so that a repeated key means the same thing everywhere.
+    let command = serde_json::from_str::<Value>(&body.command).and_then(serde_json::from_value::<Command>);
+    let Ok(command) = command else {
+        return json_error(StatusCode::BAD_REQUEST, "Unknown request. Is Nettle up to date on both PCs?");
+    };
+    answer(away(move || run(&state, command, signed)).await)
+}
+
+fn run(state: &ApiState, command: Command, signed: Option<Signed>) -> Result<Value, String> {
+    match (command, signed) {
+        (Command::Block { app, directions, seconds }, _) => block(state, &app, &directions, seconds),
+        (Command::Unblock { app }, _) => unblock(state, &app),
+        (Command::Limit { app, down, up, off }, _) => limit(state, &app, down, up, off),
+        (Command::Panic, _) => panic(state),
+        (Command::LockPasscode { sealed }, Some(signed)) => {
+            state.lock.choose_passcode_signed(signed, sealed.as_ref()).map(|()| json!({}))
+        }
+        (Command::LockOff, Some(signed)) => state.lock.remove_signed(signed).map(|()| json!({})),
+        (Command::LockPasscode { .. } | Command::LockOff, None) => Err("Only the PC that manages this one can do that.".into()),
+    }
+}
+
+fn find_app(state: &ApiState, path: &str) -> Result<AppInfoRow, String> {
+    let wanted = path.to_lowercase();
+    let apps = state.read_db.lock().unwrap_or_else(|e| e.into_inner()).read_all_app_infos().map_err(|e| e.to_string())?;
+    apps.into_iter().find(|a| a.exe_path.to_lowercase() == wanted).ok_or_else(|| format!("Nettle on that PC does not know the app {path}."))
+}
+
+fn block(state: &ApiState, app: &str, directions: &[String], seconds: Option<i64>) -> Result<Value, String> {
+    if directions.is_empty() || directions.iter().any(|d| d != "in" && d != "out") {
+        return Err("The direction must be in, out or both.".into());
+    }
+    if seconds.is_some_and(|s| !(1..=366 * DAY).contains(&s)) {
+        return Err("The time must be between 1 second and 1 year.".into());
+    }
+    let app = find_app(state, app)?;
+    let mut expires_at = None;
+    let mut done = false;
+    for direction in ["out", "in"].into_iter().filter(|d| directions.iter().any(|given| given == d)) {
+        let body = CreateRuleBody {
+            app_id: app.id,
+            exe_path: None,
+            app_name: None,
+            direction: direction.into(),
+            action: "block".into(),
+            duration: seconds.map_or_else(|| RuleDuration::Label("forever".into()), RuleDuration::Seconds),
+            source: "user".into(),
+        };
+        match create_rule(state, body) {
+            Ok((rule, ..)) => expires_at = rule.expires_at,
+            Err(e) if done => return Err(format!("Only outgoing connections of {} were blocked: {}", app.name, e.2)),
+            Err(e) => return Err(e.2),
+        }
+        done = true;
+    }
+    Ok(json!({ "app": app.name, "exe_path": app.exe_path, "expires_at": expires_at }))
+}
+
+fn unblock(state: &ApiState, app: &str) -> Result<Value, String> {
+    let app = find_app(state, app)?;
+    let mut rules = state.read_db.lock().unwrap_or_else(|e| e.into_inner()).read_fw_rules().map_err(|e| e.to_string())?;
+    rules.retain(|r| r.app_id == app.id && r.action == "block");
+    if rules.is_empty() {
+        return Err(format!("{} is not blocked.", app.name));
+    }
+    for rule in rules {
+        delete_rule(state, rule.id).map_err(|e| e.2)?;
+    }
+    Ok(json!({ "app": app.name, "exe_path": app.exe_path }))
+}
+
+fn limit(state: &ApiState, app: &str, down: Option<u64>, up: Option<u64>, off: bool) -> Result<Value, String> {
+    if !off && down.is_none() && up.is_none() {
+        return Err("Give a download or an upload speed.".into());
+    }
+    let app = find_app(state, app)?;
+    let current = state.speed_limits.status().limits.into_iter().find(|l| l.app_id == app.id);
+    if current.as_ref().is_some_and(|l| l.group_id.is_some()) {
+        return Err(format!("{} shares its speed limit with related programs. Change it in Nettle on that PC.", app.name));
+    }
+    if off && current.is_none() {
+        return Err(format!("{} has no speed limit.", app.name));
+    }
+    let old = current.filter(|_| !off);
+    let limit = SpeedLimit {
+        app_id: app.id,
+        group_id: None,
+        download_bps: down.filter(|_| !off).or(old.as_ref().and_then(|l| l.download_bps)),
+        upload_bps: up.filter(|_| !off).or(old.as_ref().and_then(|l| l.upload_bps)),
+    };
+    let answer = json!({ "app": app.name, "exe_path": app.exe_path, "download_bps": limit.download_bps, "upload_bps": limit.upload_bps });
+    state.speed_limits.set(limit, Some(app))?;
+    Ok(answer)
+}
+
+/// Removes every block and every speed limit.
+fn panic(state: &ApiState) -> Result<Value, String> {
+    let blocks = {
+        let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
+        state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui").map_err(|e| e.0)?
+    };
+    let limits = state.speed_limits.status().limits;
+    let mut groups = HashSet::new();
+    for (done, limit) in limits.iter().enumerate() {
+        let removed = match limit.group_id {
+            Some(group) if !groups.insert(group) => continue,
+            Some(group) => state.speed_limits.set_group(group, Vec::new(), None, None),
+            None => state.speed_limits.set(SpeedLimit { app_id: limit.app_id, group_id: None, upload_bps: None, download_bps: None }, None),
+        };
+        removed.map_err(|e| format!("All blocks were removed, but only {done} of {} speed limits: {e}", limits.len()))?;
+    }
+    Ok(json!({ "blocks": blocks, "limits": limits.len() }))
+}
+
+async fn get_lock(State(state): State<ApiState>) -> Response {
+    match state.lock.status() {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+    }
+}
+
+async fn post_challenge(State(state): State<ApiState>) -> Response {
+    answer(Ok(state.lock.challenge().map(|c| json!(c))))
+}
+
+#[derive(Deserialize)]
+struct PasscodeBody {
+    passcode: String,
+}
+
+#[derive(Deserialize)]
+struct NewPasscodeBody {
+    new: Option<String>,
+    old: Option<String>,
+}
+
+/// Runs a change of the lock for the Nettle app of this PC.
+async fn change_lock(state: ApiState, peer: Peer, change: impl FnOnce(&Lock) -> Result<(), String> + Send + 'static) -> Response {
+    if let Err(reason) = state.client_verifier.verify_peer(peer.map(|c| c.0 .0), state.port) {
+        return json_error(StatusCode::FORBIDDEN, reason);
+    }
+    answer(away(move || { change(&state.lock)?; Ok(json!(state.lock.status()?)) }).await)
+}
+
+async fn post_open(State(state): State<ApiState>, peer: Peer, Json(body): Json<PasscodeBody>) -> Response {
+    change_lock(state, peer, move |lock| lock.open_with_passcode(&body.passcode)).await
+}
+
+async fn post_close(State(state): State<ApiState>, peer: Peer) -> Response {
+    change_lock(state, peer, Lock::close).await
+}
+
+async fn post_passcode(State(state): State<ApiState>, peer: Peer, Json(body): Json<NewPasscodeBody>) -> Response {
+    change_lock(state, peer, move |lock| lock.choose_passcode(body.new.as_deref(), body.old.as_deref())).await
+}
+
+async fn post_remove(State(state): State<ApiState>, peer: Peer, Json(body): Json<PasscodeBody>) -> Response {
+    change_lock(state, peer, move |lock| lock.remove_with_passcode(&body.passcode)).await
+}
