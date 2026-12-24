@@ -481,6 +481,10 @@ impl NettleClient {
         if let Some(b) = body {
             req = req.json(b);
         }
+        // A preset can add many firewall rules, which takes longer than other requests.
+        if path.starts_with("/v1/firewall/presets/") {
+            req = req.timeout(Duration::from_secs(60));
+        }
         let resp = req
             .send()
             .await
