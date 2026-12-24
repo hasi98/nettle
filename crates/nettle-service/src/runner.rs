@@ -15,17 +15,18 @@ use nettle_core::batcher::EventBatcher;
 use nettle_core::capture::{stop_stale_session, Direction, EtwCapture};
 use nettle_core::config::{ApiConfig, CaptureConfig, StorageConfig};
 use nettle_core::dns::DnsMap;
+use nettle_core::dns_cache::read_dns_cache;
 use nettle_core::firewall::{
     current_install_dir, FakeFirewallBackend, FirewallBackend, FirewallManager,
     WindowsFirewallBackend,
 };
 use nettle_core::geoip::{default_geo_dir, download_dbip_databases, GeoIpReader};
 use nettle_core::rdns::{
-    is_non_routable_ip, ReverseDnsWorker, NEGATIVE_RDNS_TTL_SECS, POSITIVE_RDNS_TTL_SECS,
+    is_non_routable_ip, RdnsCacheEntry, ReverseDnsWorker, NEGATIVE_RDNS_TTL_SECS, POSITIVE_RDNS_TTL_SECS,
 };
 use nettle_core::ring_buffer::{LiveRingBuffer, LiveTick};
 use nettle_core::storage::{
-    local_tz_offset_secs, normalize_ip_str, resolve_db_path, AlertRow, Database, HostRecord,
+    local_tz_offset_secs, normalize_ip, normalize_ip_str, resolve_db_path, AlertRow, Database, HostRecord,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -36,7 +37,13 @@ use crate::api::{
 
 const MONTHLY_SECONDS: u64 = 30 * 86_400;
 /// How soon to look again for a reverse DNS answer that is still on its way.
-const PENDING_NAME_TTL_SECS: i64 = 10;
+const PENDING_NAME_TTL_SECS: i64 = 5;
+/// Addresses checked per flush.
+const ADDRESSES_PER_ROUND: usize = 128;
+/// No more lookups are queued above this, so an address used just now does not wait behind old ones.
+const MAX_WAITING_LOOKUPS: usize = 64;
+/// Lookups made while Nettle runs are seen as they happen, so the DNS cache is only a safety net.
+const DNS_CACHE_INTERVAL: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnrichmentConfigFile {
@@ -92,32 +99,72 @@ fn spawn_geoip_download(geo_dir: PathBuf, geoip: Arc<Mutex<GeoIpReader>>, now: i
         });
 }
 
+/// Adds the names in the DNS cache of Windows, for lookups that Nettle did not see.
+/// Stops after a failure: the names are nice to have, so a slow or broken WMI is left alone.
+fn spawn_dns_cache_reader(running: Arc<AtomicBool>, dns_map: Arc<Mutex<DnsMap>>) {
+    let _ = std::thread::Builder::new()
+        .name("nettle-dns-cache".to_string())
+        .spawn(move || {
+            while !running.load(Ordering::SeqCst) {
+                match read_dns_cache(now_utc_secs()) {
+                    Ok(answers) => {
+                        tracing::debug!(answers = answers.len(), "Read the Windows DNS cache");
+                        let mut map = dns_map.lock().unwrap();
+                        for answer in &answers {
+                            map.record_answer(answer);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Not reading the Windows DNS cache any more");
+                        return;
+                    }
+                }
+                let read_at = Instant::now();
+                while read_at.elapsed() < DNS_CACHE_INTERVAL && !running.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        });
+}
+
 /// Adds names and countries to a few addresses used in the last 7 days (slow backfill).
-/// `old_waits_cleared` is set once the rows saved by Nettle 1.1 and older are due again.
+/// `recheck` is set when addresses without a name that wait longer than this many seconds must be
+/// checked again now: at the start and after reverse DNS was off.
 fn enrich_addresses(
     db: &mut Database,
     now: i64,
     reverse_dns_enabled: bool,
-    old_waits_cleared: &mut bool,
+    recheck: &mut Option<i64>,
     dns_map: &Mutex<DnsMap>,
     rdns: &ReverseDnsWorker,
     geoip: &Mutex<GeoIpReader>,
 ) {
     if !reverse_dns_enabled {
         rdns.cancel_waiting();
-    } else if !*old_waits_cleared {
-        // Those versions gave an address a 24-hour wait while its name was still being looked up.
-        match db.expire_unnamed_hosts(now, NEGATIVE_RDNS_TTL_SECS) {
-            Ok(_) => *old_waits_cleared = true,
+        *recheck = Some(0);
+    } else if let Some(max_wait) = *recheck {
+        match db.expire_unnamed_hosts(now, max_wait) {
+            Ok(_) => *recheck = None,
             Err(err) => tracing::warn!(error = %err, "Failed to recheck addresses without a name"),
         }
     }
 
-    let Ok(ips) = db.read_ips_needing_enrichment(now - 7 * 86_400, now, 32) else {
+    let new_names: Vec<(String, String)> = dns_map
+        .lock()
+        .unwrap()
+        .take_new_names(now)
+        .into_iter()
+        .map(|(ip, name)| (normalize_ip(ip), name))
+        .collect();
+    if let Err(err) = db.name_hosts(&new_names, now.saturating_add(POSITIVE_RDNS_TTL_SECS)) {
+        tracing::warn!(error = %err, "Failed to save new names of known addresses");
+    }
+
+    let Ok(ips) = db.read_ips_needing_enrichment(now - 7 * 86_400, now, ADDRESSES_PER_ROUND) else {
         return;
     };
     let mut records = Vec::new();
-    for raw_ip in &ips {
+    for (raw_ip, has_dns_name) in &ips {
         let norm = normalize_ip_str(raw_ip);
         let Ok(ip) = norm.parse::<IpAddr>() else {
             continue;
@@ -131,17 +178,23 @@ fn enrich_addresses(
             domain = Some(dns_entry.domain.clone());
             domain_source = Some("dns-query".to_string());
             ttl = POSITIVE_RDNS_TTL_SECS;
+        } else if *has_dns_name {
+            // The saved name stays; a reverse DNS name would not replace it.
+            ttl = POSITIVE_RDNS_TTL_SECS;
         } else if reverse_dns_enabled && !is_non_routable_ip(ip) {
             match rdns.lookup_cached(ip, now) {
-                Some(Some(host)) => {
+                Some(RdnsCacheEntry { hostname: Some(host), .. }) => {
                     domain = Some(host);
                     domain_source = Some("reverse-dns".to_string());
                     ttl = POSITIVE_RDNS_TTL_SECS;
                 }
-                Some(None) => {}
+                Some(entry) if entry.failures > 0 => ttl = entry.expires_at - now,
+                Some(_) => {}
                 None => {
                     // Also covers a full queue: the lookup is simply tried again.
-                    rdns.enqueue(ip, now);
+                    if rdns.queue_depth() < MAX_WAITING_LOOKUPS {
+                        rdns.enqueue(ip, now);
+                    }
                     ttl = PENDING_NAME_TTL_SECS;
                 }
             }
@@ -258,6 +311,7 @@ pub fn run_with_ready(
 
     let dns_map = Arc::new(Mutex::new(DnsMap::new()));
     let rdns = Arc::new(ReverseDnsWorker::new());
+    spawn_dns_cache_reader(Arc::clone(&running), Arc::clone(&dns_map));
     let batcher = Arc::new(Mutex::new(EventBatcher::new(AppIdentifier::new())));
     let ring_buffer = Arc::new(Mutex::new(LiveRingBuffer::default()));
     let capture_running = Arc::new(AtomicBool::new(false));
@@ -321,9 +375,7 @@ pub fn run_with_ready(
             let tz = capture_timezone.load(Ordering::Relaxed);
             let dns_match = ev.remote_addr.and_then(|ip| {
                 let mut map = dns_for_net.lock().unwrap();
-                map.lookup(ip, ev.timestamp)
-                    .filter(|e| e.pid == ev.pid || e.pid == 0)
-                    .map(|e| e.domain.clone())
+                map.lookup_for_process(ip, ev.pid, ev.timestamp).map(|e| e.domain.clone())
             });
 
             let (exe_path, name) = if let Ok(mut guard) = batcher_cb.lock() {
@@ -378,7 +430,8 @@ pub fn run_with_ready(
     let mut last_alert_eval = Instant::now();
     let mut last_fw_reconcile = Instant::now();
     let mut last_lost_count = 0u64;
-    let mut old_waits_cleared = false;
+    // Nettle 1.1 and older gave an address a 24-hour wait while its name was still being looked up.
+    let mut recheck = Some(NEGATIVE_RDNS_TTL_SECS);
 
     let mut failed_flush = None;
     while !running.load(Ordering::SeqCst) && !api_thread.is_finished() {
@@ -414,7 +467,7 @@ pub fn run_with_ready(
                 &mut db,
                 now_utc_secs(),
                 load_enrichment_config().reverse_dns_enabled,
-                &mut old_waits_cleared,
+                &mut recheck,
                 &dns_map,
                 &rdns,
                 &geoip,
@@ -501,7 +554,8 @@ pub fn run_with_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nettle_core::rdns::PtrResolver;
+    use nettle_core::dns::DnsAnswerEvent;
+    use nettle_core::rdns::{PtrAnswer, PtrResolver, FAILED_RDNS_RETRY_SECS};
     use std::sync::atomic::AtomicUsize;
 
     #[tokio::test]
@@ -560,23 +614,24 @@ mod tests {
     }
 
     struct FakePtr {
-        name: Option<&'static str>,
+        answer: PtrAnswer,
         calls: Arc<AtomicUsize>,
         gate: Arc<Mutex<()>>,
     }
 
     impl PtrResolver for FakePtr {
-        fn resolve_ptr(&self, _: IpAddr) -> Option<String> {
+        fn resolve_ptr(&self, _: IpAddr) -> PtrAnswer {
             self.calls.fetch_add(1, Ordering::SeqCst);
             drop(self.gate.lock().unwrap());
-            self.name.map(str::to_string)
+            self.answer.clone()
         }
     }
 
     /// Recently used addresses in a fresh database, with a fake reverse DNS server.
     struct Names {
         db: Database,
-        old_waits_cleared: bool,
+        recheck: Option<i64>,
+        dns_map: Mutex<DnsMap>,
         rdns: ReverseDnsWorker,
         calls: Arc<AtomicUsize>,
         gate: Arc<Mutex<()>>,
@@ -585,6 +640,11 @@ mod tests {
 
     impl Names {
         fn new(addresses: &[&str], name: Option<&'static str>, queue_cap: usize) -> Self {
+            let answer = name.map_or(PtrAnswer::NoName, |n| PtrAnswer::Name(n.to_string()));
+            Self::with_answer(addresses, answer, queue_cap)
+        }
+
+        fn with_answer(addresses: &[&str], answer: PtrAnswer, queue_cap: usize) -> Self {
             use nettle_core::storage::{AppBatchEntry, ConnectionKey, ConnectionTotals, FlushBatch};
 
             let start = now_utc_secs();
@@ -604,9 +664,9 @@ mod tests {
             }
             db.flush_batch(&batch, 500).unwrap();
             let (calls, gate) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(())));
-            let resolver = FakePtr { name, calls: Arc::clone(&calls), gate: Arc::clone(&gate) };
+            let resolver = FakePtr { answer, calls: Arc::clone(&calls), gate: Arc::clone(&gate) };
             let rdns = ReverseDnsWorker::with_resolver(Arc::new(resolver), queue_cap);
-            Self { db, old_waits_cleared: false, rdns, calls, gate, start }
+            Self { db, recheck: Some(NEGATIVE_RDNS_TTL_SECS), dns_map: Mutex::new(DnsMap::new()), rdns, calls, gate, start }
         }
 
         fn due(&self, secs: i64) -> usize {
@@ -617,9 +677,17 @@ mod tests {
         /// What the runtime loop does at every flush, `secs` after the start.
         fn round(&mut self, secs: i64, reverse_dns_enabled: bool) {
             enrich_addresses(
-                &mut self.db, self.start + secs, reverse_dns_enabled, &mut self.old_waits_cleared,
-                &Mutex::new(DnsMap::new()), &self.rdns, &Mutex::new(GeoIpReader::empty()),
+                &mut self.db, self.start + secs, reverse_dns_enabled, &mut self.recheck,
+                &self.dns_map, &self.rdns, &Mutex::new(GeoIpReader::empty()),
             );
+        }
+
+        /// An app (or with pid 0 the DNS cache) got `ip` as the answer for `name`.
+        fn asked(&self, pid: u32, name: &str, ip: &str, secs: i64) {
+            self.dns_map.lock().unwrap().record_answer(&DnsAnswerEvent {
+                pid, query_name: name.into(), query_results: ip.into(),
+                timestamp: self.start + secs, ttl_secs: None,
+            });
         }
 
         fn wait_for_answers(&self, count: usize) {
@@ -705,6 +773,17 @@ mod tests {
     }
 
     #[test]
+    fn switching_reverse_dns_on_looks_up_names_at_once() {
+        let mut names = Names::new(&["93.184.216.34"], Some("host.example"), 16);
+        names.round(0, false);
+        assert_eq!(names.saved("93.184.216.34"), (None, None, NEGATIVE_RDNS_TTL_SECS));
+        names.round(5, true);
+        names.wait_for_answers(1);
+        names.round(10, true);
+        assert_eq!(names.saved("93.184.216.34").0.as_deref(), Some("host.example"));
+    }
+
+    #[test]
     fn switching_reverse_dns_off_drops_lookups_that_are_still_waiting() {
         let addresses: Vec<String> = (1..=12).map(|i| format!("93.184.216.{i}")).collect();
         let addresses: Vec<&str> = addresses.iter().map(String::as_str).collect();
@@ -746,5 +825,65 @@ mod tests {
         names.wait_for_answers(1);
         names.round(20, true);
         assert_eq!(names.saved("93.184.216.34").0.as_deref(), Some("host.example"));
+    }
+
+    #[test]
+    fn name_asked_for_later_replaces_a_missing_or_reverse_dns_name_at_once() {
+        for reverse_name in [None, Some("host.example")] {
+            let mut names = Names::new(&["93.184.216.34"], reverse_name, 16);
+            names.round(0, true);
+            names.wait_for_answers(1);
+            names.round(10, true);
+            assert_eq!(names.saved("93.184.216.34").0.as_deref(), reverse_name);
+            names.asked(7, "www.example.com", "::ffff:93.184.216.34;", 20);
+            names.round(20, true);
+            let expected = (Some("www.example.com".into()), Some("dns-query".into()), 20 + POSITIVE_RDNS_TTL_SECS);
+            assert_eq!(names.saved("93.184.216.34"), expected);
+        }
+    }
+
+    #[test]
+    fn known_dns_name_survives_a_restart_and_needs_no_reverse_lookup() {
+        let mut names = Names::new(&["93.184.216.34"], Some("host.example"), 16);
+        names.asked(0, "www.example.com", "93.184.216.34", 0);
+        names.round(0, true);
+        names.dns_map = Mutex::new(DnsMap::new());
+        names.round(POSITIVE_RDNS_TTL_SECS, true);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(names.calls.load(Ordering::SeqCst), 0);
+        let expected = (Some("www.example.com".into()), Some("dns-query".into()), 2 * POSITIVE_RDNS_TTL_SECS);
+        assert_eq!(names.saved("93.184.216.34"), expected);
+    }
+
+    #[test]
+    fn failed_reverse_lookup_is_tried_again_within_a_minute_or_so() {
+        let mut names = Names::with_answer(&["93.184.216.34"], PtrAnswer::Failed, 16);
+        names.round(0, true);
+        names.wait_for_answers(1);
+        names.round(10, true);
+        let (name, _, wait) = names.saved("93.184.216.34");
+        assert_eq!(name, None);
+        assert!((10..=FAILED_RDNS_RETRY_SECS + 10).contains(&wait), "{wait}");
+        names.round(wait, true);
+        for _ in 0..500 {
+            if names.calls.load(Ordering::SeqCst) == 2 { return; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the lookup was not tried again");
+    }
+
+    #[test]
+    fn address_used_just_now_does_not_wait_behind_old_ones() {
+        let addresses: Vec<String> = (1..=200).map(|i| format!("93.184.216.{i}")).collect();
+        let addresses: Vec<&str> = addresses.iter().map(String::as_str).collect();
+        let mut names = Names::new(&addresses, Some("host.example"), 512);
+        let gate = Arc::clone(&names.gate);
+        let closed = gate.lock().unwrap();
+        for round in 0..5 {
+            names.round(round * 10, true);
+        }
+        assert!(names.rdns.queue_depth() <= MAX_WAITING_LOOKUPS);
+        assert_eq!(names.rdns.dropped_lookups(), 0);
+        drop(closed);
     }
 }

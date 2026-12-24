@@ -11,6 +11,7 @@
 //!   TDH properties:
 //!   - `QueryName` (UnicodeString): original queried domain name
 //!   - `QueryType` (UInt32): DNS record type (1=A, 5=CNAME, 28=AAAA)
+//!   - `QueryOptions` (UInt64): `DNS_QUERY_*` flags of the caller
 //!   - `QueryStatus` (UInt32): 0 on success
 //!   - `QueryResults` (UnicodeString): semicolon-separated answers (IPs and/or `type: 5 <cname>`)
 //!
@@ -18,7 +19,7 @@
 //! with Secure DNS enabled) bypass `dnsapi.dll` and will not emit `Microsoft-Windows-DNS-Client`
 //! events; those IPs fall through to the reverse DNS fallback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 pub const DNS_CLIENT_GUID: &str = "1c95126e-7eea-49a9-a3fe-a378b03ddb4d";
@@ -26,11 +27,14 @@ pub const DNS_EVENT_QUERY_COMPLETED: u16 = 3008;
 
 pub const MIN_DNS_TTL_SECS: i64 = 60;
 pub const MAX_DNS_TTL_SECS: i64 = 86_400;
-pub const DEFAULT_DNS_TTL_SECS: i64 = 300;
+/// The event does not say how long the answer is valid, and apps keep an address much longer than that.
+pub const DEFAULT_DNS_TTL_SECS: i64 = 3_600;
 const MAX_ENTRIES: usize = 16_384;
+const MAX_NAMES_PER_ADDRESS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsAnswerEvent {
+    /// Process that asked, or 0 if that is not known (answers read from the DNS cache of Windows).
     pub pid: u32,
     pub query_name: String,
     pub query_results: String,
@@ -42,7 +46,6 @@ pub struct DnsAnswerEvent {
 pub struct DnsEntry {
     pub domain: String,
     pub cname_target: Option<String>,
-    pub all_domains: Vec<String>,
     pub pid: u32,
     pub observed_at: i64,
     pub expires_at: i64,
@@ -50,7 +53,10 @@ pub struct DnsEntry {
 
 #[derive(Debug, Default)]
 pub struct DnsMap {
-    entries: HashMap<IpAddr, DnsEntry>,
+    /// Names per address: the last one of each process, oldest first.
+    entries: HashMap<IpAddr, Vec<DnsEntry>>,
+    /// Addresses that got a name since the last `take_new_names`.
+    new_names: HashSet<IpAddr>,
 }
 
 impl DnsMap {
@@ -83,61 +89,90 @@ impl DnsMap {
             .clamp(MIN_DNS_TTL_SECS, MAX_DNS_TTL_SECS);
         let expires_at = ev.timestamp.saturating_add(ttl);
 
-        if self.entries.len() >= MAX_ENTRIES {
-            self.prune_expired(ev.timestamp);
-            if self.entries.len() >= MAX_ENTRIES {
-                // Evict one arbitrary old entry to stay bounded.
-                if let Some(oldest_ip) = self
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, e)| e.observed_at)
-                    .map(|(ip, _)| *ip)
-                {
-                    self.entries.remove(&oldest_ip);
-                }
-            }
-        }
-
         for &ip in &ips {
-            let entry = self.entries.entry(ip).or_insert_with(|| DnsEntry {
+            if !self.entries.contains_key(&ip) {
+                self.make_room(ev.timestamp);
+            }
+            let names = self.entries.entry(ip).or_default();
+            // Without a process there is no "last name it asked for", so such names stay side by side.
+            names.retain(|e| {
+                e.expires_at > ev.timestamp && (e.pid != ev.pid || (ev.pid == 0 && e.domain != query_name))
+            });
+            // They must not push out the name of a process, and two are enough to know there is a choice.
+            if ev.pid == 0 && (names.len() >= 2 || names.iter().any(|e| e.pid != 0)) {
+                continue;
+            }
+            if names.len() >= MAX_NAMES_PER_ADDRESS {
+                names.remove(0);
+            }
+            names.push(DnsEntry {
                 domain: query_name.clone(),
                 cname_target: cname_target.clone(),
-                all_domains: vec![query_name.clone()],
                 pid: ev.pid,
                 observed_at: ev.timestamp,
                 expires_at,
             });
-
-            entry.domain = query_name.clone();
-            if cname_target.is_some() {
-                entry.cname_target = cname_target.clone();
-            }
-            if !entry.all_domains.contains(&query_name) {
-                if entry.all_domains.len() >= 4 {
-                    entry.all_domains.remove(0);
-                }
-                entry.all_domains.push(query_name.clone());
-            }
-            entry.pid = ev.pid;
-            entry.observed_at = ev.timestamp;
-            entry.expires_at = expires_at;
+            self.new_names.insert(ip);
         }
 
         ips
     }
 
-    pub fn lookup(&mut self, ip: IpAddr, now: i64) -> Option<&DnsEntry> {
-        let expired = self.entries.get(&ip).is_some_and(|e| e.expires_at <= now);
-        if expired {
-            self.entries.remove(&ip);
-            return None;
+    /// Stays within `MAX_ENTRIES` by dropping the address that was asked for longest ago.
+    fn make_room(&mut self, now: i64) {
+        if self.entries.len() < MAX_ENTRIES {
+            return;
         }
-        self.entries.get(&ip)
+        self.prune_expired(now);
+        if self.entries.len() >= MAX_ENTRIES {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, names)| names.last().map(|e| e.observed_at))
+                .map(|(ip, _)| *ip);
+            if let Some(ip) = oldest {
+                self.entries.remove(&ip);
+                self.new_names.remove(&ip);
+            }
+        }
+    }
+
+    /// The last name any process asked for. Names without a process count only if there is just
+    /// one of them: choosing between several would be a guess.
+    pub fn lookup(&self, ip: IpAddr, now: i64) -> Option<&DnsEntry> {
+        let names = self.entries.get(&ip.to_canonical())?;
+        let mut valid = names.iter().rev().filter(|e| e.expires_at > now);
+        if let Some(entry) = valid.clone().find(|e| e.pid != 0) {
+            return Some(entry);
+        }
+        let entry = valid.next()?;
+        valid.next().is_none().then_some(entry)
+    }
+
+    /// The name this process itself asked for. It stays valid while the process uses the address.
+    pub fn lookup_for_process(&mut self, ip: IpAddr, pid: u32, now: i64) -> Option<&DnsEntry> {
+        let names = self.entries.get_mut(&ip.to_canonical())?;
+        let entry = names
+            .iter_mut()
+            .find(|e| e.pid == pid && pid != 0 && e.expires_at > now)?;
+        entry.expires_at = entry.expires_at.max(now.saturating_add(DEFAULT_DNS_TTL_SECS));
+        Some(entry)
+    }
+
+    /// Addresses that got a name since the last call, with that name.
+    pub fn take_new_names(&mut self, now: i64) -> Vec<(IpAddr, String)> {
+        std::mem::take(&mut self.new_names)
+            .into_iter()
+            .filter_map(|ip| self.lookup(ip, now).map(|e| (ip, e.domain.clone())))
+            .collect()
     }
 
     pub fn prune_expired(&mut self, now: i64) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|_, e| e.expires_at > now);
+        self.entries.retain(|_, names| {
+            names.retain(|e| e.expires_at > now);
+            !names.is_empty()
+        });
         before - self.entries.len()
     }
 }
@@ -182,15 +217,10 @@ pub fn parse_query_results(raw: &str) -> (Vec<IpAddr>, Option<String>) {
     (ips, cname_target)
 }
 
+/// Hosts file blocklists send names to `0.0.0.0` or `127.0.0.1`; those are not real answers.
 fn parse_ip_token(token: &str) -> Option<IpAddr> {
-    let cleaned = token.trim();
-    if let Ok(ip) = cleaned.parse::<IpAddr>() {
-        return Some(match ip {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
-            v4 => v4,
-        });
-    }
-    None
+    let ip = token.trim().parse::<IpAddr>().ok()?.to_canonical();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
 #[cfg(test)]
@@ -246,32 +276,110 @@ mod tests {
         assert_eq!(entry.pid, 42);
     }
 
+    fn answer(pid: u32, name: &str, results: &str, timestamp: i64) -> DnsAnswerEvent {
+        DnsAnswerEvent {
+            pid,
+            query_name: name.to_string(),
+            query_results: results.to_string(),
+            timestamp,
+            ttl_secs: None,
+        }
+    }
+
     #[test]
-    fn same_ip_for_two_domains_keeps_most_recent_and_records_both() {
+    fn each_process_keeps_its_own_name_for_a_shared_address() {
         let mut map = DnsMap::new();
-        let ip = IpAddr::V4(Ipv4Addr::new(104, 16, 132, 229));
+        let ip: IpAddr = "104.16.132.229".parse().unwrap();
+        map.record_answer(&answer(10, "first.example.com", "104.16.132.229;", 1000));
+        map.record_answer(&answer(20, "second.example.com", "104.16.132.229;", 1005));
 
-        map.record_answer(&DnsAnswerEvent {
-            pid: 10,
-            query_name: "first.example.com".to_string(),
-            query_results: "104.16.132.229;".to_string(),
-            timestamp: 1000,
-            ttl_secs: None,
-        });
-        map.record_answer(&DnsAnswerEvent {
-            pid: 20,
-            query_name: "second.example.com".to_string(),
-            query_results: "104.16.132.229;".to_string(),
-            timestamp: 1005,
-            ttl_secs: None,
-        });
+        assert_eq!(map.lookup_for_process(ip, 10, 1010).unwrap().domain, "first.example.com");
+        assert_eq!(map.lookup_for_process(ip, 20, 1010).unwrap().domain, "second.example.com");
+        assert!(map.lookup_for_process(ip, 30, 1010).is_none());
+        assert_eq!(map.lookup(ip, 1010).unwrap().domain, "second.example.com");
 
-        let entry = map.lookup(ip, 1010).unwrap();
-        assert_eq!(entry.domain, "second.example.com");
-        assert_eq!(entry.pid, 20);
-        assert_eq!(
-            entry.all_domains,
-            vec!["first.example.com".to_string(), "second.example.com".to_string()]
-        );
+        // The same process asked for another name: the newest one counts.
+        map.record_answer(&answer(10, "third.example.com", "104.16.132.229;", 1020));
+        assert_eq!(map.lookup_for_process(ip, 10, 1030).unwrap().domain, "third.example.com");
+        assert_eq!(map.lookup(ip, 1030).unwrap().domain, "third.example.com");
+    }
+
+    #[test]
+    fn name_stays_while_the_process_uses_the_address() {
+        let mut map = DnsMap::new();
+        let ip: IpAddr = "93.184.216.34".parse().unwrap();
+        map.record_answer(&answer(10, "long.example.com", "93.184.216.34;", 0));
+        for step in 1..=48 {
+            let now = step * DEFAULT_DNS_TTL_SECS / 2;
+            assert!(map.lookup_for_process(ip, 10, now).is_some(), "step {step}");
+        }
+        assert!(map.lookup_for_process(ip, 10, 26 * DEFAULT_DNS_TTL_SECS).is_none());
+    }
+
+    #[test]
+    fn cached_names_count_only_without_a_choice() {
+        let mut map = DnsMap::new();
+        let one: IpAddr = "93.184.216.34".parse().unwrap();
+        let shared: IpAddr = "104.16.132.229".parse().unwrap();
+        for _ in 0..2 {
+            map.record_answer(&answer(0, "only.example.com", "93.184.216.34", 1000));
+            map.record_answer(&answer(0, "a.example.com", "104.16.132.229", 1000));
+            map.record_answer(&answer(0, "b.example.com", "104.16.132.229", 1000));
+        }
+        assert_eq!(map.lookup(one, 1010).unwrap().domain, "only.example.com");
+        assert!(map.lookup(shared, 1010).is_none());
+        // Nobody knows which process asked, so it is never the name of one process.
+        assert!(map.lookup_for_process(one, 0, 1010).is_none());
+        assert!(map.lookup_for_process(one, 10, 1010).is_none());
+        assert_eq!(map.take_new_names(1010), [(one, "only.example.com".to_string())]);
+        assert!(map.take_new_names(1010).is_empty());
+
+        // A name with a known process wins, also when the cache is read again later.
+        map.record_answer(&answer(10, "real.example.com", "104.16.132.229;", 1020));
+        map.record_answer(&answer(0, "a.example.com", "104.16.132.229", 1030));
+        for i in 0..20 {
+            map.record_answer(&answer(0, &format!("c{i}.example.com"), "104.16.132.229", 1035));
+        }
+        assert_eq!(map.lookup(shared, 1040).unwrap().domain, "real.example.com");
+        assert!(map.lookup_for_process(shared, 10, 1040).is_some());
+    }
+
+    #[test]
+    fn finds_ipv6_and_ipv4_mapped_addresses() {
+        let mut map = DnsMap::new();
+        let results = "type:  5 edge.example.net;2606:2800:220:1::1;::ffff:1.2.3.4;";
+        map.record_answer(&answer(10, "WWW.Example.COM", results, 1000));
+        for ip in ["2606:2800:220:1::1", "1.2.3.4", "::ffff:1.2.3.4"] {
+            let ip = ip.parse().unwrap();
+            assert_eq!(map.lookup(ip, 1010).unwrap().domain, "www.example.com", "{ip}");
+            assert!(map.lookup_for_process(ip, 10, 1010).is_some(), "{ip}");
+        }
+    }
+
+    #[test]
+    fn ignores_blocked_names() {
+        let mut map = DnsMap::new();
+        for results in ["0.0.0.0", "127.0.0.1", "::", "::1", "::ffff:127.0.0.1"] {
+            assert!(map.record_answer(&answer(0, "ads.example", results, 1000)).is_empty(), "{results}");
+        }
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn number_of_addresses_and_names_is_bounded() {
+        let mut map = DnsMap::new();
+        for i in 0..MAX_ENTRIES as u32 + 20 {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0b00_0000 + i));
+            map.record_answer(&answer(1, "many.example", &format!("{ip};"), 1000 + i64::from(i / 100)));
+        }
+        assert_eq!(map.len(), MAX_ENTRIES);
+        // One answer with several addresses does not go over the limit either.
+        map.record_answer(&answer(1, "few.example", "1.1.1.1;1.1.1.2;1.1.1.3;", 2000));
+        assert_eq!(map.len(), MAX_ENTRIES);
+
+        for pid in 1..100 {
+            map.record_answer(&answer(pid, "shared.example", "1.1.1.1;", 2000));
+        }
+        assert_eq!(map.entries[&"1.1.1.1".parse::<IpAddr>().unwrap()].len(), MAX_NAMES_PER_ADDRESS);
     }
 }

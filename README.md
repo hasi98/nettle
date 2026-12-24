@@ -129,7 +129,7 @@ Run **Uninstall** from Windows **Apps & Features** (or `C:\Program Files\Nettle\
 
 ### Capture & Privacy Notes
 - Loopback traffic (`127.0.0.0/8` and `::1`) is excluded from capture by default and can be toggled via `CaptureConfig::exclude_loopback`.
-- **DNS & Reverse DNS Privacy:** Nettle captures local Windows DNS Client ETW answers (`Microsoft-Windows-DNS-Client`). Apps using their own DNS/DoH (such as Chrome with Secure DNS) bypass the Windows DNS Client and fall back to reverse DNS (`PTR`) lookups via the user's system resolver, which reveals queried remote IPs to that resolver. This can be disabled in **Settings → Privacy & GeoIP** (*"Look up DNS names for hosts"*).
+- **DNS & Reverse DNS Privacy:** Nettle captures local Windows DNS Client ETW answers (`Microsoft-Windows-DNS-Client`) and reads the DNS cache of Windows for lookups made before it started, without sending any DNS question. Apps using their own DNS/DoH (such as Chrome with Secure DNS) bypass the Windows DNS Client and fall back to reverse DNS (`PTR`) lookups via the user's system resolver, which reveals queried remote IPs to that resolver. This can be disabled in **Settings → Privacy & GeoIP** (*"Look up DNS names for hosts"*).
 
 ### Local API Boundary & Security Tradeoffs
 - `nettle-service` generates a random 256-bit bearer token in `%ProgramData%\Nettle\api.token` and grants read access to Interactive Users (`*S-1-5-4`) so the unprivileged Tauri UI can authenticate to `127.0.0.1:47821`.

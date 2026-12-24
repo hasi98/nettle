@@ -1726,8 +1726,8 @@ mod tests {
 
     struct NoopPtr;
     impl nettle_core::rdns::PtrResolver for NoopPtr {
-        fn resolve_ptr(&self, _ip: std::net::IpAddr) -> Option<String> {
-            None
+        fn resolve_ptr(&self, _ip: std::net::IpAddr) -> nettle_core::rdns::PtrAnswer {
+            nettle_core::rdns::PtrAnswer::NoName
         }
     }
 
