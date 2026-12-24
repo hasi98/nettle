@@ -41,6 +41,15 @@ for _ in $(seq 50); do nettle status > /dev/null 2>&1 && break; sleep 0.2; done
 nettle status; check "Service starts under systemd" $? "$(systemctl is-active nettled)"
 [ "$(systemctl is-active nettled)" = active ] || { journalctl -u nettled -n 60 --no-pager -o cat | grep -vE "^[0-9]+: \(| R[0-9]+(_w)?=|^;" | tail -8 | sed 's/^/FAIL log: /'; exit 1; }
 
+# Like SSH on newer Ubuntu: one program opens the port, another accepts the connection.
+cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/nettle-test-door
+systemd-socket-activate -l 127.0.0.1:8130 -E PYTHONHOME=/usr /usr/local/bin/nettle-test-door -c "
+import socket
+c, _ = socket.socket(fileno=3).accept()
+c.recv(1); c.sendall(bytes(5 << 20)); c.close()" 2> /dev/null &
+sleep 0.5
+got=$(timeout 10 bash -c "exec 5<>/dev/tcp/127.0.0.1/8130; echo x >&5; cat <&5" | wc -c)
+
 nettle-test-new -s -o /dev/null http://127.0.0.1:8123/file
 nettle-test-new -s -o /dev/null --max-time 10 https://example.com/
 sleep 1
@@ -55,6 +64,8 @@ sleep 7
 echo "--- apps"; nettle apps
 down=$(app nettle-test-new down)
 check "Download total" "$([ "$down" -ge $((20 * MB)) ] && [ "$down" -le $((22 * MB)) ]; echo $?)" "counted $down of $((20 * MB)) plus headers"
+door=$(app nettle-test-door up)
+check "Handed-over port is credited to the app that accepts" "$([ "$got" = $((5 * MB)) ] && [ "$door" -ge "$got" ]; echo $?)" "client got $got, app credited $door"
 check "App without traffic is absent" "$([ "$(app nettle-test-idle down)" = 0 ]; echo $?)" "0 bytes"
 echo "--- connections"; nettle connections nettle-test-new
 names=$(ask "sorted({(c['domain'], c['domain_source']) for c in v['connections'] if c['remote_port']==443})" connections nettle-test-new)

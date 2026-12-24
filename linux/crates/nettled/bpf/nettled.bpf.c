@@ -30,6 +30,8 @@ struct inode { unsigned long i_ino; __u32 i_generation; struct super_block *i_sb
 struct file { struct inode *f_inode; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
 struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
+struct sock;
+struct socket { struct sock *sk; } __attribute__((preserve_access_index));
 
 // The generation tells a new file apart from a deleted one whose inode number was reused.
 struct app { __u64 ino; __u32 dev; __u32 gen; };
@@ -97,39 +99,66 @@ struct {
 	__uint(max_entries, 256 * 1024);
 } dns_events SEC(".maps");
 
-SEC("cgroup/sock_create")
-int tag_socket(struct bpf_sock *ctx)
+// Identifies the running program, and tells the service about it the first time.
+static __always_inline int current_app(struct app *app)
 {
 	struct task_struct *task = (void *)bpf_get_current_task();
 	struct inode *inode = BPF_CORE_READ(task, mm, exe_file, f_inode);
-	struct owner *owner;
-	struct app app = {};
 	struct app_event *event;
 	__u8 one = 1;
 
 	if (!inode)
-		return 1;
-	app.ino = BPF_CORE_READ(inode, i_ino);
-	app.dev = BPF_CORE_READ(inode, i_sb, s_dev);
-	app.gen = BPF_CORE_READ(inode, i_generation);
-	owner = bpf_sk_storage_get(&owners, ctx, 0, BPF_SK_STORAGE_GET_F_CREATE);
-	if (!owner)
-		return 1;
-	owner->app = app;
-	owner->opened = UNKNOWN;
-
-	if (bpf_map_lookup_elem(&seen, &app))
+		return 0;
+	app->ino = BPF_CORE_READ(inode, i_ino);
+	app->dev = BPF_CORE_READ(inode, i_sb, s_dev);
+	app->gen = BPF_CORE_READ(inode, i_generation);
+	if (bpf_map_lookup_elem(&seen, app))
 		return 1;
 	event = bpf_ringbuf_reserve(&app_events, sizeof(*event), 0);
 	if (!event)
 		return 1;
-	event->app = app;
+	event->app = *app;
 	event->pid = bpf_get_current_pid_tgid() >> 32;
 	event->pad = 0;
 	bpf_get_current_comm(event->comm, sizeof(event->comm));
-	bpf_map_update_elem(&seen, &app, &one, BPF_ANY);
+	bpf_map_update_elem(&seen, app, &one, BPF_ANY);
 	bpf_ringbuf_submit(event, 0);
 	return 1;
+}
+
+SEC("cgroup/sock_create")
+int tag_socket(struct bpf_sock *ctx)
+{
+	struct owner *owner;
+	struct app app = {};
+
+	if (!current_app(&app))
+		return 1;
+	owner = bpf_sk_storage_get(&owners, ctx, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (owner) {
+		owner->app = app;
+		owner->opened = UNKNOWN;
+	}
+	return 1;
+}
+
+// An accepted connection starts with the tag of whoever opened the listening socket. That can be
+// another program: systemd opens port 22 and hands it to sshd. Credit the one that accepts.
+// Optional, because some kernels do not support this kind of program.
+SEC("fexit/inet_accept")
+int on_accept(__u64 *ctx)
+{
+	struct socket *accepted = (void *)ctx[1];
+	struct sock *sk = accepted->sk;
+	struct owner *owner;
+	struct app app = {};
+
+	if (!sk || !current_app(&app))
+		return 0;
+	owner = bpf_sk_storage_get(&owners, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (owner)
+		owner->app = app;
+	return 0;
 }
 
 static __always_inline void copy_dns(struct __sk_buff *skb, __u32 offset)

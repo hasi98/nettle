@@ -24,6 +24,10 @@ use crate::enforce::{key_of, AppKey, Enforcer, APP_LEN};
 
 const PROGRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nettled.bpf.o"));
 const DRAIN_INTERVAL: Duration = Duration::from_secs(1);
+/// Credits accepted connections to the program that accepts them. Nettle works without it.
+const ACCEPT_PROGRAM: &str = "on_accept";
+const ACCEPT_WARNING: &str =
+    "This kernel cannot tell which program accepts a connection, so services started by systemd sockets are shown as systemd";
 
 pub enum Message {
     /// Traffic during the last `seconds`, sent about every second even when empty. `lost` counts
@@ -274,9 +278,18 @@ fn run(
 ) -> Result<(), String> {
     let text = |what: &'static str| move |e: libbpf_rs::Error| format!("{what}: {e:#}");
     let cgroup = File::open("/sys/fs/cgroup").map_err(|e| format!("Cannot open /sys/fs/cgroup: {e}"))?;
-    let object = ObjectBuilder::default()
-        .open_memory(PROGRAM)
-        .and_then(|o| o.load())
+    let load = |with_accept: bool| {
+        let mut object = ObjectBuilder::default().open_memory(PROGRAM)?;
+        for mut program in object.progs_mut().filter(|p| p.name() == ACCEPT_PROGRAM) {
+            program.set_autoload(with_accept);
+        }
+        object.load()
+    };
+    let object = load(true)
+        .or_else(|error| {
+            tracing::warn!(%error, "{ACCEPT_WARNING}");
+            load(false)
+        })
         .map_err(text("The kernel rejected Nettle's monitoring program"))?;
     let map = |name: &str| {
         let found = object.maps().find(|m| m.name().to_str() == Some(name));
@@ -309,6 +322,15 @@ fn run(
     // The kernel detaches the programs when these close, including after a crash.
     let mut links: Vec<Link> = Vec::new();
     for program in object.progs_mut() {
+        if program.name() == ACCEPT_PROGRAM {
+            if program.autoload() {
+                match program.attach() {
+                    Ok(link) => links.push(link),
+                    Err(error) => tracing::warn!(%error, "{ACCEPT_WARNING}"),
+                }
+            }
+            continue;
+        }
         links.push(program.attach_cgroup(cgroup.as_raw_fd()).map_err(text("Cannot start monitoring"))?);
     }
     let _ = ready.send(Ok(tag_existing_sockets(&owners, apps, enforcer)));
