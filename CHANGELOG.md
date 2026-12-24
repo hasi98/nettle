@@ -14,6 +14,8 @@ All notable changes to Nettle are documented in this file.
 
 ### Fixed
 - Host names found by reverse DNS were never saved, so many addresses showed no name. Existing addresses get their names after the update.
+- More connections show a host name. Nettle now also uses the names Windows still has in its DNS cache, adds a name it learns later to earlier connections, keeps names for as long as the connection history, and tries slow or failed reverse DNS lookups again after a minute instead of an hour.
+- When several apps use the same address, each app shows the name it asked for itself.
 
 ## [1.1.1] - 2026-12-21
 

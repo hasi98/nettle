@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Bounded reverse DNS (PTR) worker pool with positive (24h) and negative (1h) TTL cache.
+//! A lookup that failed (no answer in time, no network) is tried again sooner.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -9,31 +10,51 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dns_lookup::LookupErrorKind;
+
 pub const POSITIVE_RDNS_TTL_SECS: i64 = 86_400; // 24h
 pub const NEGATIVE_RDNS_TTL_SECS: i64 = 3_600; // 1h
+/// Wait after a first failed lookup. It grows with every failure, up to the negative TTL.
+pub const FAILED_RDNS_RETRY_SECS: i64 = 60;
 pub const RDNS_WORKERS: usize = 4;
-pub const RDNS_TIMEOUT: Duration = Duration::from_secs(2);
+pub const RDNS_TIMEOUT: Duration = Duration::from_secs(4);
 pub const DEFAULT_RDNS_QUEUE_CAP: usize = 512;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PtrAnswer {
+    Name(String),
+    /// The DNS server said that the address has no name.
+    NoName,
+    /// No usable answer, for example no network yet or a slow server.
+    Failed,
+}
+
 pub trait PtrResolver: Send + Sync + 'static {
-    fn resolve_ptr(&self, ip: IpAddr) -> Option<String>;
+    fn resolve_ptr(&self, ip: IpAddr) -> PtrAnswer;
 }
 
 #[derive(Debug, Default)]
 pub struct SystemPtrResolver;
 
 impl PtrResolver for SystemPtrResolver {
-    fn resolve_ptr(&self, ip: IpAddr) -> Option<String> {
+    fn resolve_ptr(&self, ip: IpAddr) -> PtrAnswer {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let res = dns_lookup::lookup_addr(&ip).ok();
-            let _ = tx.send(res);
+            let _ = tx.send(dns_lookup::lookup_addr(&ip));
         });
-        rx.recv_timeout(RDNS_TIMEOUT)
-            .ok()
-            .flatten()
-            .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
-            .filter(|h| !h.is_empty() && h != &ip.to_string())
+        match rx.recv_timeout(RDNS_TIMEOUT) {
+            Ok(Ok(host)) => {
+                let host = host.trim_end_matches('.').to_ascii_lowercase();
+                if host.is_empty() || host == ip.to_string() {
+                    PtrAnswer::NoName
+                } else {
+                    PtrAnswer::Name(host)
+                }
+            }
+            // Windows reports a missing PTR record as "no data".
+            Ok(Err(err)) if matches!(err.kind(), LookupErrorKind::NoData) => PtrAnswer::NoName,
+            _ => PtrAnswer::Failed,
+        }
     }
 }
 
@@ -61,6 +82,12 @@ pub fn is_non_routable_ip(ip: IpAddr) -> bool {
 pub struct RdnsCacheEntry {
     pub hostname: Option<String>,
     pub expires_at: i64,
+    /// Failed lookups in a row; 0 after a real answer.
+    pub failures: u32,
+}
+
+fn failed_wait_secs(failures_before: u32) -> i64 {
+    (FAILED_RDNS_RETRY_SECS * 5i64.pow(failures_before.min(4))).min(NEGATIVE_RDNS_TTL_SECS)
 }
 
 #[derive(Debug, Default)]
@@ -110,18 +137,21 @@ impl ReverseDnsWorker {
                         }
                     }
 
-                    let hostname = resolver_clone.resolve_ptr(ip);
+                    let answer = resolver_clone.resolve_ptr(ip);
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
-                    let ttl = if hostname.is_some() {
-                        POSITIVE_RDNS_TTL_SECS
-                    } else {
-                        NEGATIVE_RDNS_TTL_SECS
-                    };
 
                     let mut st = state_clone.lock().unwrap();
+                    let (hostname, ttl, failures) = match answer {
+                        PtrAnswer::Name(host) => (Some(host), POSITIVE_RDNS_TTL_SECS, 0),
+                        PtrAnswer::NoName => (None, NEGATIVE_RDNS_TTL_SECS, 0),
+                        PtrAnswer::Failed => {
+                            let before = st.cache.get(&ip).map_or(0, |e| e.failures);
+                            (None, failed_wait_secs(before), before + 1)
+                        }
+                    };
                     st.in_flight.remove(&ip);
                     if st.cache.len() >= 16_384 {
                         st.cache.retain(|_, v| v.expires_at > now);
@@ -131,6 +161,7 @@ impl ReverseDnsWorker {
                         RdnsCacheEntry {
                             hostname,
                             expires_at: now.saturating_add(ttl),
+                            failures,
                         },
                     );
                 });
@@ -143,17 +174,11 @@ impl ReverseDnsWorker {
         }
     }
 
-    /// Returns cached hostname if valid (`Some(Some(host))` positive, `Some(None)` negative).
+    /// Returns the last answer while it is valid.
     /// Returns `None` if uncached/expired (and callers may enqueue).
-    pub fn lookup_cached(&self, ip: IpAddr, now: i64) -> Option<Option<String>> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(entry) = st.cache.get(&ip) {
-            if entry.expires_at > now {
-                return Some(entry.hostname.clone());
-            }
-        }
-        st.cache.remove(&ip);
-        None
+    pub fn lookup_cached(&self, ip: IpAddr, now: i64) -> Option<RdnsCacheEntry> {
+        let st = self.state.lock().unwrap();
+        st.cache.get(&ip).filter(|e| e.expires_at > now).cloned()
     }
 
     pub fn enqueue(&self, ip: IpAddr, now: i64) -> bool {
@@ -215,15 +240,15 @@ mod tests {
 
     struct MockPtr {
         delay: Duration,
-        results: HashMap<IpAddr, String>,
+        results: HashMap<IpAddr, PtrAnswer>,
     }
 
     impl PtrResolver for MockPtr {
-        fn resolve_ptr(&self, ip: IpAddr) -> Option<String> {
+        fn resolve_ptr(&self, ip: IpAddr) -> PtrAnswer {
             if !self.delay.is_zero() {
                 std::thread::sleep(self.delay);
             }
-            self.results.get(&ip).cloned()
+            self.results.get(&ip).cloned().unwrap_or(PtrAnswer::NoName)
         }
     }
 
@@ -244,7 +269,7 @@ mod tests {
         let pos_ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
         let neg_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
         let mut results = HashMap::new();
-        results.insert(pos_ip, "example.com".to_string());
+        results.insert(pos_ip, PtrAnswer::Name("example.com".to_string()));
 
         let worker = ReverseDnsWorker::with_resolver(
             Arc::new(MockPtr {
@@ -268,23 +293,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
+        let cached = |ip, now| worker.lookup_cached(ip, now).map(|e| e.hostname);
         assert_eq!(
-            worker.lookup_cached(pos_ip, now + POSITIVE_RDNS_TTL_SECS - 10),
+            cached(pos_ip, now + POSITIVE_RDNS_TTL_SECS - 10),
             Some(Some("example.com".to_string()))
         );
         assert_eq!(
-            worker.lookup_cached(pos_ip, now + POSITIVE_RDNS_TTL_SECS + 10),
+            cached(pos_ip, now + POSITIVE_RDNS_TTL_SECS + 10),
             None
         );
 
         assert_eq!(
-            worker.lookup_cached(neg_ip, now + NEGATIVE_RDNS_TTL_SECS - 10),
+            cached(neg_ip, now + NEGATIVE_RDNS_TTL_SECS - 10),
             Some(None)
         );
         assert_eq!(
-            worker.lookup_cached(neg_ip, now + NEGATIVE_RDNS_TTL_SECS + 10),
+            cached(neg_ip, now + NEGATIVE_RDNS_TTL_SECS + 10),
             None
         );
+    }
+
+    #[test]
+    fn failed_lookup_is_tried_again_soon_and_then_less_often() {
+        assert_eq!([0, 1, 2, 3, 9].map(failed_wait_secs), [60, 300, 1_500, 3_600, 3_600]);
+
+        let ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let worker = ReverseDnsWorker::with_resolver(
+            Arc::new(MockPtr {
+                delay: Duration::ZERO,
+                results: HashMap::from([(ip, PtrAnswer::Failed)]),
+            }),
+            16,
+        );
+        let mut now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        for failures in 1..=3 {
+            assert!(worker.lookup_cached(ip, now).is_none());
+            assert!(worker.enqueue(ip, now));
+            let entry = (0..500)
+                .find_map(|_| {
+                    std::thread::sleep(Duration::from_millis(10));
+                    let st = worker.state.lock().unwrap();
+                    st.cache.get(&ip).filter(|e| e.failures == failures).cloned()
+                })
+                .expect("no answer");
+            assert_eq!(entry.hostname, None);
+            assert!(!worker.enqueue(ip, entry.expires_at - 1));
+            now = entry.expires_at;
+        }
     }
 
     #[test]
