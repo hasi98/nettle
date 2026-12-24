@@ -105,6 +105,9 @@ impl ReverseDnsWorker {
                     {
                         let mut st = state_clone.lock().unwrap();
                         st.queue_depth = st.queue_depth.saturating_sub(1);
+                        if !st.in_flight.contains(&ip) {
+                            continue; // cancelled while waiting
+                        }
                     }
 
                     let hostname = resolver_clone.resolve_ptr(ip);
@@ -179,6 +182,11 @@ impl ReverseDnsWorker {
                 false
             }
         }
+    }
+
+    /// Drops lookups that were not sent yet, for when reverse DNS is switched off.
+    pub fn cancel_waiting(&self) {
+        self.state.lock().unwrap().in_flight.clear();
     }
 
     pub fn queue_depth(&self) -> usize {

@@ -1205,13 +1205,18 @@ impl Database {
         }
         let tx = self.conn.transaction()?;
         {
+            // The name an app asked for says more than the reverse DNS name, so it is kept.
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO hosts (
                      ip, domain, domain_source, country_code, asn, asn_org, resolved_at, expires_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(ip) DO UPDATE SET
-                     domain = COALESCE(excluded.domain, hosts.domain),
-                     domain_source = COALESCE(excluded.domain_source, hosts.domain_source),
+                     domain = CASE
+                         WHEN hosts.domain_source = 'dns-query' AND excluded.domain_source = 'reverse-dns'
+                         THEN hosts.domain ELSE COALESCE(excluded.domain, hosts.domain) END,
+                     domain_source = CASE
+                         WHEN hosts.domain_source = 'dns-query'
+                         THEN hosts.domain_source ELSE COALESCE(excluded.domain_source, hosts.domain_source) END,
                      country_code = COALESCE(excluded.country_code, hosts.country_code),
                      asn = COALESCE(excluded.asn, hosts.asn),
                      asn_org = COALESCE(excluded.asn_org, hosts.asn_org),
@@ -1234,6 +1239,14 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Makes addresses without a name due again now if they would wait longer than `max_wait_secs`.
+    pub fn expire_unnamed_hosts(&self, now_utc: i64, max_wait_secs: i64) -> Result<usize, StorageError> {
+        Ok(self.conn.execute(
+            "UPDATE hosts SET expires_at = ?1 WHERE domain IS NULL AND expires_at > ?1 + ?2",
+            params![now_utc, max_wait_secs],
+        )?)
     }
 
     pub fn read_ips_needing_enrichment(
@@ -2746,6 +2759,7 @@ impl Database {
                 .collect::<Result<Vec<_>, _>>()?;
 
             // Also include un-resolved remote IPs seen today that have no domain and weren't seen in the last 30 days.
+            // A reverse DNS name does not count: the owner of the address can choose any name.
             let mut istmt = self.conn.prepare(
                 "SELECT DISTINCT c.remote_addr
                  FROM connections c
@@ -2753,7 +2767,8 @@ impl Database {
                  WHERE c.app_id = ?1
                    AND c.day_ts = ?2
                    AND c.remote_addr <> 'other'
-                   AND COALESCE(c.domain, h.domain) IS NULL
+                   AND c.domain IS NULL
+                   AND (h.domain IS NULL OR h.domain_source = 'reverse-dns')
                    AND NOT EXISTS (
                        SELECT 1 FROM connections prev
                        WHERE prev.app_id = ?1 AND prev.day_ts < ?2 AND prev.remote_addr = c.remote_addr
@@ -3779,6 +3794,66 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn host(ip: &str, name: Option<(&str, &str)>, expires_at: i64) -> HostRecord {
+        HostRecord {
+            ip: ip.to_string(),
+            domain: name.map(|n| n.0.to_string()),
+            domain_source: name.map(|n| n.1.to_string()),
+            country_code: None,
+            asn: None,
+            asn_org: None,
+            resolved_at: 1_000,
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn reverse_dns_never_replaces_the_name_an_app_asked_for() {
+        let mut db = Database::open_in_memory().unwrap();
+        let saved = |db: &Database| -> (String, String, i64) {
+            db.connection()
+                .query_row("SELECT domain, domain_source, expires_at FROM hosts", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap()
+        };
+        let steps = [
+            (("old.isp.example", "reverse-dns"), ("old.isp.example", "reverse-dns")),
+            (("new.isp.example", "reverse-dns"), ("new.isp.example", "reverse-dns")),
+            (("www.example.com", "dns-query"), ("www.example.com", "dns-query")),
+            (("new.isp.example", "reverse-dns"), ("www.example.com", "dns-query")),
+            (("mail.example.com", "dns-query"), ("mail.example.com", "dns-query")),
+        ];
+        for (i, (name, expected)) in steps.into_iter().enumerate() {
+            let expires_at = 2_000 + i as i64;
+            db.upsert_hosts(&[host("93.184.216.34", Some(name), expires_at)]).unwrap();
+            assert_eq!(saved(&db), (expected.0.into(), expected.1.into(), expires_at), "step {i}");
+        }
+    }
+
+    #[test]
+    fn only_unnamed_hosts_with_a_long_wait_are_due_again() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        db.upsert_hosts(&[
+            host("192.0.2.1", None, now + 86_400),
+            host("192.0.2.2", None, now + 3_600),
+            host("192.0.2.3", Some(("a.example", "reverse-dns")), now + 86_400),
+        ])
+        .unwrap();
+        assert_eq!(db.expire_unnamed_hosts(now, 3_600).unwrap(), 1);
+        assert_eq!(db.expire_unnamed_hosts(now, 3_600).unwrap(), 0);
+        let due: Vec<String> = db
+            .connection()
+            .prepare("SELECT ip FROM hosts WHERE expires_at <= ?1")
+            .unwrap()
+            .query_map([now], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(due, ["192.0.2.1"]);
     }
 
     #[test]
