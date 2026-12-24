@@ -181,6 +181,7 @@ fn run_panic() -> Result<(), String> {
     use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
     let backend = WindowsFirewallBackend::new().map_err(|e| e.0)?;
     let removed = backend.panic_remove_all().map_err(|e| e.0)?;
+    backend.set_remote_access(None).map_err(|e| e.0)?;
     println!("Panic complete: removed {removed} rule(s) in Windows Firewall group 'Nettle'.");
     Ok(())
 }

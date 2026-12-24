@@ -330,6 +330,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/firewall/drift/remove", post(post_firewall_drift_remove))
         .route("/v1/firewall/panic", post(post_firewall_panic))
         .route("/v1/firewall/log", get(get_firewall_log))
+        .route("/v1/remote-access", axum::routing::put(put_remote_access))
         .route("/v1/speed-limits", get(get_speed_limits).put(put_speed_limit))
         .route("/v1/speed-limit-groups", axum::routing::put(put_speed_limit_group))
         .route("/v1/speed-limit-groups/{id}/related", get(get_speed_group_related))
@@ -842,11 +843,12 @@ fn json_error_code(status: StatusCode, code: &str, msg: impl Into<String>) -> Re
         .into_response()
 }
 
+/// Returns the path of the calling program, which was checked.
 fn check_fw_write_guard(
     state: &ApiState,
     peer: Option<SocketAddr>,
-) -> Result<(), Response> {
-    if let Err(reason) = state.client_verifier.verify_peer(peer, state.port) {
+) -> Result<String, Response> {
+    let caller = state.client_verifier.verify_peer(peer, state.port).map_err(|reason| {
         tracing::warn!(reason = %reason, "Firewall write rejected by client process check");
         let db = state.write_db.lock().unwrap();
         let _ = db.append_fw_log(
@@ -856,12 +858,8 @@ fn check_fw_write_guard(
             &format!("Rejected firewall write: {reason}"),
             "service",
         );
-        return Err(json_error_code(
-            StatusCode::FORBIDDEN,
-            "client_not_authorized",
-            reason,
-        ));
-    }
+        json_error_code(StatusCode::FORBIDDEN, "client_not_authorized", reason)
+    })?;
 
     let mut rl = state.fw_rate_limiter.lock().unwrap();
     let now = Instant::now();
@@ -889,7 +887,7 @@ fn check_fw_write_guard(
         ));
     }
     rl.push_back(now);
-    Ok(())
+    Ok(caller)
 }
 
 async fn get_speed_limits(State(state): State<ApiState>) -> Json<SpeedStatus> {
@@ -1501,6 +1499,28 @@ async fn post_firewall_drift_remove(
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
+#[derive(Deserialize)]
+struct RemoteAccessBody {
+    enabled: bool,
+}
+
+/// Opens Windows Firewall for the Nettle app that asks, and for no other program.
+async fn put_remote_access(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<RemoteAccessBody>,
+) -> Response {
+    let caller = match check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        Ok(caller) => caller,
+        Err(resp) => return resp,
+    };
+    tracing::info!(enabled = body.enabled, exe_path = %caller, "Remote control firewall rule");
+    match state.fw.backend.set_remote_access(body.enabled.then_some(caller.as_str())) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => json_error_code(StatusCode::INTERNAL_SERVER_ERROR, "backend_error", e.0),
+    }
+}
+
 async fn post_firewall_panic(
     State(state): State<ApiState>,
     peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
@@ -1527,6 +1547,7 @@ async fn get_firewall_log(State(state): State<ApiState>) -> Response {
 mod tests {
     use super::*;
     use axum::body::Body;
+    use nettle_core::firewall::REMOTE_ACCESS_RULE;
     use nettle_core::storage::{AppBatchEntry, FlushBatch};
     use tower::ServiceExt;
 
@@ -1852,6 +1873,39 @@ mod tests {
         let resp = app.oneshot(req_settings).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn remote_access_opens_only_the_calling_app_and_survives_removing_all_blocks() {
+        let (mut state, dir) = setup_test_state();
+        let send = |state: &ApiState, method: &str, uri: &str, body: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, "127.0.0.1:47821")
+                .header(header::AUTHORIZATION, "Bearer secret-token-123")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            build_router(state.clone()).oneshot(request)
+        };
+        let open = |state: &ApiState| state.fw.backend.exists(REMOTE_ACCESS_RULE).unwrap();
+
+        state.client_verifier = Arc::new(RejectFakeProcess);
+        // A path in the request must never count.
+        let body = r#"{"enabled":true,"exe_path":"C:\\evil.exe"}"#;
+        assert_eq!(send(&state, "PUT", "/v1/remote-access", body).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(!open(&state));
+
+        state.client_verifier = Arc::new(AllowFakeUi);
+        assert_eq!(send(&state, "PUT", "/v1/remote-access", body).await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert!(open(&state));
+        assert!(state.fw.backend.list_nettle_rules().unwrap().is_empty(), "not listed as a block or as drift");
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::OK);
+        assert!(open(&state));
+        send(&state, "PUT", "/v1/remote-access", r#"{"enabled":false}"#).await.unwrap();
+        assert!(!open(&state));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

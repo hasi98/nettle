@@ -287,6 +287,13 @@ pub fn uninstall_service() -> Result<(), String> {
 
     println!("Uninstalled Windows service '{SERVICE_NAME}'.");
 
+    use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
+    let firewall = WindowsFirewallBackend::new();
+    // Blocks may stay if the user wants them. An opening for a removed program may not.
+    if let Ok(firewall) = &firewall {
+        let _ = firewall.set_remote_access(None);
+    }
+
     print!("Remove all Nettle Windows Firewall rules in group 'Nettle'? [y/N]: ");
     use std::io::Write;
     let _ = std::io::stdout().flush();
@@ -294,8 +301,7 @@ pub fn uninstall_service() -> Result<(), String> {
     if std::io::stdin().read_line(&mut answer).is_ok()
         && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     {
-        use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
-        match WindowsFirewallBackend::new().and_then(|b| b.panic_remove_all()) {
+        match firewall.and_then(|b| b.panic_remove_all()) {
             Ok(n) => println!("Removed {n} Nettle firewall rule(s)."),
             Err(e) => eprintln!("Warning: failed to remove Nettle firewall rules: {e}"),
         }
@@ -338,6 +344,31 @@ pub fn stop_service_cmd() -> Result<(), String> {
 
     println!("Stopped Windows service '{SERVICE_NAME}'.");
     Ok(())
+}
+
+fn installed_service(access: ServiceAccess) -> windows_service::Result<windows_service::service::Service> {
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?.open_service(SERVICE_NAME, access)
+}
+
+/// Needs no administrator permission.
+pub fn is_installed_service_running() -> bool {
+    installed_service(ServiceAccess::QUERY_STATUS)
+        .and_then(|service| service.query_status())
+        .is_ok_and(|status| status.current_state != ServiceState::Stopped)
+}
+
+/// Returns once the service has stopped, so its port and database are free.
+pub fn stop_installed_service() -> Result<(), String> {
+    let fail = |e| format!("The installed Nettle service could not be stopped: {e}");
+    let service = installed_service(ServiceAccess::STOP | ServiceAccess::QUERY_STATUS).map_err(fail)?;
+    service.stop().map_err(fail)?;
+    for _ in 0..100 {
+        if service.query_status().map_err(fail)?.current_state == ServiceState::Stopped {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err("The installed Nettle service did not stop in time. Try again.".into())
 }
 
 #[cfg(test)]
