@@ -212,12 +212,14 @@ command -v sshd > /dev/null || apt-get install -y -q openssh-server > /dev/null 
 mkdir -p /run/sshd; keys=$(mktemp -d)
 for key in host full view; do ssh-keygen -q -t ed25519 -N '' -f "$keys/$key"; done
 for user in nettle-member nettle-other; do
+    usermod -p '*' $user # No password, but not locked, which would refuse keys too.
     install -d -m700 -o $user "/home/$user/.ssh"
     { cat "$keys/full.pub"; echo "command=\"nettle bridge --read-only\",restrict $(cat "$keys/view.pub")"; } > "/home/$user/.ssh/authorized_keys"
     # Login scripts that print something must not confuse the app.
     sed -i '1i echo Welcome' "/home/$user/.bashrc"
 done
-"$(command -v sshd)" -f /dev/null -h "$keys/host" -p 2222 -o ListenAddress=127.0.0.1 -o UsePAM=yes -o PidFile="$keys/pid"
+"$(command -v sshd)" -f /dev/null -h "$keys/host" -p 2222 -o ListenAddress=127.0.0.1 -o UsePAM=yes -o PidFile="$keys/pid" \
+    -o StrictModes=no -o LogLevel=VERBOSE -E "$keys/log"
 sleep 0.5
 remote() { # user, key, command
     timeout 20 ssh -T -F none -i "$keys/$2" -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
@@ -268,6 +270,10 @@ systemctl stop nettled; out=$(remote nettle-member full "nettle bridge" < /dev/n
 check "Clear message when the service is stopped" "$([ $code = 1 ] && [[ $out == *"service is not running"* ]]; echo $?)" "exit $code: $(tail -1 <<< "$out")"
 systemctl start nettled; sleep 1
 kill "$(cat "$keys/pid")"
+if [ $failed = 1 ]; then
+    grep -vE 'Accepted|Starting session|Close session|Disconnect|Connection from|Server listening|pam_unix' "$keys/log" | sort | uniq -c | tail -6 | sed 's/^/FAIL log: /'
+    ls -ld /home/nettle-member /home/nettle-member/.ssh /home/nettle-member/.ssh/authorized_keys
+fi
 fi
 
 summary+="Memory: $(($(systemctl show -P MemoryCurrent nettled) / 1024)) KiB"; echo "::notice::$summary"
