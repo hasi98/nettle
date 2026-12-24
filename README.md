@@ -25,11 +25,15 @@ The dashboard shows download and upload speeds, active applications and historic
 Screenshots show the actual frontend rendered in a browser with **sample data**. The Windows service is disconnected in this preview.
 
 <details>
-<summary>Firewall and settings screenshots</summary>
+<summary>Remote, firewall and settings screenshots</summary>
 
-### Firewall
+### Remote
 
-![Nettle firewall application table with sample applications](Docs/screenshots/firewall.png)
+![Nettle showing the live speeds and apps of a Linux server](Docs/screenshots/remote.png)
+
+### Firewall presets
+
+![Nettle firewall presets and the Windows Firewall check](Docs/screenshots/firewall.png)
 
 ### Settings
 
@@ -54,7 +58,7 @@ Screenshots show the actual frontend rendered in a browser with **sample data**.
 1. Download the Windows NSIS installer and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/hasi98/nettle/releases/latest).
 2. Verify the installer hash against the checksum file.
 3. Run the installer with administrator permission. The service needs elevated privileges for network capture and firewall control.
-4. Open Nettle and use **Traffic**, **Firewall**, **Connections**, **Devices** and **Alerts** to explore activity.
+4. Open Nettle and use **Traffic**, **Firewall**, **Connections**, **Devices**, **Remote** and **Alerts** to explore activity.
 
 The installer is currently unsigned. Windows may display an unknown-publisher warning. See the installation and security notes below before running it.
 

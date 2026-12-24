@@ -3,6 +3,7 @@
 // Sample computers for the browser preview (`?preview`). Not part of production builds.
 //   ?preview&empty     no computers yet
 //   ?preview&nobody    no Windows PC is found on the network
+//   ?preview&icons     every Windows app has a (plain blue) icon
 //   ?preview&asking    another PC asks for access after 2 seconds, on any tab
 // The code 1234 5678 is right. A server address that contains an error code, such as
 // not_installed.example.com, answers with that error. "Show code" leads to a request after 8 seconds.
@@ -168,7 +169,7 @@ function answerRequest(id: string, ask: Args): unknown {
     }
     case "apps":
       return { apps: apps.map((a, i) => ({ app_id: i + 1, name: a.name, exe_path: a.path, today_bytes_down: a.today * 0.3, today_bytes_up: a.today * 0.7 })) };
-    case "icon": return { png: app.name.length % 3 ? SAMPLE_ICON : null };
+    case "icon": return { png: options.has("icons") ? SAMPLE_ICON : null };
     case "rules": return { rules: computer.rules };
     case "limits": return { limits: computer.limits, error: null };
     case "connections":
