@@ -40,12 +40,22 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"rules"}` | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` | |
 | `{"cmd":"limits"}` | `limits: [{app, exe_path, download_bps, upload_bps}], error` | |
 | `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Windows only | |
+| `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. Windows only | |
+| `{"cmd":"lock_challenge"}` | `service, nonce, key, signature`. Windows only | |
+| `{"cmd":"lock_request"}` | `{}`. Asks the user there to let this PC manage the lock. Windows only | yes |
+| `{"cmd":"signed","command":TEXT,"nonce":HEX,"signature":HEX}` | the answer of the command. Windows only | yes |
 | `{"cmd":"block","app":PATH,"directions":["in","out"],"seconds":null}` | `app, exe_path, expires_at` | yes |
 | `{"cmd":"unblock","app":PATH}` | `app, exe_path` | yes |
 | `{"cmd":"limit","app":PATH,"down":N,"up":N,"off":false}` | `app, exe_path, download_bps, upload_bps` | yes |
 | `{"cmd":"panic"}` | `blocks, limits` | yes |
 
 `limit` changes only the directions given. `off` removes both. Answers can contain extra fields, which clients ignore.
+
+## A locked Windows PC
+
+A locked PC answers changes with the error `Nettle is locked on this PC.` The PC that manages it then asks for a `lock_challenge`, checks it against the service key it saw first, and sends the change again as `signed`. `command` is the JSON text of the change. The Ed25519 signature uses the endpoint key of the managing PC and covers the service key, the nonce and the command. A nonce works once.
+
+Two commands only work signed: `{"cmd":"lock_passcode","sealed":{…}}`, where the passcode is encrypted for the service or `sealed` is null, and `{"cmd":"lock_off"}`.
 
 ## Pairing two Windows PCs
 
