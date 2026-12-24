@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Usage: e2e.sh monitor|control. The parts are independent and run on separate machines.
+# Usage: e2e.sh monitor|control|remote. The parts are independent and run on separate machines.
 # Installs Nettle on a throwaway machine and checks it against real traffic. For CI only: it
 # replaces the service, its settings, and its data.
 set -u
@@ -8,7 +8,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 
 part=${1:-}
-[ "$part" = monitor ] || [ "$part" = control ] || { echo "Usage: e2e.sh monitor|control"; exit 2; }
+[[ $part = monitor || $part = control || $part = remote ]] || { echo "Usage: e2e.sh monitor|control|remote"; exit 2; }
 
 failed=0 summary=""
 check() { # name, exit status, detail
@@ -198,6 +198,82 @@ nettle limit nettle-test-new --off; nettle limit nettle-test-new --down 100K; ne
 nettle status
 out=$(nettle panic); speed=$($new -s -o /dev/null --max-time 5 -w '%{speed_download}' "$far/100")
 check "Panic removes everything" "$([ "${speed%.*}" -gt $((5 * MB)) ] && [[ $(nettle rules) == Nothing* ]] && [[ $(nettle limits) == *"no speed limits"* ]]; echo $?)" "$out"
+fi
+
+if [ "$part" = remote ]; then
+# --- The Windows app's way in: `nettle bridge` through a real SSH server ---
+pack=$(mktemp -d); cp target/release/{nettled,nettle} packaging/nettled.service scripts/install.sh "$pack/"
+useradd -m -s /bin/bash nettle-member; useradd -m -s /bin/bash nettle-other
+out=$(SUDO_USER=nettle-member "$pack/install.sh" 2>&1)
+check "Installer creates the group and explains it" "$([ $? = 0 ] && getent group nettle > /dev/null && [[ $out == *"usermod -aG nettle nettle-member"* ]]; echo $?)" "$(tail -2 <<< "$out" | head -1)"
+usermod -aG nettle nettle-member
+
+command -v sshd > /dev/null || apt-get install -y -q openssh-server > /dev/null 2>&1
+mkdir -p /run/sshd; keys=$(mktemp -d)
+for key in host full view; do ssh-keygen -q -t ed25519 -N '' -f "$keys/$key"; done
+for user in nettle-member nettle-other; do
+    usermod -p '*' $user # No password, but not locked, which would refuse keys too.
+    install -d -m700 -o $user "/home/$user/.ssh"
+    { cat "$keys/full.pub"; echo "command=\"nettle bridge --read-only\",restrict $(cat "$keys/view.pub")"; } > "/home/$user/.ssh/authorized_keys"
+    # Login scripts that print something must not confuse the app.
+    sed -i '1i echo Welcome' "/home/$user/.bashrc"
+done
+"$(command -v sshd)" -f /dev/null -h "$keys/host" -p 2222 -o ListenAddress=127.0.0.1 -o UsePAM=yes -o PidFile="$keys/pid" \
+    -o StrictModes=no -o LogLevel=VERBOSE -E "$keys/log"
+sleep 0.5
+remote() { # user, key, command
+    timeout 20 ssh -T -F none -i "$keys/$2" -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$keys/known" -o LogLevel=ERROR "$1@127.0.0.1" "$3"
+}
+# Prints a Python expression about `hello`, the greeting, and `r`, the answers by number.
+talk() { # expression, user, key, command, requests...
+    local expr=$1 user=$2 key=$3 command=$4 id=0 lines=""; shift 4
+    for request in "$@"; do id=$((id + 1)); lines+="{\"id\":$id,\"request\":$request}"$'\n'; done
+    printf %s "$lines" | remote "$user" "$key" "$command" 2>&1 | python3 -c "
+import json, sys
+lines = sys.stdin.read().splitlines()
+start = next((i for i, l in enumerate(lines) if l.startswith('{\"') and 'nettle_bridge' in l), None)
+if start is None: print('no greeting:', lines[-3:]); sys.exit()
+hello = json.loads(lines[start]); r = {m['id']: m for m in map(json.loads, lines[start + 1:])}
+print($expr)"
+}
+nettle-test-new -s -o /dev/null http://127.0.0.1:8123/file; nettle-test-new -s -o /dev/null --max-time 10 https://example.com/; sleep 6
+status='{"cmd":"status"}' live='{"cmd":"live"}' apps='{"cmd":"apps"}' rules='{"cmd":"rules"}' panic='{"cmd":"panic"}'
+usage='{"cmd":"usage","app":null,"days":7}' connections='{"cmd":"connections","app":null,"limit":200}' limits='{"cmd":"limits"}'
+block='{"cmd":"block","app":"/usr/local/bin/nettle-test-new","directions":["in","out"],"seconds":60}'
+unblock='{"cmd":"unblock","app":"/usr/local/bin/nettle-test-new"}'
+limit='{"cmd":"limit","app":"/usr/local/bin/nettle-test-new","down":65536,"up":null,"off":false}'
+
+out=$(talk "hello, all('ok' in r[i] for i in range(1, 8)), any(a['name'] == 'nettle-test-new' for a in r[3]['ok']['apps'])" \
+    nettle-member full "nettle bridge" "$status" "$live" "$apps" "$usage" "$connections" "$rules" "$limits")
+check "Every question is answered over SSH" "$([[ $out == *"'can_control': True"*"True True" ]] && [[ $out == *"'name': '$(hostname)'"* ]]; echo $?)" "$out"
+out=$(talk "r" nettle-member full "nettle bridge" "$block"); nettle-test-new -s -o /dev/null --max-time 5 https://example.com/; code=$?
+check "Block over SSH" "$([ $code != 0 ] && [[ $out == *"'ok'"* ]]; echo $?)" "curl error $code"
+out=$(talk "r" nettle-member full "nettle bridge" "$unblock"); nettle-test-new -s -o /dev/null --max-time 10 https://example.com/
+check "Unblock over SSH" $? "$out"
+talk "r" nettle-member full "nettle bridge" "$limit" "$block" > /dev/null; out=$(talk "r[1]['ok']" nettle-member full "nettle bridge" "$panic")
+check "Remove everything over SSH" "$([[ $(nettle rules) == Nothing* ]] && [[ $(nettle limits) == *"no speed limits"* ]]; echo $?)" "$out"
+
+refused="'error': 'This connection is view only.'"
+out=$(talk "hello['can_control'], r" nettle-member full "nettle bridge --read-only" "$block")
+check "View only refuses changes" "$([[ $out == False* ]] && [[ $out == *"$refused"* ]]; echo $?)" "$out"
+out=$(talk "hello['can_control'], r[1], 'ok' in r[2]" nettle-member view "nettle bridge" "$block" "$status")
+check "A view-only key cannot ask for more" "$([[ $out == False*"$refused"*True ]] && [[ $(nettle rules) == Nothing* ]]; echo $?)" "$out"
+out=$(remote nettle-member view "id" < /dev/null 2>&1); check "A view-only key runs nothing else" "$([[ $out == *nettle_bridge* ]] && [[ $out != *uid=* ]]; echo $?)" "ok"
+out=$(remote nettle-other full "nettle bridge" < /dev/null 2>&1); code=$?
+check "Users outside the group are refused" "$([ $code = 1 ] && [[ $out == *"not allowed to see traffic data"* ]]; echo $?)" "exit $code: $(tail -1 <<< "$out")"
+
+(sleep 9 | remote nettle-member full "nettle bridge" > "$keys/idle") & sleep 2
+greeted=$(grep -c nettle_bridge "$keys/idle"); running=$(pgrep -fc "^nettle bridge"); pkill -f "ssh -T -F none.*2222"; sleep 1
+check "Nothing is left running after a disconnect" "$([ "$greeted" = 1 ] && [ "$running" -ge 1 ] && ! pgrep -f "^nettle bridge" > /dev/null; echo $?)" "$running running before"
+systemctl stop nettled; out=$(remote nettle-member full "nettle bridge" < /dev/null 2>&1); code=$?
+check "Clear message when the service is stopped" "$([ $code = 1 ] && [[ $out == *"service is not running"* ]]; echo $?)" "exit $code: $(tail -1 <<< "$out")"
+systemctl start nettled; sleep 1
+kill "$(cat "$keys/pid")"
+if [ $failed = 1 ]; then
+    grep -vE 'Accepted|Starting session|Close session|Disconnect|Connection from|Server listening|pam_unix' "$keys/log" | sort | uniq -c | tail -6 | sed 's/^/FAIL log: /'
+    ls -ld /home/nettle-member /home/nettle-member/.ssh /home/nettle-member/.ssh/authorized_keys
+fi
 fi
 
 summary+="Memory: $(($(systemctl show -P MemoryCurrent nettled) / 1024)) KiB"; echo "::notice::$summary"
