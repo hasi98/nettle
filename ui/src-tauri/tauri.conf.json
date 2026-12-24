@@ -16,8 +16,9 @@
         "title": "Nettle",
         "width": 980,
         "height": 640,
-        "resizable": false,
-        "maximizable": false,
+        "minWidth": 860,
+        "minHeight": 560,
+        "visible": false,
         "decorations": false,
         "shadow": false,
         "backgroundColor": "#121a16"

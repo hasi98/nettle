@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod demo;
+mod export;
 mod icons;
 mod opening;
 #[cfg(feature = "reopen-probe")]
 mod opening_probe;
 mod remote;
+mod report;
 mod service_client;
 #[cfg(feature = "devices-preview")]
 mod device_preview;
 mod settings;
 mod tray;
 mod updater;
+mod window_state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -613,17 +616,16 @@ pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
         tauri::WebviewUrl::App(url.into()),
     )
     .title("Nettle")
-    .inner_size(980.0, 640.0)
-    .resizable(false)
-    .maximizable(false)
+    .inner_size(window_state::SIZE.0, window_state::SIZE.1)
+    .min_inner_size(window_state::MIN_SIZE.0, window_state::MIN_SIZE.1)
     .decorations(false)
     .shadow(false)
     .background_color(background)
     .visible(false)
-    .center()
     .build()
     {
         opening::mark("native_build_returned", None);
+        window_state::restore(&win);
         if initial.window_vibrancy {
             apply_window_vibrancy(&win, true, !light);
         }
@@ -739,6 +741,11 @@ pub fn run() {
                 if start_hidden {
                     let _ = win.close();
                     active_setup.store(false, Ordering::SeqCst);
+                } else {
+                    window_state::restore(&win);
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    window_state::shown(&win);
                 }
             }
             tray::setup_tray(app.handle(), Arc::clone(&paused_setup), Arc::clone(&active_setup))?;
@@ -767,6 +774,7 @@ pub fn run() {
                 match event {
                     WindowEvent::CloseRequested { .. } => {
                         opening::closed();
+                        window_state::closing(window.app_handle());
                         // Allow the main WebView2 window to close & destroy completely to free RAM;
                         // the tray app stays alive via RunEvent::ExitRequested below.
                         active_events.store(false, Ordering::SeqCst);
@@ -795,16 +803,8 @@ pub fn run() {
                             }
                         });
                     }
-                    WindowEvent::Resized(_) => {
-                        let minimized = window.is_minimized().unwrap_or(false);
-                        let visible = window.is_visible().unwrap_or(true);
-                        let active = visible && !minimized;
-                        if let Some(win) = window.app_handle().get_webview_window("main") {
-                            set_main_webview_memory_target(&win, active);
-                        }
-                        active_events.store(active, Ordering::SeqCst);
-                        let _ = window.app_handle().emit("nettle:window-active", active);
-                    }
+                    WindowEvent::Resized(_) => window_state::resized(window, &active_events),
+                    WindowEvent::Moved(_) => window_state::changed(window.app_handle()),
                     _ => {}
                 }
             } else if window.label() == "settings" {
@@ -827,6 +827,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             opening::opening_shell_ready,
             opening::opening_milestone,
+            export::export_csv,
+            export::show_export,
+            report::problem_report,
             get_speed_limits,
             set_speed_limit,
             get_speed_group_related,
@@ -903,8 +906,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| match event {
-            // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
-            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
+                if code.is_none() {
+                    api.prevent_exit();
+                } else {
+                    window_state::save(app);
+                }
+            }
             tauri::RunEvent::Exit => {
                 let remote = app.state::<Arc<remote::Remote>>().inner().clone();
                 tauri::async_runtime::block_on(async move {

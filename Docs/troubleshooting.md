@@ -35,3 +35,4 @@
 - **Service logs**: `%ProgramData%\Nettle\logs\` (7-day rotation)
 - **GeoIP databases**: `%ProgramData%\Nettle\geo\`
 - **UI settings**: `%APPDATA%\Nettle\ui-settings.json`
+- **Window size and position**: `%APPDATA%\Nettle\window.json` (delete it to go back to the usual size)

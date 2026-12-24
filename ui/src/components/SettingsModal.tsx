@@ -19,6 +19,7 @@ import type {
   UpdateProgressEvent,
 } from "../types";
 import { formatBytes } from "../utils/format";
+import { ProblemReport } from "./ProblemReport";
 
 const ACCENT_THEMES: Array<{ id: AccentColor; label: string; swatch: string }> = [
   { id: "emerald", label: "Emerald", swatch: "#22c55e" },
@@ -1309,6 +1310,7 @@ export function SettingsModal({
                   </a>{" "}
                   (CC BY 4.0) · Country flag icons by flag-icons (MIT).
                 </p>
+                <ProblemReport />
               </>
             )}
           </div>

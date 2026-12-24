@@ -5,7 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import type { AppSummary, ConnectionRow, GroupRow } from "../types";
 import { formatBytes, formatDateTime } from "../utils/format";
 import { CountryFlag } from "./CountryFlag";
+import { ExportButton } from "./ExportButton";
 import { connectionTargetKey } from "../utils/connectionTargets";
+import { connectionsTable, groupsTable } from "../utils/exportTables";
 import { useWindowVisibility } from "../utils/useWindowVisibility";
 
 interface GlobalConnRow extends ConnectionRow {
@@ -220,6 +222,13 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
               </button>
             ))}
           </div>
+          <ExportButton
+            kind="connections"
+            table={() => groupMode === "app"
+              ? connectionsTable(filtered, apps)
+              : groupsTable(GROUP_MODES.find(g => g.key === groupMode)!.label, groups)}
+            disabled={(groupMode === "app" ? filtered : groups).length === 0}
+          />
         </div>
       </div>
 
@@ -235,10 +244,10 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
           <table className="w-full table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                <th className="w-[48%] px-3.5 py-2">Group</th>
-                <th className="w-[18%] px-2.5 py-2">Country</th>
-                <th className="w-[17%] px-2.5 py-2">Connections</th>
-                <th className="w-[17%] px-3.5 py-2 text-right">Total bytes</th>
+                <th className="w-[48%] xl:w-auto px-3.5 py-2">Group</th>
+                <th className="w-[18%] xl:w-[210px] px-2.5 py-2">Country</th>
+                <th className="w-[17%] xl:w-[170px] px-2.5 py-2">Connections</th>
+                <th className="w-[17%] xl:w-[170px] px-3.5 py-2 text-right">Total bytes</th>
               </tr>
             </thead>
             <tbody>
@@ -311,13 +320,13 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
             <table className="w-full table-fixed text-left border-collapse">
               <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
                 <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                  <th className="w-[15%] px-3 py-2">Application</th>
-                  <th className="w-[24%] px-2.5 py-2">Host / IP</th>
-                  <th className="w-[9%] px-2 py-2">Country</th>
-                  <th className="w-[18%] px-2.5 py-2">Network</th>
-                  <th className="w-[15%] px-2 py-2 whitespace-nowrap">Service / Port</th>
-                  <th className="w-[10%] px-2 py-2 whitespace-nowrap">Time</th>
-                  <th className="w-[9%] px-3 py-2 text-right whitespace-nowrap">Bytes</th>
+                  <th className="w-[15%] max-[961px]:w-[14%] px-3 py-2">Application</th>
+                  <th className="w-[24%] max-[961px]:w-[22%] xl:w-auto px-2.5 py-2">Host / IP</th>
+                  <th className="w-[9%] xl:w-[90px] px-2 py-2">Country</th>
+                  <th className="w-[18%] max-[961px]:w-[17%] xl:w-[19%] px-2.5 py-2">Network</th>
+                  <th className="w-[15%] xl:w-[215px] px-2 py-2 whitespace-nowrap">Service / Port</th>
+                  <th className="w-[10%] max-[961px]:w-[11%] xl:w-[110px] px-2 py-2 whitespace-nowrap">Time</th>
+                  <th className="w-[9%] max-[961px]:w-[12%] xl:w-[110px] px-3 py-2 text-right whitespace-nowrap">Bytes</th>
                 </tr>
               </thead>
               <tbody>
@@ -377,7 +386,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                           {c.asn_org ?? "unknown"}
                         </td>
                         <td className="px-2 py-1.5 text-[11px] tabular-nums whitespace-nowrap truncate">
-                          <span className="inline-flex items-center gap-1">
+                          <span className="flex items-center gap-1 min-w-0">
                             {c.likely_encrypted && (
                               <span title="Usually encrypted" aria-label="Usually encrypted">
                                 🔒

@@ -743,24 +743,24 @@ export function FirewallAppsView({
                 className="border-b text-[11px] font-medium"
                 style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
               >
-                <th className="w-[34%] px-3.5 py-2">
+                <th className="w-[34%] xl:w-auto px-3.5 py-2">
                   <button type="button" onClick={() => toggleSort("name")} className="cursor-pointer">
                     Apps{sortIndicator("name")}
                   </button>
                 </th>
-                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Inbound</th>
-                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Outbound</th>
-                <th className="w-[13%] px-2.5 py-2 whitespace-nowrap">
+                <th className="w-[13%] xl:w-[145px] px-2 py-2 whitespace-nowrap">Inbound</th>
+                <th className="w-[13%] xl:w-[145px] px-2 py-2 whitespace-nowrap">Outbound</th>
+                <th className="w-[13%] xl:w-[145px] px-2.5 py-2 whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("down")} className="cursor-pointer">
                     Download{sortIndicator("down")}
                   </button>
                 </th>
-                <th className="w-[13%] px-2.5 py-2 whitespace-nowrap">
+                <th className="w-[13%] xl:w-[145px] px-2.5 py-2 whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("up")} className="cursor-pointer">
                     Upload{sortIndicator("up")}
                   </button>
                 </th>
-                <th className="w-[14%] px-3.5 py-2 text-right whitespace-nowrap">
+                <th className="w-[14%] xl:w-[145px] px-3.5 py-2 text-right whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("today")} className="cursor-pointer">
                     Today{sortIndicator("today")}
                   </button>
@@ -848,13 +848,13 @@ export function FirewallAppsView({
                   className="border-b text-[11px] font-medium"
                   style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
                 >
-                  <th className="w-[31%] px-3.5 py-2">Application</th>
-                  <th className="w-[10%] px-2 py-2">Dir</th>
-                  <th className="w-[10%] px-2 py-2">Action</th>
-                  <th className="w-[11%] px-2 py-2">Source</th>
-                  <th className="w-[17%] px-2 py-2">Expires</th>
-                  <th className="w-[9%] px-2 py-2">Enabled</th>
-                  <th className="w-[12%] px-3.5 py-2 text-right">Remove</th>
+                  <th className="w-[31%] max-[961px]:w-[28%] xl:w-auto px-3.5 py-2">Application</th>
+                  <th className="w-[10%] max-[961px]:w-[8%] xl:w-[90px] px-2 py-2">Dir</th>
+                  <th className="w-[10%] xl:w-[110px] px-2 py-2">Action</th>
+                  <th className="w-[11%] max-[961px]:w-[10%] xl:w-[120px] px-2 py-2">Source</th>
+                  <th className="w-[17%] max-[961px]:w-[22%] xl:w-[200px] px-2 py-2">Expires</th>
+                  <th className="w-[9%] max-[961px]:w-[10%] xl:w-[100px] px-2 py-2">Enabled</th>
+                  <th className="w-[12%] xl:w-[120px] px-3.5 py-2 text-right">Remove</th>
                 </tr>
               </thead>
               <tbody>

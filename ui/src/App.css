@@ -317,6 +317,7 @@ select option {
   pointer-events: none;
   z-index: 100;
 }
+:root[data-maximized] .studio::after { display: none; }
 .studio [class~="text-[11px]"], .studio [class~="text-[12px]"] { font-size: 12px; }
 .studio [class~="text-[10px]"] { font-size: 11px; }
 .studio button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
@@ -363,27 +364,33 @@ select option {
 .empty-graph strong { font-size:15px; letter-spacing:-.4px; }
 .traffic-key { min-height:48px; padding:7px 14px; border-radius:0 0 11px 11px; display:flex; align-items:center; gap:13px; flex-wrap:wrap; }
 .traffic-key > div:empty { display:none; }
-.legend { display:flex; align-items:center; gap:13px; flex:1; min-width:0; }
+.legend { display:flex; align-items:center; gap:13px; flex:1; min-width:0; overflow:hidden; }
 .legend span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .legend i { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:7px; }
 .distribution { display:grid; grid-template-columns:auto auto; gap:4px 14px; font-size:11px; font-variant-numeric:tabular-nums; }
 .distribution > div { grid-column:span 2; background:#fa995d; border-radius:4px; overflow:hidden; }
 .distribution > div > div { height:4px; background:var(--accent); }
+@media(max-width:1040px) {
+  .mast:has(.update-pill) nav button { padding:5px 8px; }
+}
 @media(max-width:960px) {
   .mast { padding:0 10px; }
   .mast > div { min-width:0; }
   .mast nav button { padding:5px 8px; }
+  .mast nav svg { display:none; }
   .studio main { margin-inline:10px; }
   .view-tools { padding:0 8px; }
   .view-tools [role=tab] svg, .rate > span { display:none; }
   .view-tools :is(button,select) { padding-inline:6px; }
+  .traffic-key:has(.legend i) .plan-used { display:none; }
 }
 @media(max-width:790px) {
-  .mast nav svg { display:none; }
   .view-tools { display:flex; flex-wrap:wrap; justify-content:space-between; height:auto; padding-block:6px; }
   .view-tools [role=tablist] { order:-1; }
   .view-tools button > span { max-width:100px; }
 }
+@media(max-width:1200px) { .legend span { max-width:150px; } }
+@media(max-height:899px) { .top-region:nth-child(n+7) { display:none; } }
 @media(max-height:620px) {
   .mast { height:42px; }
   .section-heading,.readings { padding-block:9px; }
@@ -445,6 +452,7 @@ select option {
 .dv-scroll th:nth-child(3) {width:156px}
 .dv-scroll th:nth-child(5) {width:106px}
 .dv-scroll th:last-child {width:48px}
+@media(min-width:1280px) { .dv-scroll th:first-child {width:32%} }
 .studio main .dv-scroll td:not([colspan]) {height:48px;padding-block:6px}
 .dv-scroll tr:hover {background:var(--wash)}
 .dv-name i {width:28px;height:28px;border-radius:8px;background:var(--wash);color:var(--accent-text);justify-content:center;flex:none}
