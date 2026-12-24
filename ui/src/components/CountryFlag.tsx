@@ -18,15 +18,18 @@ export function countryDisplayName(code: string | null | undefined): string {
 export function CountryFlag({
   code,
   showCode = true,
+  none = "unknown",
 }: {
   code: string | null | undefined;
   showCode?: boolean;
+  /** The text when there is no country. */
+  none?: string;
 }) {
   const clean = code?.trim();
   if (!clean || clean === "unknown") {
     return showCode ? (
       <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-        unknown
+        {none}
       </span>
     ) : (
       <span

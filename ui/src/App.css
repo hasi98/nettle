@@ -475,3 +475,19 @@ select option {
 [aria-label="Settings"].detached {
   box-shadow: 0 8px 30px rgba(0,0,0,.38), 0 2px 8px rgba(0,0,0,.22);
 }
+
+/* Connections: small second texts, and the details below a row */
+.quiet {min-width:0;color:var(--text-secondary);font-size:11px;font-variant-numeric:tabular-nums}
+/* The second text leaves the line when there is no room for a useful part of it. */
+.label-line {display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;min-width:0;height:18px;line-height:18px;overflow:hidden}
+.label-line .quiet {flex:1 1 62px;max-width:max-content}
+.label-line .quiet[data-short] {flex-basis:24px}
+.conn-toggle {display:flex;align-items:center;gap:6px;width:100%;min-width:0;text-align:left;cursor:pointer}
+.studio .conn-toggle:focus-visible {outline-offset:-1px}
+.studio main .conn-details {height:auto;padding:9px 14px 11px 25px;font-size:12px;user-select:text;-webkit-user-select:text}
+.conn-details p {margin-bottom:8px}
+.conn-details strong {font-weight:600}
+.conn-details dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 18px}
+.conn-details [data-wide] {grid-column:span 2}
+.conn-details dt {color:var(--text-secondary);font-size:11px}
+.conn-details dd {overflow-wrap:anywhere}

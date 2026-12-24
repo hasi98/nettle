@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { AppSummary, ConnectionRow, GroupRow } from "../types";
 import { formatBytes, formatDateTime } from "../utils/format";
-import { CountryFlag } from "./CountryFlag";
+import { ConnectionDetails, HostText, LabelLine, Transferred } from "./ConnectionDetails";
+import { CountryFlag, countryDisplayName } from "./CountryFlag";
 import { ExportButton } from "./ExportButton";
+import { ask } from "../utils/ask";
 import { connectionTargetKey } from "../utils/connectionTargets";
+import { useLan } from "../utils/devices";
 import { connectionsTable, groupsTable } from "../utils/exportTables";
+import { hostGroupLabel, hostLabel, ownerName } from "../utils/hostLabel";
+import { portLabel } from "../utils/portLabel";
 import { useWindowVisibility } from "../utils/useWindowVisibility";
 
 interface GlobalConnRow extends ConnectionRow {
@@ -26,6 +30,8 @@ const GROUP_MODES: Array<{ key: GroupMode; label: string }> = [
 ];
 
 const PAGE_SIZE = 100;
+const DIRECTIONS = { all: "Received and sent data", in: "Data this PC received", out: "Data this PC sent" };
+const rowKey = (c: ConnectionRow) => `${c.app_id}-${c.id}`;
 
 export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
   const visible = useWindowVisibility();
@@ -33,6 +39,8 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [groupMode, setGroupMode] = useState<GroupMode>("app");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const lan = useLan(visible);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -65,7 +73,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
       for (let i = 0; i < targetApps.length && !cancelled; i += 4) {
         const batches = await Promise.all(targetApps.slice(i, i + 4).map(async app => {
           try {
-            const list = await invoke<ConnectionRow[]>("get_connections", { appId: app.app_id, day: null });
+            const list = await ask<ConnectionRow[]>("get_connections", { appId: app.app_id, day: null });
             return list.map(c => ({ ...c, appName: app.name }));
           } catch {
             failures++;
@@ -102,7 +110,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
     let cancelled = false;
     setGroups([]);
     setGroupState("loading");
-    invoke<GroupRow[]>("get_groups", {
+    ask<GroupRow[]>("get_groups", {
       by: groupMode,
       from: null,
       to: null,
@@ -128,6 +136,35 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
     const start = page * PAGE_SIZE;
     return filtered.slice(start, start + PAGE_SIZE);
   }, [filtered, page]);
+
+  const paths = useMemo(() => new Map(apps.map(a => [a.app_id, a.exe_path])), [apps]);
+  // Groups only carry the address, the owner comes from the connections.
+  const owners = useMemo(() => new Map(rows.map(c => [c.remote_addr, c.asn_org])), [rows]);
+  const toggleRow = (key: string) => setOpenRow(open => (open === key ? null : key));
+
+  const groupLabel = (g: GroupRow): { content: React.ReactNode; title: string; noCountry?: string } => {
+    switch (groupMode) {
+      case "host": {
+        const label = hostGroupLabel(g.key, owners.get(g.key), lan);
+        return { content: <HostText label={label} />, title: `${g.label}\n${label.note}`, noCountry: label.kind === "local" ? "local" : undefined };
+      }
+      case "country":
+        return { content: <span className="truncate">{countryDisplayName(g.key)}</span>, title: g.label };
+      case "asn": {
+        const owner = ownerName(g.label);
+        return {
+          content: <LabelLine text={owner ?? "Local network or unknown owner"} second={owner && owner !== g.label ? g.label : null} />,
+          title: g.label,
+        };
+      }
+      case "port": {
+        const port = portLabel(Number(g.key), null, g.label.match(/\((.+)\)/)?.[1]);
+        return { content: <LabelLine text={port.text} second={port.port} />, title: port.note, noCountry: "—" };
+      }
+      default:
+        return { content: <span className="truncate">{g.label}</span>, title: g.label, noCountry: "—" };
+    }
+  };
 
   const matchesGroup = (c: GlobalConnRow, key: string): boolean => {
     switch (groupMode) {
@@ -162,6 +199,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                 onClick={() => {
                   setGroupMode(g.key);
                   setExpandedKey(null);
+                  setOpenRow(null);
                 }}
                 className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
                 style={
@@ -207,6 +245,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
               <button
                 key={dir}
                 type="button"
+                title={DIRECTIONS[dir]}
                 onClick={() => {
                   setDirection(dir);
                   setPage(0);
@@ -225,7 +264,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
           <ExportButton
             kind="connections"
             table={() => groupMode === "app"
-              ? connectionsTable(filtered, apps)
+              ? connectionsTable(filtered, apps, lan)
               : groupsTable(GROUP_MODES.find(g => g.key === groupMode)!.label, groups)}
             disabled={(groupMode === "app" ? filtered : groups).length === 0}
           />
@@ -244,9 +283,9 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
           <table className="w-full table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                <th className="w-[48%] xl:w-auto px-3.5 py-2">Group</th>
-                <th className="w-[18%] xl:w-[210px] px-2.5 py-2">Country</th>
-                <th className="w-[17%] xl:w-[170px] px-2.5 py-2">Connections</th>
+                <th className="w-[45%] xl:w-auto px-3.5 py-2">Group</th>
+                <th className="w-[22%] xl:w-[210px] px-2.5 py-2">Country</th>
+                <th className="w-[16%] xl:w-[170px] px-2.5 py-2">Connections</th>
                 <th className="w-[17%] xl:w-[170px] px-3.5 py-2 text-right">Total bytes</th>
               </tr>
             </thead>
@@ -265,20 +304,22 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                   const children = isExpanded
                     ? filtered.filter((c) => matchesGroup(c, g.key))
                     : [];
+                  const label = groupLabel(g);
                   return (
-                    <>
+                    <Fragment key={g.key}>
                       <tr
-                        key={g.key}
                         onClick={() => setExpandedKey(isExpanded ? null : g.key)}
                         className="border-b cursor-pointer row-hover"
                         style={{ borderColor: "var(--glass-border)" }}
                       >
-                        <td className="px-3.5 py-1.5 text-[12px] font-medium truncate">
-                          {isExpanded ? "▾ " : "▸ "}
-                          {g.label}
+                        <td className="px-3.5 py-1.5 text-[12px] font-medium truncate" title={label.title}>
+                          <button type="button" className="conn-toggle" aria-expanded={isExpanded}>
+                            <span aria-hidden="true">{isExpanded ? "▾" : "▸"}</span>
+                            {label.content}
+                          </button>
                         </td>
                         <td className="px-2.5 py-1.5">
-                          <CountryFlag code={g.country_code} />
+                          <CountryFlag code={g.country_code} none={label.noCountry} />
                         </td>
                         <td className="px-2.5 py-1.5 text-[11px] tabular-nums">
                           {g.connection_count}
@@ -287,29 +328,42 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                           {formatBytes(g.bytes_down + g.bytes_up)}
                         </td>
                       </tr>
-                      {isExpanded &&
-                        children.slice(0, 50).map((c) => (
-                          <tr
-                            key={`exp-${g.key}-${c.app_id}-${c.id}`}
-                            className="border-b"
-                            style={{
-                              borderColor: "var(--glass-border)",
-                              backgroundColor: "var(--glass-subtle-bg)",
-                            }}
-                          >
-                            <td className="pl-8 pr-3.5 py-1.5 text-[11px] truncate">
-                              {c.appName} → {c.domain ?? c.remote_addr}
-                            </td>
-                            <td className="px-2.5 py-1.5 text-[11px]">
-                              {c.service ?? c.remote_port} / {c.proto.toUpperCase()}
-                            </td>
-                            <td className="px-2.5 py-1.5 text-[11px] uppercase">{c.direction}</td>
-                            <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right">
-                              {formatBytes(c.bytes_down + c.bytes_up)}
-                            </td>
-                          </tr>
-                        ))}
-                    </>
+                      {children.slice(0, 50).map((c) => {
+                        const key = rowKey(c);
+                        const open = openRow === key;
+                        const host = hostLabel(c, lan);
+                        const port = portLabel(c.remote_port, c.proto, c.service);
+                        return (
+                          <Fragment key={key}>
+                            <tr
+                              onClick={() => toggleRow(key)}
+                              className="border-b cursor-pointer row-hover"
+                              style={{
+                                borderColor: "var(--glass-border)",
+                                backgroundColor: "var(--glass-subtle-bg)",
+                              }}
+                            >
+                              <td className="pl-8 pr-3.5 py-1.5 text-[11px]" title={`${c.remote_addr}\n${host.note}`}>
+                                <button type="button" className="conn-toggle" aria-expanded={open} aria-controls={open ? `conn-${key}` : undefined}>
+                                  <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                                  <span className="truncate shrink-0 max-w-[45%]">{c.appName}</span>
+                                  <span aria-hidden="true">→</span>
+                                  <HostText label={host} />
+                                </button>
+                              </td>
+                              <td className="px-2.5 py-1.5 text-[11px] truncate" title={port.note}>
+                                {port.text} <span className="quiet">{port.port}</span>
+                              </td>
+                              <td className="px-2.5 py-1.5 text-[11px]">{c.direction === "in" ? "Received" : "Sent"}</td>
+                              <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right">
+                                {formatBytes(c.bytes_down + c.bytes_up)}
+                              </td>
+                            </tr>
+                            {open && <ConnectionDetails id={`conn-${key}`} connection={c} label={host} appPath={paths.get(c.app_id)} columns={4} />}
+                          </Fragment>
+                        );
+                      })}
+                    </Fragment>
                   );
                 })
               )}
@@ -320,13 +374,13 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
             <table className="w-full table-fixed text-left border-collapse">
               <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
                 <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                  <th className="w-[15%] max-[961px]:w-[14%] px-3 py-2">Application</th>
-                  <th className="w-[24%] max-[961px]:w-[22%] xl:w-auto px-2.5 py-2">Host / IP</th>
-                  <th className="w-[9%] xl:w-[90px] px-2 py-2">Country</th>
-                  <th className="w-[18%] max-[961px]:w-[17%] xl:w-[19%] px-2.5 py-2">Network</th>
-                  <th className="w-[15%] xl:w-[215px] px-2 py-2 whitespace-nowrap">Service / Port</th>
-                  <th className="w-[10%] max-[961px]:w-[11%] xl:w-[110px] px-2 py-2 whitespace-nowrap">Time</th>
-                  <th className="w-[9%] max-[961px]:w-[12%] xl:w-[110px] px-3 py-2 text-right whitespace-nowrap">Bytes</th>
+                  <th className="w-[13%] px-3 py-2">Application</th>
+                  <th className="w-[27%] xl:w-auto px-2.5 py-2">Connected to</th>
+                  <th className="w-[8%] xl:w-[90px] px-2 py-2">Country</th>
+                  <th className="w-[12%] xl:w-[19%] px-2.5 py-2">Network</th>
+                  <th className="w-[20%] xl:w-[240px] px-2 py-2 whitespace-nowrap">Used for</th>
+                  <th className="w-[9%] xl:w-[110px] px-2 py-2 whitespace-nowrap">Time</th>
+                  <th className="w-[11%] xl:w-[120px] px-3 py-2 text-right whitespace-nowrap">Bytes</th>
                 </tr>
               </thead>
               <tbody>
@@ -338,66 +392,57 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                   </tr>
                 ) : (
                   paged.map((c) => {
-                    const hostDisplay = c.domain ?? c.remote_addr;
+                    const key = rowKey(c);
+                    const open = openRow === key;
+                    const host = hostLabel(c, lan);
+                    const port = portLabel(c.remote_port, c.proto, c.service);
+                    const owner = ownerName(c.asn_org) ?? (host.kind === "local" ? "Local network" : "Unknown");
                     const shortTime = new Date(c.last_seen * 1000).toLocaleTimeString([], {
                       hour: "2-digit",
                       minute: "2-digit",
                       second: "2-digit",
                     });
                     return (
+                      <Fragment key={key}>
                       <tr
-                        key={`${c.app_id}-${c.id}`}
-                        className="border-b last:border-b-0 row-hover"
+                        onClick={() => toggleRow(key)}
+                        className="border-b last:border-b-0 cursor-pointer row-hover"
                         style={{ borderColor: "var(--glass-border)" }}
                       >
                         <td className="px-3 py-1.5 text-[11px] font-medium truncate" title={c.appName}>
-                          {c.appName}
+                          <button type="button" className="conn-toggle" aria-expanded={open} aria-controls={open ? `conn-${key}` : undefined}>
+                            <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                            <span className="truncate">{c.appName}</span>
+                          </button>
                         </td>
-                        <td className="px-2.5 py-1.5 text-[11px]" title={c.remote_addr}>
+                        <td className="px-2.5 py-1.5 text-[11px]" title={`${c.remote_addr}\n${host.note}`}>
                           <div className="flex items-center gap-1 min-w-0">
-                            <span className="truncate">{hostDisplay}</span>
-                            {c.domain_is_hint && (
-                              <span
-                                className="px-1 rounded text-[9px] glass-subtle shrink-0"
-                                title="Resolved via reverse DNS (hint)"
-                                style={{ color: "var(--text-secondary)" }}
-                              >
-                                hint
-                              </span>
-                            )}
+                            <HostText label={host} />
                             <button
                               type="button"
-                              onClick={() => navigator.clipboard?.writeText(c.remote_addr)}
+                              onClick={e => { e.stopPropagation(); void navigator.clipboard?.writeText(c.remote_addr); }}
                               className="text-[10px] opacity-55 hover:opacity-100 cursor-pointer shrink-0"
                               title={`Copy IP ${c.remote_addr}`}
+                              aria-label={`Copy IP ${c.remote_addr}`}
                             >
                               ⧉
                             </button>
                           </div>
                         </td>
                         <td className="px-2 py-1.5 whitespace-nowrap">
-                          <CountryFlag code={c.country_code} />
+                          <CountryFlag code={c.country_code} none={host.kind === "local" ? "local" : undefined} />
                         </td>
                         <td
                           className="px-2.5 py-1.5 text-[11px] truncate"
-                          title={c.asn_org ?? "unknown"}
+                          title={c.asn_org ?? owner}
                           style={{ color: "var(--text-secondary)" }}
                         >
-                          {c.asn_org ?? "unknown"}
+                          {owner}
                         </td>
-                        <td className="px-2 py-1.5 text-[11px] tabular-nums whitespace-nowrap truncate">
-                          <span className="flex items-center gap-1 min-w-0">
-                            {c.likely_encrypted && (
-                              <span title="Usually encrypted" aria-label="Usually encrypted">
-                                🔒
-                              </span>
-                            )}
-                            <span className="truncate">
-                              {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}
-                            </span>
-                            <span className="text-[9px] uppercase" style={{ color: "var(--text-secondary)" }}>
-                              {c.proto}
-                            </span>
+                        <td className="px-2 py-1.5 text-[11px] tabular-nums whitespace-nowrap" title={port.note}>
+                          <span className="flex items-baseline gap-1.5 min-w-0">
+                            <span className="truncate">{port.text}</span>
+                            <span className="quiet shrink-0">{port.port}</span>
                           </span>
                         </td>
                         <td
@@ -408,9 +453,11 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                           {shortTime}
                         </td>
                         <td className="px-3 py-1.5 text-[11px] tabular-nums text-right whitespace-nowrap">
-                          {formatBytes(c.bytes_down + c.bytes_up)}
+                          <Transferred connection={c} />
                         </td>
                       </tr>
+                      {open && <ConnectionDetails id={`conn-${key}`} connection={c} label={host} appPath={paths.get(c.app_id)} columns={7} />}
+                      </Fragment>
                     );
                   })
                 )}

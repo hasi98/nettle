@@ -16,9 +16,15 @@ import {
   resolutionToSeconds,
   type TimeRangeKey,
 } from "../utils/format";
+import { ask } from "../utils/ask";
+import { useLan } from "../utils/devices";
 import { usageTable } from "../utils/exportTables";
+import { hostGroupLabel, ownerName } from "../utils/hostLabel";
+import { portLabel } from "../utils/portLabel";
+import { useHostOwners } from "../utils/useHostOwners";
 import { useRowsThatFit } from "../utils/useRowsThatFit";
 import { AppIcon } from "./AppIcon";
+import { LabelLine } from "./ConnectionDetails";
 import { CountryFlag, countryDisplayName } from "./CountryFlag";
 import { ExportButton } from "./ExportButton";
 
@@ -178,6 +184,9 @@ function BreakdownColumn({
   items: Array<{
     key: string;
     label: string;
+    /** Small second text. */
+    detail?: string | null;
+    title?: string;
     bytes: number;
     color?: string;
     icon?: React.ReactNode;
@@ -221,10 +230,10 @@ function BreakdownColumn({
               const pct = Math.max(2, Math.min(100, Math.round((item.bytes / maxBytes) * 100)));
               const rowContent = (
                 <div className="flex flex-col gap-0.5 w-full">
-                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]" title={item.title}>
                     <span className="flex items-center gap-1.5 min-w-0">
                       {item.icon}
-                      <span className="truncate">{item.label}</span>
+                      <LabelLine text={item.label} second={item.detail} />
                     </span>
                     <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
                       {formatBytes(item.bytes)}
@@ -318,6 +327,8 @@ export function TrafficView({
 
   // Breakdown / Map groups
   const [hostGroups, setHostGroups] = useState<GroupRow[]>([]);
+  const owners = useHostOwners(hostGroups, apps, filterAppId);
+  const lan = useLan(subMode === "breakdown");
   const [portGroups, setPortGroups] = useState<GroupRow[]>([]);
   const [countryGroups, setCountryGroups] = useState<GroupRow[]>([]);
 
@@ -356,14 +367,10 @@ export function TrafficView({
           : "1d";
 
     setWindowBounds({ from, to });
-    if (import.meta.env.DEV && preview) {
-      setUsage(sampleUsage(from, to, resolution, appId));
-      return;
-    }
     setLoading(true);
     try {
       const appParam = appId === "all" ? null : appId;
-      const resp = await invoke<UsageResponse>("get_usage", {
+      const resp = import.meta.env.DEV && preview ? sampleUsage(from, to, resolution, appId) : await invoke<UsageResponse>("get_usage", {
         from,
         to,
         resolution,
@@ -375,12 +382,12 @@ export function TrafficView({
       if (subMode === "breakdown" || subMode === "map") {
         const [hosts, ports, countries] = await Promise.all([
           subMode === "breakdown"
-            ? invoke<GroupRow[]>("get_groups", { by: "host", from, to, appId: appParam }).catch(() => [])
+            ? ask<GroupRow[]>("get_groups", { by: "host", from, to, appId: appParam }).catch(() => [])
             : Promise.resolve([] as GroupRow[]),
           subMode === "breakdown"
-            ? invoke<GroupRow[]>("get_groups", { by: "port", from, to, appId: appParam }).catch(() => [])
+            ? ask<GroupRow[]>("get_groups", { by: "port", from, to, appId: appParam }).catch(() => [])
             : Promise.resolve([] as GroupRow[]),
-          invoke<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
+          ask<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
         ]);
         if (subMode === "breakdown") {
           setHostGroups(hosts);
@@ -427,15 +434,12 @@ export function TrafficView({
     if (subMode !== "usage" || (!connected && !preview)) return;
     const to = Math.floor(Date.now() / 1000);
     const from = to - usageDays * 86400;
-    if (import.meta.env.DEV && preview) {
-      setHistUsage(sampleUsage(from, to, "1d", filterAppId));
-      return;
-    }
     const appParam = filterAppId === "all" ? null : filterAppId;
     Promise.all([
-      invoke<UsageResponse>("get_usage", { from, to, resolution: "1d", appId: appParam }).catch(() => null),
-      invoke<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
-      invoke<GroupRow[]>("get_groups", { by: "asn", from, to, appId: appParam }).catch(() => []),
+      import.meta.env.DEV && preview ? sampleUsage(from, to, "1d", filterAppId)
+        : invoke<UsageResponse>("get_usage", { from, to, resolution: "1d", appId: appParam }).catch(() => null),
+      ask<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
+      ask<GroupRow[]>("get_groups", { by: "asn", from, to, appId: appParam }).catch(() => []),
     ]).then(async ([u, c, n]) => {
       // If 1d rollups haven't populated yet on first day, fall back to last 24h 1h resolution
       const hasDailyPoints = Boolean(u?.series?.some((s) => s.points.length > 0));
@@ -1158,7 +1162,7 @@ export function TrafficView({
 
         {subMode === "breakdown" && (
           <div
-            className="flex-1 min-h-0 grid grid-cols-4 divide-x divide-[var(--glass-border)] overflow-hidden"
+            className="flex-1 min-h-0 grid grid-cols-[4.4fr_5.1fr_5.1fr_4.4fr] xl:grid-cols-4 divide-x divide-[var(--glass-border)] overflow-hidden"
             style={{ borderColor: "var(--glass-border)" }}
           >
             <BreakdownColumn
@@ -1169,24 +1173,34 @@ export function TrafficView({
             <BreakdownColumn
               title="Hosts"
               subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
-              items={hostGroups.map((g) => ({
-                key: g.key,
-                label: g.label,
-                bytes: g.bytes_down + g.bytes_up,
-                color: "var(--accent)",
-                icon: <CountryFlag code={g.country_code} showCode={false} />,
-              }))}
+              items={hostGroups.map((g) => {
+                const host = hostGroupLabel(g.key, owners.get(g.key), lan);
+                return {
+                  key: g.key,
+                  label: host.text,
+                  detail: host.address,
+                  title: `${g.label}\n${host.note}`,
+                  bytes: g.bytes_down + g.bytes_up,
+                  color: "var(--accent)",
+                  icon: <CountryFlag code={g.country_code} showCode={false} />,
+                };
+              })}
               emptyText="No hosts recorded."
             />
             <BreakdownColumn
               title="Traffic Type"
               subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
-              items={portGroups.map((g) => ({
-                key: g.key,
-                label: g.label,
-                bytes: g.bytes_down + g.bytes_up,
-                color: "#F97316",
-              }))}
+              items={portGroups.map((g) => {
+                const port = portLabel(Number(g.key), null, g.label.match(/\((.+)\)/)?.[1]);
+                return {
+                  key: g.key,
+                  label: port.text,
+                  detail: port.port,
+                  title: port.note,
+                  bytes: g.bytes_down + g.bytes_up,
+                  color: "#F97316",
+                };
+              })}
               emptyText="No ports recorded."
             />
             <BreakdownColumn
@@ -1275,8 +1289,8 @@ export function TrafficView({
                 ) : (
                   <ul className="flex flex-col gap-1.5 text-[11px]">
                     {topNetworks.slice(0, usageRows).map((n) => (
-                      <li key={n.key} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{n.label}</span>
+                      <li key={n.key} title={n.label} className="flex items-center justify-between gap-2">
+                        <span className="truncate">{ownerName(n.label) ?? "Local network or unknown owner"}</span>
                         <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
                           {formatBytes(n.bytes_down + n.bytes_up)}
                         </span>

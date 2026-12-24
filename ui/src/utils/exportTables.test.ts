@@ -23,7 +23,7 @@ it("keeps every column in line with its header", () => {
   const table = connectionsTable([row], [{ app_id: 7, exe_path: "C:\\b.exe" } as AppSummary]);
   expect(table.rows[0]).toHaveLength(table.header.length);
   const named = Object.fromEntries(table.header.map((h, i) => [h, table.rows[0][i]]));
-  expect(named).toMatchObject({ "Program file": "C:\\b.exe", Domain: null, "Remote port": 443, Protocol: "TCP", "Uploaded (bytes)": 6 });
+  expect(named).toMatchObject({ "Program file": "C:\\b.exe", Domain: null, "Remote port": 443, Protocol: "TCP", "Uploaded (bytes)": 6, "IP address": "::1", "Shown as": "This PC" });
   const group = { key: "DE", label: "DE", country_code: "DE", bytes_down: 1, bytes_up: 2, connection_count: 3 };
   for (const title of ["Country", "Host"]) {
     const groups = groupsTable(title, [group]);

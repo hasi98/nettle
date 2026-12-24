@@ -14,7 +14,7 @@ import type {
 
 type Args = Record<string, unknown>;
 interface App { name: string; path: string; down: number; up: number; today: number }
-interface Computer { hello: RemoteHello; apps: App[]; rules: RemoteRule[]; limits: RemoteLimit[]; hosts: Array<[app: string, domain: string | null, address: string, country: string | null, port: number, service: string]> }
+interface Computer { hello: RemoteHello; apps: App[]; rules: RemoteRule[]; limits: RemoteLimit[]; hosts: Array<[app: string, domain: string | null, address: string, country: string | null, port: number, service: string, owner?: string]> }
 
 const options = new URLSearchParams(location.search);
 const now = () => Math.floor(Date.now() / 1000);
@@ -47,10 +47,10 @@ const linux: Computer = {
     { app_name: "nc.openbsd", exe_path: "/usr/bin/nc.openbsd", direction, action: "block", expires_at: null, enabled: true })),
   limits: [{ app: "restic", exe_path: "/usr/bin/restic", download_bps: null, upload_bps: 500 * KB }],
   hosts: [
-    ["nginx", "crawler.example.net", "198.51.100.24", "US", 443, "https"], ["nginx", null, "203.0.113.77", "LK", 443, "https"],
+    ["nginx", "crawler.example.net", "198.51.100.24", "US", 443, "https"], ["nginx", null, "203.0.113.77", "LK", 443, "https", "Example Telecom (Pvt) Ltd."],
     ["nginx", "monitor.example.org", "203.0.113.12", "DE", 443, "https"], ["node", "api.payments.example.com", "198.51.100.140", "IE", 443, "https"],
     ["postgres", "replica.atlas.example.com", "192.0.2.45", null, 5432, "postgresql"], ["restic", "eu-central.storage.example.com", "198.51.100.61", "DE", 443, "https"],
-    ["sshd", null, "2001:db8:85a3::8a2e:370:7334", "NL", 51822, ""], ["certbot", "acme.example.org", "203.0.113.200", "US", 443, "https"],
+    ["sshd", null, "2001:db8:85a3::8a2e:370:7334", "NL", 51822, "", "EXAMPLE-HOSTING-AS"], ["node", null, "10.0.4.12", null, 6379, "redis"], ["certbot", "acme.example.org", "203.0.113.200", "US", 443, "https"],
   ],
 };
 const windows: Computer = {
@@ -175,10 +175,10 @@ function answerRequest(id: string, ask: Args): unknown {
     case "connections":
       return {
         connections: Array.from({ length: 40 }, (_, i): RemoteConnection => {
-          const [name, domain, address, country, port, service] = computer.hosts[i % computer.hosts.length];
+          const [name, domain, address, country, port, service, owner] = computer.hosts[i % computer.hosts.length];
           return {
             app: name, proto: port === 123 ? "udp" : "tcp", remote_addr: address, remote_port: port, domain, domain_source: domain ? (i % 3 ? "dns-query" : "reverse-dns") : null,
-            country, organization: null, service: service || null, first_seen: now() - 4000 - i * 60, last_seen: now() - i * 47,
+            country, organization: owner ?? null, service: service || null, first_seen: now() - 4000 - i * 60, last_seen: now() - i * 47,
             bytes_down: Math.round(9.1 * MB / (i + 1)), bytes_up: Math.round(2.3 * MB / (i + 2)),
           };
         }),

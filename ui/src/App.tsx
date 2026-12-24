@@ -23,6 +23,8 @@ import { useWindowVisibility } from "./utils/useWindowVisibility";
 import { reportOpening } from "./utils/openingTiming";
 import { initialTheme, resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
+import { preview } from "./utils/ask";
+import { sampleApps } from "./sampleTraffic";
 import { TopBar, type NavTab } from "./components/TopBar";
 import { InstalledServiceNotice } from "./components/InstalledServiceNotice";
 import { WorkspaceBoundary, WorkspaceError, WorkspaceLoading } from "./components/WorkspaceLoading";
@@ -38,7 +40,6 @@ import type { SettingsSection } from "./components/SettingsModal";
 const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
 const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
 
-const preview = import.meta.env.DEV && !isTauri() && new URLSearchParams(location.search).has("preview");
 
 export function App() {
   return <AppContent />;
@@ -85,7 +86,7 @@ function MainApp() {
     if (connState.kind === "connected") setStartError("");
   }, [connState.kind]);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
-  const [apps, setApps] = useState<AppSummary[]>([]);
+  const [apps, setApps] = useState<AppSummary[]>(import.meta.env.DEV && preview ? sampleApps : []);
   const [appsLoad, setAppsLoad] = useState<"loading" | "ready" | "error">(preview ? "ready" : "loading");
   const [alertsLoad, setAlertsLoad] = useState<"loading" | "ready" | "error">("loading");
   const [firewallLoad, setFirewallLoad] = useState<"loading" | "ready" | "error">(preview ? "ready" : "loading");
