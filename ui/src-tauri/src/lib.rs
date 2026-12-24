@@ -6,6 +6,7 @@ mod icons;
 mod opening;
 #[cfg(feature = "reopen-probe")]
 mod opening_probe;
+mod report;
 mod service_client;
 #[cfg(feature = "devices-preview")]
 mod device_preview;
@@ -780,6 +781,7 @@ pub fn run() {
             opening::opening_milestone,
             export::export_csv,
             export::show_export,
+            report::problem_report,
             get_speed_limits,
             set_speed_limit,
             get_speed_group_related,
