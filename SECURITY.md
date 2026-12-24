@@ -16,6 +16,7 @@ Include:
 - Bypassing `127.0.0.1` binding, `Host`/`Origin` checks, or bearer token verification on the local API
 - Bypassing protected-process / loopback / DNS / DHCP firewall safeguards
 - SQLite injection, path traversal, or unsafe file/registry permissions in `%ProgramData%\Nettle`
+- Remote control: connecting without being paired, changing anything with view-only access, guessing or reusing a pairing code, bypassing the SSH host key check, or a remote computer running code on the other side
 
 ### Out of Scope
 - Attacks by malware already executing with Administrator / `SYSTEM` privileges
