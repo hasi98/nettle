@@ -35,6 +35,8 @@ Both PCs need Nettle 1.2 or newer.
 
 Remote control works while Nettle is open or in the tray on both PCs. You can change or remove a paired PC at any time under **This PC**; it takes effect at once.
 
+To stop the person at the other PC from undoing your changes, [lock it](lock.md).
+
 ## What the other side can do
 
 | | View only | Allow changes |
