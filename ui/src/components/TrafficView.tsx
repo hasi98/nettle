@@ -16,9 +16,11 @@ import {
   resolutionToSeconds,
   type TimeRangeKey,
 } from "../utils/format";
+import { usageTable } from "../utils/exportTables";
 import { useRowsThatFit } from "../utils/useRowsThatFit";
 import { AppIcon } from "./AppIcon";
 import { CountryFlag, countryDisplayName } from "./CountryFlag";
+import { ExportButton } from "./ExportButton";
 
 type SubMode = "graph" | "breakdown" | "map" | "usage";
 type UsageDays = 7 | 30 | 90;
@@ -1132,6 +1134,11 @@ export function TrafficView({
               ))}
             </select>
           )}
+          <ExportButton
+            kind="usage"
+            table={() => usageTable((subMode === "usage" ? histUsage : usage)!)}
+            disabled={!(subMode === "usage" ? histUsage : usage)?.series.some(s => s.points.length > 0)}
+          />
         </div>
       </div>
 

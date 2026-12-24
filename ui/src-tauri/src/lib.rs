@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod demo;
+mod export;
 mod icons;
 mod opening;
 #[cfg(feature = "reopen-probe")]
@@ -777,6 +778,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             opening::opening_shell_ready,
             opening::opening_milestone,
+            export::export_csv,
+            export::show_export,
             get_speed_limits,
             set_speed_limit,
             get_speed_group_related,

@@ -5,7 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import type { AppSummary, ConnectionRow, GroupRow } from "../types";
 import { formatBytes, formatDateTime } from "../utils/format";
 import { CountryFlag } from "./CountryFlag";
+import { ExportButton } from "./ExportButton";
 import { connectionTargetKey } from "../utils/connectionTargets";
+import { connectionsTable, groupsTable } from "../utils/exportTables";
 import { useWindowVisibility } from "../utils/useWindowVisibility";
 
 interface GlobalConnRow extends ConnectionRow {
@@ -220,6 +222,13 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
               </button>
             ))}
           </div>
+          <ExportButton
+            kind="connections"
+            table={() => groupMode === "app"
+              ? connectionsTable(filtered, apps)
+              : groupsTable(GROUP_MODES.find(g => g.key === groupMode)!.label, groups)}
+            disabled={(groupMode === "app" ? filtered : groups).length === 0}
+          />
         </div>
       </div>
 
