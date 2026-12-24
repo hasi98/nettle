@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { AppSummary, ConnectionRow, GroupRow, UsageResponse } from "../types";
+import { hostLabel, type Lan } from "./hostLabel";
 
 export interface ExportTable {
   header: string[];
@@ -24,14 +25,14 @@ export function usageTable(usage: UsageResponse): ExportTable {
   };
 }
 
-export function connectionsTable(rows: Array<ConnectionRow & { appName: string }>, apps: AppSummary[]): ExportTable {
+export function connectionsTable(rows: Array<ConnectionRow & { appName: string }>, apps: AppSummary[], lan?: Lan | null): ExportTable {
   const paths = new Map(apps.map(a => [a.app_id, a.exe_path]));
   return {
     header: ["Application", "Program file", "Domain", "Domain is a guess", "IP address", "Country", "Network", "AS number", "Service",
-      "Remote port", "Protocol", "Direction", "First seen (local time)", "Last seen (local time)", "Downloaded (bytes)", "Uploaded (bytes)"],
+      "Remote port", "Protocol", "Direction", "First seen (local time)", "Last seen (local time)", "Downloaded (bytes)", "Uploaded (bytes)", "Shown as"],
     rows: rows.map(c => [c.appName, paths.get(c.app_id) ?? null, c.domain, c.domain ? (c.domain_is_hint ? "yes" : "no") : null,
       c.remote_addr, c.country_code, c.asn_org, c.asn, c.service, c.remote_port, c.proto.toUpperCase(), c.direction,
-      localTime(c.first_seen), localTime(c.last_seen), Math.round(c.bytes_down), Math.round(c.bytes_up)]),
+      localTime(c.first_seen), localTime(c.last_seen), Math.round(c.bytes_down), Math.round(c.bytes_up), hostLabel(c, lan).text]),
   };
 }
 

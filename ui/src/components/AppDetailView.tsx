@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "../charts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppDomainRow, AppSummary, ConnectionRow, UsageResponse } from "../types";
 import { formatBytes, formatDateTime, formatTimestamp } from "../utils/format";
+import { ask, preview } from "../utils/ask";
+import { useLan } from "../utils/devices";
+import { hostLabel, LIKELY_NOTE, ownerName } from "../utils/hostLabel";
+import { portLabel } from "../utils/portLabel";
+import { sampleUsage } from "../sampleTraffic";
 import { AppIcon } from "./AppIcon";
+import { HostText } from "./ConnectionDetails";
 import { CountryFlag } from "./CountryFlag";
 
 export function AppDetailView({
@@ -22,6 +27,7 @@ export function AppDetailView({
   const [domains, setDomains] = useState<AppDomainRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [subTab, setSubTab] = useState<"connections" | "domains">("connections");
+  const lan = useLan();
 
   const chartEl = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
@@ -33,17 +39,17 @@ export function AppDetailView({
 
     setLoading(true);
     Promise.all([
-      invoke<UsageResponse>("get_usage", {
+      import.meta.env.DEV && preview ? sampleUsage(from, to, "1m", app.app_id) : ask<UsageResponse>("get_usage", {
         from,
         to,
         resolution: "1m",
         appId: app.app_id,
       }).catch(() => null),
-      invoke<ConnectionRow[]>("get_connections", {
+      ask<ConnectionRow[]>("get_connections", {
         appId: app.app_id,
         day: null,
       }).catch(() => []),
-      invoke<AppDomainRow[]>("get_app_domains", {
+      ask<AppDomainRow[]>("get_app_domains", {
         appId: app.app_id,
         day: null,
       }).catch(() => []),
@@ -206,10 +212,10 @@ export function AppDetailView({
           <table className="w-full table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                <th className="w-[30%] max-[961px]:w-[29%] xl:w-auto px-3.5 py-2">Host / IP</th>
+                <th className="w-[30%] max-[961px]:w-[29%] xl:w-auto px-3.5 py-2">Connected to</th>
                 <th className="w-[10%] xl:w-[100px] px-2 py-2">Country</th>
-                <th className="w-[24%] max-[961px]:w-[22%] xl:w-[27%] px-2.5 py-2">Network</th>
-                <th className="w-[17%] max-[961px]:w-[18%] xl:w-[210px] px-2 py-2">Service / Port</th>
+                <th className="w-[18%] xl:w-[27%] px-2.5 py-2">Network</th>
+                <th className="w-[23%] max-[961px]:w-[22%] xl:w-[240px] px-2 py-2">Used for</th>
                 <th className="w-[9%] max-[961px]:w-[8%] xl:w-[80px] px-2 py-2">Dir</th>
                 <th className="w-[10%] max-[961px]:w-[13%] xl:w-[120px] px-3.5 py-2 text-right">Bytes</th>
               </tr>
@@ -222,33 +228,31 @@ export function AppDetailView({
                   </td>
                 </tr>
               ) : (
-                connections.map((c) => (
-                  <tr key={c.id} className="border-b last:border-b-0 row-hover" style={{ borderColor: "var(--glass-border)" }}>
-                    <td className="px-3.5 py-1.5 text-[11px] truncate" title={c.remote_addr}>
-                      <span>{c.domain ?? c.remote_addr}</span>
-                      {c.domain_is_hint && (
-                        <span className="ml-1 px-1 rounded text-[9px] glass-subtle">hint</span>
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
-                      <CountryFlag code={c.country_code} />
-                    </td>
-                    <td className="px-2.5 py-1.5 text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
-                      {c.asn_org ?? "unknown"}
-                    </td>
-                    <td className="px-2 py-1.5 text-[11px] tabular-nums truncate">
-                      {c.likely_encrypted && <span className="mr-1" title="Usually encrypted">🔒</span>}
-                      {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}{" "}
-                      <span className="text-[9px] uppercase" style={{ color: "var(--text-secondary)" }}>
-                        {c.proto}
-                      </span>
-                    </td>
-                    <td className="px-2 py-1.5 text-[11px] uppercase">{c.direction}</td>
-                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right whitespace-nowrap">
-                      {formatBytes(c.bytes_down + c.bytes_up)}
-                    </td>
-                  </tr>
-                ))
+                connections.map((c) => {
+                  const host = hostLabel(c, lan);
+                  const port = portLabel(c.remote_port, c.proto, c.service);
+                  const owner = ownerName(c.asn_org) ?? (host.kind === "local" ? "Local network" : "Unknown");
+                  return (
+                    <tr key={c.id} className="border-b last:border-b-0 row-hover" style={{ borderColor: "var(--glass-border)" }}>
+                      <td className="px-3.5 py-1.5 text-[11px]" title={`${c.remote_addr}\n${host.note}`}>
+                        <span className="flex items-center gap-1.5 min-w-0"><HostText label={host} /></span>
+                      </td>
+                      <td className="px-2 py-1.5 whitespace-nowrap">
+                        <CountryFlag code={c.country_code} none={host.kind === "local" ? "local" : undefined} />
+                      </td>
+                      <td className="px-2.5 py-1.5 text-[11px] truncate" title={c.asn_org ?? owner} style={{ color: "var(--text-secondary)" }}>
+                        {owner}
+                      </td>
+                      <td className="px-2 py-1.5 text-[11px] tabular-nums truncate" title={port.note}>
+                        {port.text} <span className="quiet">{port.port} {c.proto.toUpperCase()}</span>
+                      </td>
+                      <td className="px-2 py-1.5 text-[11px] uppercase" title={c.direction === "in" ? "Data this PC received" : "Data this PC sent"}>{c.direction}</td>
+                      <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right whitespace-nowrap">
+                        {formatBytes(c.bytes_down + c.bytes_up)}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -276,8 +280,8 @@ export function AppDetailView({
                     <td className="px-2.5 py-1.5">
                       <CountryFlag code={d.country_code} />
                     </td>
-                    <td className="px-2.5 py-1.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      {d.domain_source}
+                    <td className="px-2.5 py-1.5 text-[11px]" title={d.domain_source === "reverse-dns" ? LIKELY_NOTE : undefined} style={{ color: "var(--text-secondary)" }}>
+                      {{ "dns-query": "Name lookup", "reverse-dns": "Likely, from the address" }[d.domain_source] ?? d.domain_source}
                     </td>
                     <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right whitespace-nowrap">
                       {formatBytes(d.bytes_down + d.bytes_up)}
