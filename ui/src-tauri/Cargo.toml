@@ -23,27 +23,37 @@ nettle-service = { path = "../../crates/nettle-service", optional = true }
 nettle-core = { path = "../../crates/nettle-core", optional = true }
 base64 = "0.22"
 futures-util = "0.3"
+getrandom = "0.4"
+hmac = "0.12"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+iroh-mdns-address-lookup = "0.6"
 png = "0.18"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+spake2 = "0.4"
 tempfile = "3"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "process", "sync"] }
 tokio-tungstenite = "0.29"
 webview2-com = "0.39"
 window-vibrancy = "0.8"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
     "Win32_System_Registry",
+    "Win32_System_Time",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 codegen-units = 1

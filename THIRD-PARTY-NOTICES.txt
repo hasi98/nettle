@@ -52,7 +52,12 @@ WinDivert 2.2.2-A (Windows x64 DLL and signed driver)
 3. Rust Crates (Desktop UI / Tauri)
 -----------------------------------
 - base64 (0.22.1) — MIT OR Apache-2.0
+- getrandom (0.4.3) — MIT OR Apache-2.0
+- hmac (0.12.1) — MIT OR Apache-2.0
+- iroh (1.7.0) — MIT OR Apache-2.0
+- iroh-mdns-address-lookup (0.6.1) — MIT OR Apache-2.0
 - png (0.18.1) — MIT OR Apache-2.0
+- spake2 (0.4.0) — MIT OR Apache-2.0
 - tauri (2.13.0) — Apache-2.0 OR MIT
 - tauri-plugin-autostart (2.7.0) — Apache-2.0 OR MIT
 - tauri-plugin-notification (2.8.1) — Apache-2.0 OR MIT

@@ -458,6 +458,19 @@ impl NettleClient {
         path: &str,
         body: Option<&B>,
     ) -> Result<T, String> {
+        self.send(method, path, body)
+            .await?
+            .json::<T>()
+            .await
+            .map_err(|e| format!("Invalid response from service: {e}"))
+    }
+
+    async fn send<B: Serialize>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<reqwest::Response, String> {
         let token = read_api_token().map_err(TokenError::into_user_message)?;
         let url = format!("http://127.0.0.1:{}{}", self.port, path);
         let mut req = self
@@ -482,9 +495,21 @@ impl NettleClient {
             }
             return Err(format!("Service returned {status}: {text}"));
         }
-        resp.json::<T>()
-            .await
-            .map_err(|e| format!("Invalid response from service: {e}"))
+        Ok(resp)
+    }
+
+    /// Lets this app receive connections through Windows Firewall. Services before 1.2 cannot do this.
+    pub async fn set_remote_access(&self, enabled: bool) -> Result<(), String> {
+        if demo::is_demo_mode() { return Ok(()); }
+        let body = serde_json::json!({ "enabled": enabled });
+        self.send(reqwest::Method::PUT, "/v1/remote-access", Some(&body)).await.map(|_| ())
+    }
+
+    /// Bits of the active Windows network types: 1 domain, 2 private, 4 public.
+    pub async fn get_network_types(&self) -> Option<i64> {
+        if demo::is_demo_mode() { return None; }
+        let status: serde_json::Value = self.get_json("/v1/firewall/status").await.ok()?;
+        status["current_profiles"].as_i64()
     }
 
     pub async fn get_alerts(
