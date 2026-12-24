@@ -5,13 +5,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
 import { NettleLogo } from "./NettleLogo";
 
-export type NavTab = "traffic" | "protect" | "connections" | "devices" | "alerts";
+export type NavTab = "traffic" | "protect" | "connections" | "devices" | "remote" | "alerts";
 
 const NAV_TABS: Array<{ id: NavTab; label: string }> = [
   { id: "traffic", label: "Traffic" },
   { id: "protect", label: "Firewall" },
   { id: "connections", label: "Connections" },
   { id: "devices", label: "Devices" },
+  { id: "remote", label: "Remote" },
   { id: "alerts", label: "Alerts" },
 ];
 
@@ -43,6 +44,12 @@ function TabIcon({ id }: { id: NavTab }) {
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
           <rect x="3" y="4" width="14" height="11" rx="2" /><path d="M7 19h7M10 15v4" />
           <rect x="17" y="10" width="5" height="11" rx="1" />
+        </svg>
+      );
+    case "remote":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4M10.5 7.5L8 10l2.5 2.5M13.5 7.5L16 10l-2.5 2.5" />
         </svg>
       );
     case "alerts":

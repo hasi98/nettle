@@ -31,6 +31,8 @@ const AppDetailView = lazy(() => import("./components/AppDetailView").then(m => 
 const ConnectionsView = lazy(() => import("./components/ConnectionsView").then(m => ({ default: m.ConnectionsView })));
 const AlertsView = lazy(() => import("./components/AlertsView").then(m => ({ default: m.AlertsView })));
 const DevicesView = lazy(() => import("./components/DevicesView").then(m => ({ default: m.DevicesView })));
+const RemoteView = lazy(() => import("./components/remote/RemoteView").then(m => ({ default: m.RemoteView })));
+const PairRequest = lazy(() => import("./components/remote/PairRequest").then(m => ({ default: m.PairRequest })));
 import type { SettingsSection } from "./components/SettingsModal";
 const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
 const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
@@ -468,12 +470,13 @@ function MainApp() {
         <main data-view={activeTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {activeTab !== "traffic" && !selectedApp && (
             <div className="section-heading">
-                <h1>{{protect: "Firewall", connections: "Connections", devices: "Devices", alerts: "Alerts"}[activeTab]}</h1>
-                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : "Review changes in network activity"}</span>
+                <h1>{{protect: "Firewall", connections: "Connections", devices: "Devices", remote: "Remote", alerts: "Alerts"}[activeTab]}</h1>
+                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : activeTab === "remote" ? "Other computers running Nettle" : "Review changes in network activity"}</span>
             </div>
           )}
           <WorkspaceBoundary key={activeTab}><Suspense fallback={<WorkspaceLoading tab={activeTab} />}>
           {activeTab === "devices" && <DevicesView paused={paused} />}
+          {activeTab === "remote" && <RemoteView paused={paused} themeKey={themeKey} />}
           {activeTab === "traffic" &&
             (selectedApp ? (
               <AppDetailView
@@ -551,6 +554,7 @@ function MainApp() {
         </main>
       </div>
 
+      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /></Suspense>}
       {settingsOpen && <Suspense fallback={null}><SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}
