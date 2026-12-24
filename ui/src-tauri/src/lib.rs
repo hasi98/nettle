@@ -5,6 +5,7 @@ mod icons;
 mod opening;
 #[cfg(feature = "reopen-probe")]
 mod opening_probe;
+mod remote;
 mod service_client;
 #[cfg(feature = "devices-preview")]
 mod device_preview;
@@ -684,6 +685,12 @@ pub fn run() {
             window_active: Arc::clone(&window_active),
         })
         .manage(SettingsWindowState::default())
+        .manage(remote::Remote::new(
+            settings::settings_file_path().with_file_name(""),
+            &std::env::var("COMPUTERNAME").unwrap_or_default(),
+            Arc::new(NettleClient::new()),
+            remote::Options::default(),
+        ))
         .setup(move |app| {
             let initial = load_settings();
             let start_hidden = std::env::args().any(|a| a == "--hidden");
@@ -715,6 +722,11 @@ pub fn run() {
             }
             spawn_live_ws_loop(app.handle().clone(), paused_setup, active_setup);
             spawn_alerts_ws_loop(app.handle().clone());
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let remote = handle.state::<Arc<remote::Remote>>().inner().clone();
+                remote.start(Box::new(move |event, payload| { let _ = handle.emit(event, payload); })).await;
+            });
             #[cfg(feature = "reopen-probe")]
             opening_probe::start(app.handle().clone());
             Ok(())
@@ -736,6 +748,11 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let client = handle.state::<NettleClient>();
                             let _ = client.record_ui_seen(true).await;
+                        });
+                        // Nobody looks at the other devices now. PCs that look at this one stay connected.
+                        let remote = window.app_handle().state::<Arc<remote::Remote>>().inner().clone();
+                        tauri::async_runtime::spawn(async move {
+                            remote.disconnect_all().await;
                         });
                     }
                     WindowEvent::Focused(true) => {
@@ -828,15 +845,37 @@ pub fn run() {
             open_alert_from_toast,
             check_for_updates,
             download_and_install_update,
+            remote::commands::remote_list,
+            remote::commands::remote_add_server,
+            remote::commands::remote_update_server,
+            remote::commands::remote_rename,
+            remote::commands::remote_remove,
+            remote::commands::remote_connect,
+            remote::commands::remote_disconnect,
+            remote::commands::remote_request,
+            remote::commands::remote_host_keys,
+            remote::commands::remote_trust_host,
+            remote::commands::remote_find_pcs,
+            remote::commands::remote_pair,
+            remote::commands::remote_host_status,
+            remote::commands::remote_host_enable,
+            remote::commands::remote_host_start_pairing,
+            remote::commands::remote_host_stop_pairing,
+            remote::commands::remote_host_answer,
+            remote::commands::remote_host_set_access,
+            remote::commands::remote_host_forget,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
-                if code.is_none() {
-                    api.prevent_exit();
-                }
+        .run(|app, event| match event {
+            // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
+            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            tauri::RunEvent::Exit => {
+                let remote = app.state::<Arc<remote::Remote>>().inner().clone();
+                tauri::async_runtime::block_on(async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), remote.stop()).await;
+                });
             }
+            _ => {}
         });
 }
