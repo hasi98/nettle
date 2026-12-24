@@ -123,6 +123,11 @@ impl DnsMap {
         self.entries.get(&ip)
     }
 
+    /// Like `lookup`, without tidying up.
+    pub fn peek(&self, ip: IpAddr, now: i64) -> Option<&DnsEntry> {
+        self.entries.get(&ip).filter(|e| e.expires_at > now)
+    }
+
     pub fn prune_expired(&mut self, now: i64) -> usize {
         let before = self.entries.len();
         self.entries.retain(|_, e| e.expires_at > now);

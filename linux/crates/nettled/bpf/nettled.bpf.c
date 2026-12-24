@@ -29,17 +29,26 @@ struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode { unsigned long i_ino; __u32 i_generation; struct super_block *i_sb; } __attribute__((preserve_access_index));
 struct file { struct inode *f_inode; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
-struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
+struct kernfs_node { __u64 id; } __attribute__((preserve_access_index));
+struct cgroup { struct kernfs_node *kn; } __attribute__((preserve_access_index));
+struct css_set { struct cgroup *dfl_cgrp; } __attribute__((preserve_access_index));
+struct task_struct { struct mm_struct *mm; struct css_set *cgroups; } __attribute__((preserve_access_index));
 struct sock;
 struct socket { struct sock *sk; } __attribute__((preserve_access_index));
 
 // The generation tells a new file apart from a deleted one whose inode number was reused.
 struct app { __u64 ino; __u32 dev; __u32 gen; };
-struct owner { struct app app; __u32 opened; __u32 pad; };
+// The control group tells services and containers apart.
+struct owner { struct app app; __u32 opened; __u32 uid; __u64 cgroup; __u32 pid; __u32 pad; };
 // Rates are bytes per second; 0 means unlimited. Executables with the same bucket share a limit.
 struct rule { __u64 rx_rate, tx_rate; __u32 bucket; __u16 block_in, block_out; };
 struct bucket { struct bpf_spin_lock lock; __u32 pad; __u64 due; };
-struct flow { struct app app; __u8 remote[16]; __u16 port; __u8 proto; __u8 family; __u32 pad; };
+// `port` is the one that says what the connection is for: the other computer's when this one
+// connected, and this computer's when it was contacted.
+struct flow {
+	struct app app; __u8 remote[16]; __u16 port; __u8 proto; __u8 family; __u32 uid;
+	__u64 cgroup; __u32 pid; __u32 incoming;
+};
 struct bytes { __u64 rx, tx; };
 struct app_event { struct app app; __u32 pid; char comm[16]; __u32 pad; };
 struct dns_event { __u32 len; __u8 data[DNS_MAX]; };
@@ -126,6 +135,16 @@ static __always_inline int current_app(struct app *app)
 	return 1;
 }
 
+static __always_inline void set_owner(struct owner *owner, struct app *app)
+{
+	struct task_struct *task = (void *)bpf_get_current_task();
+
+	owner->app = *app;
+	owner->uid = bpf_get_current_uid_gid();
+	owner->pid = bpf_get_current_pid_tgid() >> 32;
+	owner->cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp, kn, id);
+}
+
 SEC("cgroup/sock_create")
 int tag_socket(struct bpf_sock *ctx)
 {
@@ -136,19 +155,20 @@ int tag_socket(struct bpf_sock *ctx)
 		return 1;
 	owner = bpf_sk_storage_get(&owners, ctx, 0, BPF_SK_STORAGE_GET_F_CREATE);
 	if (owner) {
-		owner->app = app;
+		set_owner(owner, &app);
 		owner->opened = UNKNOWN;
 	}
 	return 1;
 }
 
 // An accepted connection starts with the tag of whoever opened the listening socket. That can be
-// another program: systemd opens port 22 and hands it to sshd. Credit the one that accepts.
+// another program: systemd opens port 22 and hands it to sshd. Credit the one that accepts, also
+// for what arrives on the listening socket from now on.
 // Optional, because some kernels do not support this kind of program.
 SEC("fexit/inet_accept")
 int on_accept(__u64 *ctx)
 {
-	struct socket *accepted = (void *)ctx[1];
+	struct socket *listening = (void *)ctx[0], *accepted = (void *)ctx[1];
 	struct sock *sk = accepted->sk;
 	struct owner *owner;
 	struct app app = {};
@@ -157,7 +177,31 @@ int on_accept(__u64 *ctx)
 		return 0;
 	owner = bpf_sk_storage_get(&owners, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
 	if (owner)
-		owner->app = app;
+		set_owner(owner, &app);
+	sk = listening->sk;
+	if (!sk)
+		return 0;
+	owner = bpf_sk_storage_get(&owners, sk, 0, 0);
+	if (owner)
+		set_owner(owner, &app);
+	return 0;
+}
+
+// Multipath TCP, which Go servers use by default, sends through a TCP socket that the kernel makes
+// itself, without calling tag_socket. This runs while that socket is set up for the program.
+// Optional, like on_accept.
+SEC("fexit/subflow_ulp_init")
+int on_mptcp(__u64 *ctx)
+{
+	struct sock *sk = (void *)ctx[0];
+	struct owner *owner;
+	struct app app = {};
+
+	if (!sk || !current_app(&app))
+		return 0;
+	owner = bpf_sk_storage_get(&owners, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (owner)
+		set_owner(owner, &app);
 	return 0;
 }
 
@@ -288,7 +332,7 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	struct flow flow = {};
 	struct owner *owner;
 	__u32 zero = 0, offset;
-	__u16 ports[2] = {};
+	__u16 ports[2] = {}, local, remote;
 	int first_fragment = 1, verdict;
 	__u64 *missed;
 
@@ -329,14 +373,21 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	}
 	if (flow.proto != IPPROTO_TCP && flow.proto != IPPROTO_UDP)
 		return 1;
-	if (first_fragment && !bpf_skb_load_bytes(skb, offset, ports, sizeof(ports)))
-		flow.port = bpf_ntohs(egress ? ports[1] : ports[0]);
-	if (!egress && flow.proto == IPPROTO_UDP && flow.port == 53)
+	if (first_fragment)
+		bpf_skb_load_bytes(skb, offset, ports, sizeof(ports));
+	local = bpf_ntohs(egress ? ports[0] : ports[1]);
+	remote = bpf_ntohs(egress ? ports[1] : ports[0]);
+	if (!egress && flow.proto == IPPROTO_UDP && remote == 53)
 		copy_dns(skb, offset + 8);
 
 	verdict = allowed(skb, sk->state, owner, egress, flow.proto == IPPROTO_TCP);
 	if (verdict != 1)
 		return verdict;
+	flow.incoming = owner->opened != OUTGOING;
+	flow.port = flow.incoming ? local : remote;
+	flow.uid = owner->uid;
+	flow.pid = owner->pid;
+	flow.cgroup = owner->cgroup;
 
 	total = bpf_map_lookup_elem(&flows, &flow);
 	if (!total) {

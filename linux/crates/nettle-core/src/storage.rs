@@ -1815,8 +1815,8 @@ impl Database {
                 "MAX(h.country_code)",
             ),
             GroupBy::Port => (
-                "CAST(c.remote_port AS TEXT)",
-                "CAST(c.remote_port AS TEXT)",
+                "CASE WHEN c.direction LIKE 'served%' THEN 'in:' ELSE '' END || c.remote_port",
+                "CASE WHEN c.direction LIKE 'served%' THEN 'in:' ELSE '' END || c.remote_port",
                 "NULL",
             ),
             GroupBy::Protocol => ("c.proto", "UPPER(c.proto)", "NULL"),
@@ -1847,12 +1847,12 @@ impl Database {
             let key: String = row.get(0)?;
             let mut label: String = row.get(1)?;
             if by == GroupBy::Port {
-                if let Ok(port_num) = key.parse::<u16>() {
-                    if let Some(svc) = lookup_port("tcp", port_num)
-                        .service
-                        .or_else(|| lookup_port("udp", port_num).service)
-                    {
-                        label = format!("{port_num} ({svc})");
+                let incoming = key.strip_prefix("in:");
+                if let Ok(port_num) = incoming.unwrap_or(&key).parse::<u16>() {
+                    let service = lookup_port("tcp", port_num).service.or_else(|| lookup_port("udp", port_num).service);
+                    label = service.map_or_else(|| port_num.to_string(), |svc| format!("{port_num} ({svc})"));
+                    if incoming.is_some() {
+                        label.push_str(", incoming");
                     }
                 }
             }
@@ -2749,6 +2749,7 @@ impl Database {
                  WHERE c.app_id = ?1
                    AND c.day_ts = ?2
                    AND c.remote_addr <> 'other'
+                   AND c.direction NOT LIKE 'served%'
                    AND COALESCE(c.domain, h.domain) IS NULL
                    AND NOT EXISTS (
                        SELECT 1 FROM connections prev

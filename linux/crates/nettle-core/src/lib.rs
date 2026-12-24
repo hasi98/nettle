@@ -18,3 +18,4 @@ pub mod ports;
 pub mod rdns;
 pub mod ring_buffer;
 pub mod storage;
+pub mod usage_labels;

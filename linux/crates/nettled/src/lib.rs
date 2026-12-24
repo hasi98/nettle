@@ -2,6 +2,7 @@
 
 //! Nettle's privileged Linux service.
 
+pub mod alerts;
 pub mod api;
 pub mod capture;
 pub mod check;
@@ -10,11 +11,16 @@ pub mod devices;
 pub mod dns_packet;
 pub mod enforce;
 pub mod lan;
+pub mod live;
+pub mod metrics;
+pub mod plan;
+pub mod ports;
 pub mod rules;
 pub mod service;
 pub mod speed_engine;
 pub mod speed_limits;
 pub mod speed_primitives;
+pub mod who;
 
 pub fn now_utc_secs() -> i64 {
     std::time::SystemTime::now()

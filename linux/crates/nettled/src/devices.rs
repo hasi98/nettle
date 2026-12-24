@@ -1,409 +1,369 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Coordinates local discovery independently of traffic capture.
-use crate::{
-    device_mdns,
-    lan::{self, LanNetwork},
-};
-use nettle_core::storage::{
-    AlertRow, Database, DeviceObservation, DevicePreferences, DeviceRecord,
-};
-use serde::Serialize;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    time::{Duration, Instant},
-};
-use tokio::sync::broadcast;
 
-#[derive(Clone, Serialize, Default)]
-pub struct ScanStatus {
-    pub phase: String,
-    pub completed: usize,
-    pub total: usize,
-    pub error: Option<String>,
+//! Devices on the local network: scans, names, and automatic scans of the watched network.
+
+use std::net::Ipv4Addr;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use nettle_core::storage::{Database, DeviceObservation, DeviceRecord};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::device_mdns;
+use crate::lan::{self, Lan};
+use crate::now_utc_secs;
+
+/// Describes the last scanned network, whose id is the selected one.
+const NETWORK_KEY: &str = "device_network";
+/// How soon to look again for a watched network that is not connected.
+const RETRY: Duration = Duration::from_secs(60);
+const AWAY: &str = "The watched network is not connected.";
+const NOT_SCANNED: &str = "Scan your network first with `nettle devices --scan`.";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Network {
+    /// Made from the router's MAC address, because many networks use the same range.
+    id: String,
+    interface: String,
+    range: String,
+    router: Option<Ipv4Addr>,
+    router_mac: Option<String>,
 }
-#[derive(Clone, Serialize)]
-pub struct DeviceSnapshot {
-    pub networks: Vec<LanNetwork>,
-    pub selected: Option<String>,
-    pub preferences: DevicePreferences,
-    pub scan: ScanStatus,
-    pub records: Vec<DeviceRecord>,
-    pub observations: Vec<DeviceObservation>,
-    pub manufacturers: HashMap<String, String>,
+
+impl Network {
+    fn new(lan: &Lan, router_mac: Option<String>) -> Self {
+        Self {
+            id: router_mac
+                .as_ref()
+                .map_or_else(|| format!("{} {}", lan.interface, lan.range()), |mac| format!("router {mac}")),
+            interface: lan.interface.clone(),
+            range: lan.range(),
+            router: lan.gateway,
+            router_mac,
+        }
+    }
+
+    /// Whether `lan` can be this network, judged without sending anything.
+    fn may_be(&self, lan: &Lan) -> bool {
+        self.range == lan.range() && self.router == lan.gateway
+    }
+
+    fn is_router(&self, device: &DeviceRecord) -> bool {
+        self.router_mac.is_some() && self.router_mac == device.mac
+    }
+
+    /// The address used last, or empty. A router can answer for others, so its own address is
+    /// known better.
+    fn address(&self, device: &DeviceRecord) -> String {
+        self.router
+            .filter(|_| self.is_router(device))
+            .map(|ip| ip.to_string())
+            .or_else(|| device.addresses.first().cloned())
+            .unwrap_or_default()
+    }
 }
+
 #[derive(Default)]
 struct State {
-    selected: Option<String>,
-    opened: HashSet<String>,
-    networks: Vec<LanNetwork>,
-    checked: Option<Instant>,
-    scan: ScanStatus,
-    live: HashMap<String, DeviceObservation>,
-    cancel: Option<Arc<AtomicBool>>,
-    prefs: DevicePreferences,
-    last_attempt: Option<Instant>,
-    pending_start: bool,
-    silent: bool,
+    scanning: bool,
+    progress: u32,
+    error: Option<String>,
+    /// When the watched network is due. None when nothing is watched.
+    next: Option<Instant>,
 }
-pub struct DeviceManager {
-    state: Mutex<State>,
+
+pub struct Devices {
+    /// Never locked together with `state`.
     db: Arc<Mutex<Database>>,
-    alerts: broadcast::Sender<AlertRow>,
+    state: Mutex<State>,
 }
-impl DeviceManager {
-    pub fn new(db: Arc<Mutex<Database>>, alerts: broadcast::Sender<AlertRow>) -> Self {
-        let mut state = State {
-            silent: true,
-            ..Default::default()
-        };
-        if let Ok(store) = db.lock() {
-            if let Ok(Some(id)) = store.selected_device_network() {
-                if let Ok(prefs) = store.device_preferences(&id) {
-                    if prefs.auto_scan {
-                        state.selected = Some(id);
-                        state.prefs = prefs;
-                    }
-                }
-            }
-        }
-        Self {
-            state: Mutex::new(state),
-            db,
-            alerts,
-        }
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn name(device: &DeviceRecord) -> Option<&str> {
+    device.alias.as_deref().or(device.name.as_deref())
+}
+
+/// The last scanned network.
+fn last_network(db: &Database) -> Result<Option<Network>, String> {
+    let saved = db.get_meta(NETWORK_KEY).map_err(text)?;
+    let network = saved.and_then(|s| serde_json::from_str::<Network>(&s).ok());
+    let selected = db.selected_device_network().map_err(text)?;
+    Ok(network.filter(|n| selected.as_ref() == Some(&n.id)))
+}
+
+/// Finds a device by MAC address, address, or name. `devices` starts with the one seen last.
+fn find<'a>(network: &Network, devices: &'a [DeviceRecord], query: &str) -> Result<&'a DeviceRecord, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("Name a device by its address, MAC address or name.".into());
     }
-    fn refresh_networks(s: &mut State) -> Result<(), String> {
-        if s.checked
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-        {
-            return Ok(());
-        }
-        let result = lan::networks();
-        s.checked = Some(Instant::now());
-        match result {
-            Ok(networks) => {
-                if s.selected
-                    .as_ref()
-                    .is_some_and(|id| !networks.iter().any(|n| &n.id == id))
-                {
-                    if let Some(c) = &s.cancel {
-                        c.store(true, Ordering::Relaxed);
-                    }
-                    s.selected = None;
-                    s.prefs = DevicePreferences::default();
-                    s.live.clear();
-                    s.scan = ScanStatus {
-                        phase: "error".into(),
-                        error: Some("The selected network disconnected.".into()),
-                        ..Default::default()
-                    };
-                    s.last_attempt = None;
-                }
-                s.networks = networks;
-                Ok(())
-            }
-            Err(e) => {
-                s.checked = None;
-                s.networks.clear();
-                if let Some(c) = &s.cancel {
-                    c.store(true, Ordering::Relaxed);
-                }
-                s.selected = None;
-                s.live.clear();
-                Err(e)
-            }
-        }
+    let mac = query.replace('-', ":").to_uppercase();
+    let exact = devices
+        .iter()
+        .find(|d| d.mac.as_ref() == Some(&mac))
+        .or_else(|| devices.iter().find(|d| network.address(d) == query));
+    if let Some(device) = exact {
+        return Ok(device);
     }
-    pub fn snapshot(&self) -> Result<DeviceSnapshot, String> {
-        let mut s = self.state.lock().unwrap();
-        Self::refresh_networks(&mut s)?;
-        let records = if let Some(id) = &s.selected {
-            self.db
-                .lock()
-                .unwrap()
-                .device_records(id)
-                .map_err(|e| e.to_string())?
-        } else {
-            Vec::new()
-        };
-        Ok(DeviceSnapshot {
-            networks: s.networks.clone(),
-            selected: s.selected.clone(),
-            preferences: s.prefs.clone(),
-            scan: s.scan.clone(),
-            records,
-            observations: s.live.values().cloned().collect(),
-            manufacturers: s.live.values().filter_map(|o| {
-                let mac = o.mac.as_ref()?;
-                Some((mac.clone(), nettle_core::mac_vendors::manufacturer(mac)?.to_owned()))
-            }).collect(),
+    let wanted = query.to_lowercase();
+    let named: Vec<&DeviceRecord> = devices
+        .iter()
+        .filter(|d| {
+            name(d).is_some_and(|n| {
+                let n = n.to_lowercase();
+                n == wanted || n.strip_suffix(".local") == Some(wanted.as_str())
+            })
         })
+        .collect();
+    match named.as_slice() {
+        [] => Err(format!("No device matches \"{query}\". Run `nettle devices` to list them.")),
+        [device] => Ok(device),
+        several => {
+            let macs: Vec<&str> = several.iter().filter_map(|d| d.mac.as_deref()).collect();
+            Err(format!(
+                "\"{query}\" matches {} devices. Use a MAC address: {}",
+                several.len(),
+                macs.join(", ")
+            ))
+        }
     }
-    pub fn select(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let mut s = self.state.lock().unwrap();
-        s.checked = None;
-        Self::refresh_networks(&mut s)?;
-        if !s.networks.iter().any(|n| n.id == id) {
-            return Err("Network is no longer connected.".into());
+}
+
+impl Devices {
+    pub fn new(db: Arc<Mutex<Database>>) -> Arc<Self> {
+        let devices = Self { db, state: Mutex::default() };
+        devices.plan_next(false);
+        Arc::new(devices)
+    }
+
+    fn db(&self) -> MutexGuard<'_, Database> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sets the time of the next automatic scan from what is saved. After an attempt, a whole
+    /// interval passes, even if the attempt failed.
+    fn plan_next(&self, attempted: bool) {
+        let wait = {
+            let db = self.db();
+            let preferences =
+                last_network(&db).ok().flatten().and_then(|n| db.device_preferences(&n.id).ok());
+            preferences.filter(|p| p.auto_scan).map(|p| {
+                let every = i64::from(p.interval_minutes) * 60;
+                let passed = match p.last_scan {
+                    _ if attempted => 0,
+                    Some(at) => now_utc_secs() - at,
+                    None => every,
+                };
+                // The clock can jump, so never wait longer than one interval.
+                (every - passed).clamp(0, every) as u64
+            })
+        };
+        self.state().next = wait.map(|secs| Instant::now() + Duration::from_secs(secs));
+    }
+
+    pub fn snapshot(&self) -> Result<Value, String> {
+        // First, so that results are never missing once `scanning` is false.
+        let (scanning, progress, error) = {
+            let state = self.state();
+            (state.scanning, state.progress, state.error.clone())
+        };
+        let db = self.db();
+        let network = last_network(&db)?;
+        let (preferences, records) = match &network {
+            Some(n) => {
+                (db.device_preferences(&n.id).map_err(text)?, db.device_records(&n.id).map_err(text)?)
+            }
+            None => Default::default(),
+        };
+        drop(db);
+        let mut devices = Vec::new();
+        for device in &records {
+            let Some(network) = &network else { break };
+            let address = network.address(device);
+            let online = preferences.last_scan.is_none_or(|t| device.last_seen >= t);
+            let order = (!online, address.parse::<Ipv4Addr>().ok());
+            devices.push((order, json!({
+                "name": name(device),
+                "address": address,
+                "mac": device.mac,
+                "manufacturer": device.manufacturer,
+                "router": network.is_router(device),
+                "online": online,
+                "first_seen": device.first_seen,
+                "last_seen": device.last_seen,
+            })));
         }
-        if s.selected.as_deref() == Some(id) {
-            return Ok(());
+        devices.sort_by_key(|(order, _)| *order);
+        Ok(json!({
+            "network": network.map(|n| json!({ "id": n.id, "interface": n.interface, "range": n.range })),
+            "auto_scan": preferences.auto_scan,
+            "every_minutes": preferences.interval_minutes,
+            "last_scan": preferences.last_scan,
+            "scanning": scanning,
+            "progress": progress,
+            "error": error,
+            "devices": devices.into_iter().map(|(_, d)| d).collect::<Vec<_>>(),
+        }))
+    }
+
+    pub fn scan(self: &Arc<Self>, interface: Option<&str>) -> Result<Value, String> {
+        if !self.state().scanning {
+            let lan = lan::choose(&lan::networks()?, interface)?;
+            self.start(lan, None)?;
         }
-        let busy = s.cancel.is_some();
-        if let Some(c) = &s.cancel {
-            c.store(true, Ordering::Relaxed);
-        }
+        self.snapshot()
+    }
+
+    /// Scans in the background, unless a scan is already running. With `watched`, only if `lan`
+    /// turns out to be that network.
+    fn start(self: &Arc<Self>, lan: Lan, watched: Option<Network>) -> Result<(), String> {
         {
-            let db = self.db.lock().unwrap();
-            let prefs = db.device_preferences(id).map_err(|e| e.to_string())?;
-            db.select_device_network(id).map_err(|e| e.to_string())?;
-            s.prefs = prefs;
+            let mut state = self.state();
+            if state.scanning {
+                return Ok(());
+            }
+            state.scanning = true;
+            state.progress = 0;
+            state.error = None;
         }
-        s.selected = Some(id.into());
-        s.silent = true;
-        s.live.clear();
-        s.scan = ScanStatus::default();
-        s.last_attempt = None;
-        let first = s.opened.insert(id.into());
-        s.pending_start = first && busy;
-        drop(s);
-        if first && !busy {
-            self.start(false)?;
+        let devices = Arc::clone(self);
+        let thread = std::thread::Builder::new().name("nettle-devices".into()).spawn(move || {
+            let run = std::panic::AssertUnwindSafe(|| devices.run(&lan, watched.as_ref()));
+            let result = std::panic::catch_unwind(run)
+                .unwrap_or_else(|_| Err("The scan stopped unexpectedly. Try again.".into()));
+            devices.finish(result);
+        });
+        if let Err(error) = thread {
+            let error = format!("Cannot start the scan: {error}");
+            self.finish(Err(error.clone()));
+            return Err(error);
         }
         Ok(())
     }
-    pub fn preferences(&self, id: &str, auto: bool, minutes: u32) -> Result<(), String> {
-        if !(5..=1440).contains(&minutes) {
-            return Err("Interval must be between 5 and 1440 minutes.".into());
+
+    fn finish(&self, result: Result<(), String>) {
+        // `tick` already planned the next look at a network that is not connected.
+        if result.as_ref().err().is_none_or(|e| e != AWAY) {
+            self.plan_next(true);
         }
-        let mut s = self.state.lock().unwrap();
-        if s.selected.as_deref() != Some(id) {
-            return Err("Select the network first.".into());
-        }
-        self.db
-            .lock()
-            .unwrap()
-            .set_device_preferences(id, auto, minutes)
-            .map_err(|e| e.to_string())?;
-        let disabling = s.prefs.auto_scan && !auto;
-        s.prefs.auto_scan = auto;
-        s.prefs.interval_minutes = minutes;
-        if disabling {
-            if let Some(c) = &s.cancel {
-                c.store(true, Ordering::Relaxed);
+        let mut state = self.state();
+        state.scanning = false;
+        state.progress = if result.is_ok() { 100 } else { 0 };
+        state.error = result.err();
+    }
+
+    fn run(&self, lan: &Lan, watched: Option<&Network>) -> Result<(), String> {
+        let mut network = Network::new(lan, lan::router_mac(lan)?);
+        if let Some(watched) = watched {
+            if network.id != watched.id {
+                return Err(AWAY.into());
+            }
+        } else if network.router_mac.is_none() && network.router.is_some() {
+            // The router did not answer. Do not lose the names and settings of its network.
+            let last = last_network(&self.db())?;
+            if let Some(last) = last.filter(|l| l.may_be(lan) && l.interface == lan.interface) {
+                network = last;
             }
         }
-        Ok(())
+        let (mut found, complete) = lan::scan(lan, |percent| self.state().progress = percent.min(95))?;
+        device_mdns::enrich(lan.address, &mut found, &AtomicBool::new(false));
+        // The computer may have moved to another network meanwhile.
+        if !lan::networks()?.contains(lan) {
+            return Err("The network changed during the scan. Try again.".into());
+        }
+        self.save(&network, &found, complete)?;
+        if complete {
+            Ok(())
+        } else {
+            Err("Some addresses could not be checked, so devices may be missing.".into())
+        }
     }
-    pub fn rename(&self, id: &str, key: &str, alias: &str) -> Result<(), String> {
-        let s = self.state.lock().unwrap();
-        if s.selected.as_deref() != Some(id) {
-            return Err("Select the network first.".into());
+
+    fn save(&self, network: &Network, found: &[DeviceObservation], complete: bool) -> Result<(), String> {
+        let now = now_utc_secs();
+        let db = self.db();
+        db.commit_device_scan(&network.id, found, now, complete, false).map_err(text)?;
+        let details = serde_json::to_string(network).map_err(text)?;
+        db.set_meta(NETWORK_KEY, &details, now).map_err(text)?;
+        db.select_device_network(&network.id).map_err(text)
+    }
+
+    pub fn rename(&self, device: &str, name: &str) -> Result<Value, String> {
+        let name = name.trim();
+        if name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err("Use a name of at most 80 printable characters.".into());
         }
-        let alias = alias.trim();
-        if alias.chars().count() > 80 || alias.chars().any(char::is_control) {
-            return Err("Use at most 80 printable characters.".into());
-        }
-        if !self
-            .db
-            .lock()
-            .unwrap()
-            .rename_device(id, key, (!alias.is_empty()).then_some(alias))
-            .map_err(|e| e.to_string())?
-        {
+        let db = self.db();
+        let network = last_network(&db)?.ok_or(NOT_SCANNED)?;
+        let records = db.device_records(&network.id).map_err(text)?;
+        let found = find(&network, &records, device)?;
+        let alias = Some(name).filter(|n| !n.is_empty());
+        if !db.rename_device(&network.id, &found.key, alias).map_err(text)? {
             return Err("Only devices with a MAC address can be renamed.".into());
         }
-        Ok(())
+        Ok(json!({
+            "name": alias.or(found.name.as_deref()),
+            "address": network.address(found),
+            "mac": found.mac,
+        }))
     }
-    pub fn start(self: &Arc<Self>, automatic: bool) -> Result<(), String> {
-        let mut s = self.state.lock().unwrap();
-        if s.cancel.is_some() {
-            return if automatic {
-                Ok(())
-            } else {
-                Err("A scan is already running.".into())
-            };
+
+    pub fn watch(&self, on: bool, every_minutes: Option<u32>) -> Result<Value, String> {
+        if every_minutes.is_some_and(|m| !(5..=1440).contains(&m)) {
+            return Err("The interval must be between 5 minutes and 24 hours.".into());
         }
-        s.checked = None;
-        Self::refresh_networks(&mut s)?;
-        let Some(id) = s.selected.clone() else {
-            return Err("Select a connected LAN first.".into());
-        };
-        if automatic && !s.prefs.auto_scan {
-            return Ok(());
-        }
-        let n = s
-            .networks
-            .iter()
-            .find(|n| n.id == id)
-            .cloned()
-            .ok_or("Network disconnected")?;
-        let cancel = Arc::new(AtomicBool::new(false));
-        s.cancel = Some(cancel.clone());
-        s.scan = ScanStatus {
-            phase: "scanning".into(),
-            ..Default::default()
-        };
-        s.live.clear();
-        s.last_attempt = Some(Instant::now());
-        let manager = self.clone();
-        let spawn = std::thread::Builder::new()
-            .name("nettle-lan-scan".into())
-            .spawn(move || manager.run(n, cancel));
-        if let Err(e) = spawn {
-            s.cancel = None;
-            s.scan.phase = "error".into();
-            s.scan.error = Some(e.to_string());
-            return Err(e.to_string());
-        }
-        Ok(())
-    }
-    fn run(self: &Arc<Self>, n: LanNetwork, cancel: Arc<AtomicBool>) {
-        let mut error = None;
-        let mut observations = match lan::neighbors(&n) {
-            Ok(v) => v,
-            Err(e) => {
-                error = Some(e);
-                Vec::new()
-            }
-        };
         {
-            let mut s = self.state.lock().unwrap();
-            if !cancel.load(Ordering::Relaxed) {
-                for o in &observations {
-                    s.live.insert(o.ip.clone(), o.clone());
+            let db = self.db();
+            match last_network(&db)? {
+                Some(network) => {
+                    let saved = db.device_preferences(&network.id).map_err(text)?;
+                    let minutes = every_minutes.unwrap_or(saved.interval_minutes);
+                    db.set_device_preferences(&network.id, on, minutes).map_err(text)?;
                 }
+                None if on => return Err(NOT_SCANNED.into()),
+                None => {}
             }
         }
-        match lan::targets(&n) {
-            Ok(targets) => {
-                {
-                    let mut s = self.state.lock().unwrap();
-                    if !cancel.load(Ordering::Relaxed) {
-                        s.scan.total = targets.len();
-                    }
-                }
-                let mut last_check = Instant::now();
-                lan::discover(&n, &targets, &cancel, |done, obs, failed| {
-                    if last_check.elapsed() >= Duration::from_secs(2) {
-                        last_check = Instant::now();
-                        if !lan::networks().is_ok_and(|nets| {
-                            nets.iter().any(|x| {
-                                x.id == n.id
-                                    && x.subnets
-                                        .iter()
-                                        .map(|s| (s.address, s.prefix))
-                                        .eq(n.subnets.iter().map(|s| (s.address, s.prefix)))
-                            })
-                        }) {
-                            cancel.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    if failed {
-                        error = Some("Some ARP requests failed. Results are partial; new-device alerts were suppressed.".into());
-                    }
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let mut s = self.state.lock().unwrap();
-                    if cancel.load(Ordering::Relaxed) || s.selected.as_deref() != Some(&n.id) {
-                        return;
-                    }
-                    s.scan.completed = done;
-                    if let Some(o) = obs {
-                        observations.retain(|old| old.ip != o.ip);
-                        observations.push(o.clone());
-                        s.live.insert(o.ip.clone(), o);
-                    }
-                });
-                if cancel.load(Ordering::Relaxed) && error.is_none() {
-                    error = Some("Scan cancelled or timed out. No alerts were generated.".into());
-                }
-                if let Some(local) = targets.first().map(|x| x.1) {
-                    if !cancel.load(Ordering::Relaxed) {
-                        device_mdns::enrich(local, &mut observations, &cancel);
-                    }
-                }
-            }
-            Err(e) => error = Some(e),
+        self.plan_next(false);
+        {
+            let mut state = self.state();
+            state.error = state.error.take().filter(|e| e != AWAY);
         }
-        // Revalidate the adapter and subnet before committing any results.
-        if !lan::networks().is_ok_and(|nets| {
-            nets.iter().any(|x| {
-                x.id == n.id
-                    && x.subnets
-                        .iter()
-                        .map(|s| (s.address, s.prefix))
-                        .eq(n.subnets.iter().map(|s| (s.address, s.prefix)))
-            })
-        }) {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        let mut s = self.state.lock().unwrap();
-        let current = s.selected.as_deref() == Some(&n.id);
-        if current && !cancel.load(Ordering::Relaxed) {
-            let now = crate::now_utc_secs();
-            let db = self.db.lock().unwrap();
-            match db.commit_device_scan(&n.id, &observations, now, error.is_none(), s.silent) {
-                Ok(alerts) => {
-                    for alert in alerts {
-                        let _ = self.alerts.send(alert);
-                    }
-                    s.prefs = db.device_preferences(&n.id).unwrap_or_default();
-                    if error.is_none() {
-                        s.silent = false;
-                    }
-                    for o in observations {
-                        s.live.insert(o.ip.clone(), o);
-                    }
-                    s.scan.phase = if error.is_none() {
-                        "complete"
-                    } else {
-                        "partial"
-                    }
-                    .into();
-                    s.scan.error = error;
-                }
-                Err(e) => {
-                    s.scan.phase = "error".into();
-                    s.scan.error = Some(e.to_string());
-                }
-            }
-        } else if current {
-            s.scan.phase = if cancel.load(Ordering::Relaxed) {
-                "cancelled"
-            } else {
-                "partial"
-            }
-            .into();
-            s.scan.error = error;
-        }
-        s.cancel = None;
-        let pending = std::mem::take(&mut s.pending_start);
-        drop(s);
-        if pending {
-            let _ = self.start(false);
-        }
+        self.snapshot()
     }
+
+    /// Starts an automatic scan when one is due.
     pub fn tick(self: &Arc<Self>) {
-        let due = {
-            let mut s = self.state.lock().unwrap();
-            if s.selected.is_none() || !s.prefs.auto_scan || s.cancel.is_some() {
+        {
+            let mut state = self.state();
+            if state.scanning || state.next.is_none_or(|next| Instant::now() < next) {
                 return;
             }
-            if Self::refresh_networks(&mut s).is_err() || s.selected.is_none() {
-                return;
-            }
-            s.last_attempt.is_none_or(|t| {
-                t.elapsed() >= Duration::from_secs(u64::from(s.prefs.interval_minutes) * 60)
-            })
+            state.next = Some(Instant::now() + RETRY);
+        }
+        let watched = last_network(&self.db()).ok().flatten();
+        let Some(watched) = watched else { return };
+        // The same router can be reached through another interface, such as Wi-Fi instead of a cable.
+        let lan = lan::networks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| watched.may_be(l))
+            .min_by_key(|l| l.interface != watched.interface);
+        let result = match lan {
+            Some(lan) => self.start(lan, Some(watched)),
+            None => Err(AWAY.to_string()),
         };
-        if due {
-            let _ = self.start(true);
+        if let Err(error) = result {
+            self.state().error = Some(error);
         }
     }
 }
@@ -411,17 +371,96 @@ impl DeviceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROUTER: &str = "28:6F:B9:00:00:01";
+    const LAPTOP: &str = "28:6F:B9:00:00:02";
+
+    fn seen(ip: &str, mac: &str, name: Option<&str>) -> DeviceObservation {
+        DeviceObservation { ip: ip.into(), mac: Some(mac.into()), name: name.map(Into::into), online: true }
+    }
+
+    fn home() -> Network {
+        let mut lan = lan::tests::lan("eth0", [192, 168, 1, 5], 24, 0, true);
+        lan.gateway = Some(Ipv4Addr::new(192, 168, 1, 1));
+        Network::new(&lan, Some(ROUTER.into()))
+    }
+
+    fn setup() -> (Arc<Mutex<Database>>, Arc<Devices>) {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        (Arc::clone(&db), Devices::new(db))
+    }
+
     #[test]
-    fn native_network_enumeration_is_bounded() {
-        let result = lan::networks();
-        eprintln!("LAN enumeration: {result:?}");
-        if let Ok(nets) = result {
-            for n in nets {
-                if let Ok(targets) = lan::targets(&n) {
-                    assert!(targets.len() <= 254);
-                    assert!(targets.iter().all(|(ip, _)| ip.is_private()));
-                }
-            }
-        }
+    fn results_names_and_settings_survive_a_restart() {
+        let (db, devices) = setup();
+        let empty = devices.snapshot().unwrap();
+        assert!(empty["network"].is_null() && empty["last_scan"].is_null());
+        assert_eq!(empty["every_minutes"], 10);
+        assert!(devices.watch(true, None).is_err());
+        assert!(devices.rename(LAPTOP, "x").is_err());
+
+        let found = [
+            seen("192.168.1.20", LAPTOP, Some("laptop.local")),
+            seen("192.168.1.1", ROUTER, None),
+            seen("192.168.1.200", ROUTER, None),
+        ];
+        devices.save(&home(), &found, true).unwrap();
+        assert_eq!(devices.rename("laptop", " Desk ").unwrap()["name"], "Desk");
+        assert_eq!(devices.rename("192.168.1.1", "Router").unwrap()["mac"], ROUTER);
+        assert!(devices.rename("desk", "a\nb").is_err());
+        assert!(devices.watch(true, Some(4)).is_err());
+        devices.watch(true, Some(30)).unwrap();
+
+        let again = Devices::new(db);
+        assert!(again.state().next.is_some());
+        let shown = again.snapshot().unwrap();
+        assert_eq!(shown["network"], json!({
+            "id": format!("router {ROUTER}"), "interface": "eth0", "range": "192.168.1.0/24",
+        }));
+        assert_eq!((&shown["auto_scan"], &shown["every_minutes"]), (&json!(true), &json!(30)));
+        let list = shown["devices"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!((&list[0]["address"], &list[0]["router"]), (&json!("192.168.1.1"), &json!(true)));
+        assert_eq!((&list[1]["name"], &list[1]["online"]), (&json!("Desk"), &json!(true)));
+
+        assert_eq!(again.rename("Desk", "").unwrap()["name"], "laptop.local");
+        again.watch(false, None).unwrap();
+        assert!(again.state().next.is_none());
+    }
+
+    #[test]
+    fn a_name_that_fits_two_devices_is_refused() {
+        let (_db, devices) = setup();
+        let found = [seen("192.168.1.20", LAPTOP, Some("pc")), seen("192.168.1.21", ROUTER, Some("PC"))];
+        devices.save(&home(), &found, true).unwrap();
+        assert!(devices.rename("pc", "x").unwrap_err().contains(LAPTOP));
+        assert!(devices.rename("28-6f-b9-00-00-02", "x").is_ok());
+        assert!(devices.rename("tablet", "x").unwrap_err().contains("No device"));
+    }
+
+    #[test]
+    fn another_network_with_the_same_range_is_not_the_watched_one() {
+        let home = home();
+        let mut cafe = lan::tests::lan("wlan0", [192, 168, 1, 77], 24, 0, true);
+        assert!(!home.may_be(&cafe));
+        cafe.gateway = home.router;
+        assert!(home.may_be(&cafe));
+        assert_ne!(Network::new(&cafe, Some(LAPTOP.into())).id, home.id);
+        assert_ne!(Network::new(&cafe, None).id, home.id);
+    }
+
+    #[test]
+    fn a_failed_scan_ends_and_waits_before_the_next() {
+        let (_db, devices) = setup();
+        devices.save(&home(), &[seen("192.168.1.1", ROUTER, None)], false).unwrap();
+        devices.watch(true, None).unwrap();
+        assert!(devices.state().next.unwrap() <= Instant::now(), "never scanned completely");
+        devices.state().scanning = true;
+        devices.finish(Err("failed".into()));
+        assert!(devices.state().next.unwrap() > Instant::now() + Duration::from_secs(500));
+        devices.finish(Err(AWAY.into()));
+        let shown = devices.snapshot().unwrap();
+        assert_eq!((&shown["scanning"], &shown["error"]), (&json!(false), &json!(AWAY)));
+        assert!(devices.watch(false, None).unwrap()["error"].is_null());
     }
 }

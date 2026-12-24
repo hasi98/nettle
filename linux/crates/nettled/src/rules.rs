@@ -88,7 +88,14 @@ impl Rules {
         db.ensure_app_for_exe(&path, &name, now).map_err(text)
     }
 
-    pub fn block(&self, query: &str, directions: &[&str], seconds: Option<i64>) -> Result<Value, String> {
+    /// With `replace`, a direction that is not named is unblocked in the same step.
+    pub fn block(
+        &self,
+        query: &str,
+        directions: &[&str],
+        seconds: Option<i64>,
+        replace: bool,
+    ) -> Result<Value, String> {
         if directions.is_empty() || directions.iter().any(|d| !matches!(*d, "in" | "out")) {
             return Err("The direction must be in, out or both.".into());
         }
@@ -104,6 +111,13 @@ impl Rules {
         for direction in directions {
             db.upsert_fw_rule(app.id, direction, "block", ALL_PROFILES, now, expires_at, "user", "cli")
                 .map_err(text)?;
+        }
+        if replace {
+            for rule in db.read_fw_rules().map_err(text)? {
+                if rule.app_id == app.id && !directions.contains(&rule.direction.as_str()) {
+                    db.delete_fw_rule(rule.id, now, "delete", "cli").map_err(text)?;
+                }
+            }
         }
         self.enforce(&db)?;
         Ok(json!({ "app": app.name, "exe_path": app.exe_path, "expires_at": expires_at }))
@@ -129,8 +143,16 @@ impl Rules {
         Ok(json!({ "rules": rules }))
     }
 
-    /// Changes only the directions given. `off` removes both.
-    pub fn limit(&self, query: &str, down: Option<u64>, up: Option<u64>, off: bool) -> Result<Value, String> {
+    /// Changes only the directions given, or with `replace` removes the limit of the other one.
+    /// `off` removes both.
+    pub fn limit(
+        &self,
+        query: &str,
+        down: Option<u64>,
+        up: Option<u64>,
+        off: bool,
+        replace: bool,
+    ) -> Result<Value, String> {
         if !off && down.is_none() && up.is_none() {
             return Err("Give a speed with --down or --up, or use --off.".into());
         }
@@ -142,7 +164,7 @@ impl Rules {
         if off && current.is_none() {
             return Err(format!("{} has no speed limit.", app.name));
         }
-        let current = current.filter(|_| !off);
+        let current = current.filter(|_| !off && !replace);
         let limit = SpeedLimit {
             app_id: app.id,
             group_id: None,
@@ -153,7 +175,19 @@ impl Rules {
             "app": app.name, "exe_path": app.exe_path,
             "download_bps": limit.download_bps, "upload_bps": limit.upload_bps,
         });
+        let speed = |limit: Option<u64>| {
+            limit.map_or_else(|| "no limit".into(), |s| format!("{}/s", nettle_core::alerts::format_bytes(s, false)))
+        };
+        let (action, detail) = if off {
+            ("delete", format!("Speed limit removed: {} ({})", app.name, app.exe_path))
+        } else {
+            let (down, up) = (speed(limit.download_bps), speed(limit.upload_bps));
+            ("create", format!("Speed limit: {} ({}) down {down}, up {up}", app.name, app.exe_path))
+        };
         self.limits.set(limit, Some(app))?;
+        if let Err(error) = self.db().append_fw_log(now_utc_secs(), action, None, &detail, "cli") {
+            tracing::warn!(%error, "Could not record the change of a speed limit");
+        }
         Ok(answer)
     }
 

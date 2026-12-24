@@ -14,17 +14,23 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nettle_core::batcher::{SERVED_IN, SERVED_OUT};
 use nettle_core::ring_buffer::LiveTick;
 use nettle_core::storage::{
-    local_midnight_utc, local_tz_offset_secs, AppSummaryRow, ConnectionRow, Database, UsageQueryError,
+    local_midnight_utc, local_tz_offset_secs, AppSummaryRow, ConnectionRow, Database, GroupBy, UsageQueryError,
     UsageResolution,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::devices::Devices;
+use crate::live::Live;
+use crate::metrics::{self, Gauges};
 use crate::now_utc_secs;
 use crate::rules::Rules;
 use crate::service::Settings;
+use crate::who::Who;
+use crate::{alerts, plan, ports};
 
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const MAX_DAYS: u32 = 3660;
@@ -32,7 +38,14 @@ const MAX_USAGE_POINTS: usize = 500_000;
 const GROUP: &std::ffi::CStr = c"nettle";
 
 pub struct State {
-    pub live: Mutex<LiveTick>,
+    pub tick: Mutex<LiveTick>,
+    pub live: Arc<Live>,
+    /// For changes to alerts, the data plan and devices.
+    pub db: Arc<Mutex<Database>>,
+    pub devices: Arc<Devices>,
+    pub who: Mutex<Who>,
+    /// When the country data in use was made.
+    pub geoip_date: Mutex<Option<u64>>,
     pub started_at: i64,
     pub db_path: PathBuf,
     pub settings: Settings,
@@ -44,13 +57,36 @@ pub struct State {
 enum Request {
     Status,
     Live,
+    Flows,
+    Feed { after: Option<u64> },
+    Ports,
+    Metrics,
+    Breakdown { by: String, app: Option<String>, days: u32 },
+    Log { limit: usize },
+    Alerts { after: Option<i64>, #[serde(default)] unread: bool, limit: usize },
+    AlertsRead { #[serde(default)] up_to: Option<i64> },
+    AlertsMute { app: String, muted: bool },
+    AlertsKind { kind: String, on: bool },
+    Plan,
+    PlanSet {
+        limit_bytes: Option<u64>,
+        cycle: Option<String>,
+        reset_day: Option<u32>,
+        used_bytes: Option<u64>,
+        include_lan: Option<bool>,
+    },
+    PlanOff,
+    Devices,
+    DeviceScan { interface: Option<String> },
+    DeviceRename { device: String, name: String },
+    DeviceWatch { on: bool, every_minutes: Option<u32> },
     Apps,
     Usage { app: Option<String>, days: u32 },
     Connections { app: Option<String>, limit: usize },
-    Block { app: String, directions: Vec<String>, seconds: Option<i64> },
+    Block { app: String, directions: Vec<String>, seconds: Option<i64>, #[serde(default)] replace: bool },
     Unblock { app: String },
     Rules,
-    Limit { app: String, down: Option<u64>, up: Option<u64>, off: bool },
+    Limit { app: String, down: Option<u64>, up: Option<u64>, off: bool, #[serde(default)] replace: bool },
     Limits,
     Panic,
 }
@@ -136,11 +172,16 @@ pub(crate) fn find_app<'a>(apps: &'a [AppSummaryRow], query: &str) -> Result<&'a
     }
 }
 
+/// Another computer opened the connection.
+fn served(row: &ConnectionRow) -> bool {
+    row.direction == SERVED_IN || row.direction == SERVED_OUT
+}
+
 /// Storage keeps each direction as its own row. People expect one line per remote endpoint.
 fn merge_directions(rows: Vec<(String, ConnectionRow)>, limit: usize) -> Vec<Value> {
-    let mut merged: HashMap<(i64, String, String, u16), (String, ConnectionRow)> = HashMap::new();
+    let mut merged: HashMap<(i64, String, String, u16, bool), (String, ConnectionRow)> = HashMap::new();
     for (app, row) in rows {
-        let key = (row.app_id, row.proto.clone(), row.remote_addr.clone(), row.remote_port);
+        let key = (row.app_id, row.proto.clone(), row.remote_addr.clone(), row.remote_port, served(&row));
         match merged.get_mut(&key) {
             Some((_, total)) => {
                 total.bytes_down += row.bytes_down;
@@ -166,7 +207,7 @@ fn merge_directions(rows: Vec<(String, ConnectionRow)>, limit: usize) -> Vec<Val
     rows.into_iter()
         .map(|(app, r)| {
             json!({
-                "app": app, "proto": r.proto, "remote_addr": r.remote_addr, "remote_port": r.remote_port,
+                "app": app, "proto": r.proto, "incoming": served(&r), "remote_addr": r.remote_addr, "remote_port": r.remote_port,
                 "domain": r.domain, "domain_source": r.domain_source, "country": r.country_code,
                 "organization": r.asn_org, "service": r.service, "first_seen": r.first_seen,
                 "last_seen": r.last_seen, "bytes_down": r.bytes_down, "bytes_up": r.bytes_up,
@@ -175,26 +216,122 @@ fn merge_directions(rows: Vec<(String, ConnectionRow)>, limit: usize) -> Vec<Val
         .collect()
 }
 
+fn check_days(days: u32) -> Result<(), String> {
+    if (1..=MAX_DAYS).contains(&days) {
+        Ok(())
+    } else {
+        Err(format!("Days must be between 1 and {MAX_DAYS}."))
+    }
+}
+
+/// Local midnight at the start of a period that ends today.
+fn first_day(today: i64, days: u32, tz: i64) -> i64 {
+    // Midday avoids landing on the wrong date when the clocks change.
+    local_midnight_utc(today + 43_200 - i64::from(days - 1) * 86_400, tz)
+}
+
+fn usage_error(error: UsageQueryError) -> String {
+    match error {
+        UsageQueryError::Storage(e) => e.to_string(),
+        UsageQueryError::TooManyPoints => "Too much data. Use fewer days or name one app.".into(),
+    }
+}
+
+fn breakdown(db: &Database, by: &str, app: Option<&str>, from: i64, now: i64, tz: i64) -> Result<Value, String> {
+    let text = |e: nettle_core::storage::StorageError| e.to_string();
+    let row = |key: Value, label: String, down: u64, up: u64| {
+        json!({ "key": key, "label": label, "bytes_down": down, "bytes_up": up })
+    };
+    let rows: Vec<Value> = if matches!(by, "service" | "user") {
+        if app.is_some() {
+            return Err(format!("Traffic by {by} cannot be shown for one app."));
+        }
+        let labels = db.read_labels(by, from, now).map_err(text)?;
+        labels.into_iter().map(|(label, down, up)| row(json!(label), label.clone(), down, up)).collect()
+    } else {
+        let known = db.read_apps_with_today_totals(now, tz).map_err(text)?;
+        let app_id = app.map(|q| find_app(&known, q).map(|a| a.app_id)).transpose()?;
+        if let "hour" | "day" = by {
+            let step = if by == "hour" { UsageResolution::OneHour } else { UsageResolution::OneDay };
+            let series =
+                db.read_usage_with_live(from, now, step, app_id, MAX_USAGE_POINTS, now, tz).map_err(usage_error)?;
+            let mut times: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
+            for point in series.iter().flat_map(|s| &s.points) {
+                let total = times.entry(point.ts).or_default();
+                *total = (total.0 + point.bytes_down, total.1 + point.bytes_up);
+            }
+            times.into_iter().map(|(ts, (down, up))| row(json!(ts), ts.to_string(), down, up)).collect()
+        } else {
+            let group = match by {
+                "network" => GroupBy::Asn,
+                "host" | "country" | "port" => GroupBy::parse(by).expect("listed here"),
+                _ => return Err(format!("Cannot show traffic by \"{by}\".")),
+            };
+            let groups = db.read_groups(group, from, now, app_id, 200).map_err(text)?;
+            groups.into_iter().map(|g| row(json!(g.key), g.label, g.bytes_down, g.bytes_up)).collect()
+        }
+    };
+    Ok(json!({ "from": from, "by": by, "rows": rows }))
+}
+
+/// Prometheus text.
+pub fn metrics_text(state: &State) -> String {
+    let (blocked_apps, limited_apps) = state.rules.counts();
+    let unread = Database::open_read_only(&state.db_path).and_then(|db| db.unread_alert_count());
+    metrics::render(&state.live, &Gauges {
+        blocked_apps,
+        limited_apps,
+        uncounted_packets: state.tick.lock().unwrap().dropped_events,
+        unread_alerts: unread.unwrap_or(0),
+        started_at: state.started_at,
+    })
+}
+
 fn handle(request: Request, state: &State) -> Result<Value, String> {
     let now = now_utc_secs();
     let tz = local_tz_offset_secs();
     let today = local_midnight_utc(now, tz);
     let text = |e: nettle_core::storage::StorageError| e.to_string();
     let open = || Database::open_read_only(&state.db_path).map_err(text);
+    let change = || state.db.lock().unwrap_or_else(|e| e.into_inner());
     match request {
-        Request::Block { app, directions, seconds } => {
+        Request::Block { app, directions, seconds, replace } => {
             let directions: Vec<&str> = directions.iter().map(String::as_str).collect();
-            state.rules.block(&app, &directions, seconds)
+            state.rules.block(&app, &directions, seconds, replace)
         }
         Request::Unblock { app } => state.rules.unblock(&app),
         Request::Rules => state.rules.list(),
-        Request::Limit { app, down, up, off } => state.rules.limit(&app, down, up, off),
+        Request::Limit { app, down, up, off, replace } => state.rules.limit(&app, down, up, off, replace),
         Request::Limits => state.rules.limits(),
         Request::Panic => state.rules.panic(),
+        Request::Flows => Ok(state.live.flows()),
+        Request::Feed { after } => Ok(state.live.feed(after)),
+        Request::Ports => ports::list(&mut state.who.lock().unwrap_or_else(|e| e.into_inner())),
+        Request::Metrics => Ok(json!({ "text": metrics_text(state) })),
+        Request::Breakdown { by, app, days } => {
+            check_days(days)?;
+            breakdown(&open()?, &by, app.as_deref(), first_day(today, days, tz), now, tz)
+        }
+        Request::Log { limit } => Ok(json!({ "log": open()?.read_fw_log(limit.max(1)).map_err(text)? })),
+        Request::Alerts { after, unread, limit } => alerts::list(&open()?, after, unread, limit),
+        Request::AlertsRead { up_to } => alerts::mark_read(&change(), up_to, now),
+        Request::AlertsMute { app, muted } => alerts::mute(&change(), &app, muted, now),
+        Request::AlertsKind { kind, on } => alerts::set_kind(&mut change(), &kind, on, now),
+        Request::Plan => plan::status(&open()?, now, tz),
+        Request::PlanSet { limit_bytes, cycle, reset_day, used_bytes, include_lan } => {
+            let wanted = plan::Change { limit_bytes, cycle, reset_day, used_bytes, include_lan };
+            plan::set(&mut change(), wanted, now, tz)
+        }
+        Request::PlanOff => plan::off(&mut change(), now, tz),
+        Request::Devices => state.devices.snapshot(),
+        Request::DeviceScan { interface } => state.devices.scan(interface.as_deref()),
+        Request::DeviceRename { device, name } => state.devices.rename(&device, &name),
+        Request::DeviceWatch { on, every_minutes } => state.devices.watch(on, every_minutes),
         Request::Status => {
             let (blocked, limited) = state.rules.counts();
-            let live = state.live.lock().unwrap().clone();
-            let apps = open()?.read_apps_with_today_totals(now, tz).map_err(text)?;
+            let live = state.tick.lock().unwrap().clone();
+            let db = open()?;
+            let apps = db.read_apps_with_today_totals(now, tz).map_err(text)?;
             Ok(json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "uptime_secs": now - state.started_at,
@@ -207,25 +344,24 @@ fn handle(request: Request, state: &State) -> Result<Value, String> {
                 "uncounted_packets": live.dropped_events,
                 "reverse_dns": state.settings.reverse_dns,
                 "include_loopback": state.settings.include_loopback,
+                "geoip_auto_download": state.settings.geoip_auto_download,
+                "geoip_date": *state.geoip_date.lock().unwrap(),
+                "unread_alerts": db.unread_alert_count().map_err(text)?,
+                "database_bytes": std::fs::metadata(&state.db_path).map_or(0, |m| m.len()),
+                "metrics_listen": state.settings.metrics_listen,
             }))
         }
-        Request::Live => Ok(json!(*state.live.lock().unwrap())),
+        Request::Live => Ok(json!(*state.tick.lock().unwrap())),
         Request::Apps => Ok(json!({ "apps": open()?.read_apps_with_today_totals(now, tz).map_err(text)? })),
         Request::Usage { app, days } => {
-            if !(1..=MAX_DAYS).contains(&days) {
-                return Err(format!("Days must be between 1 and {MAX_DAYS}."));
-            }
+            check_days(days)?;
             let db = open()?;
             let known = db.read_apps_with_today_totals(now, tz).map_err(text)?;
             let app_id = app.map(|q| find_app(&known, &q).map(|a| a.app_id)).transpose()?;
-            // Midday avoids landing on the wrong date when the clocks change.
-            let from = local_midnight_utc(today + 43_200 - i64::from(days - 1) * 86_400, tz);
+            let from = first_day(today, days, tz);
             let series = db
                 .read_usage_with_live(from, now, UsageResolution::OneDay, app_id, MAX_USAGE_POINTS, now, tz)
-                .map_err(|e| match e {
-                    UsageQueryError::Storage(e) => e.to_string(),
-                    UsageQueryError::TooManyPoints => "Too much data. Use fewer days or name one app.".into(),
-                })?;
+                .map_err(usage_error)?;
             let mut by_day: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
             let mut apps = Vec::new();
             for s in &series {
@@ -309,6 +445,23 @@ mod tests {
             r#"{"cmd":"limit","app":"curl","down":65536,"up":null,"off":false}"#,
             r#"{"cmd":"limits"}"#,
             r#"{"cmd":"panic"}"#,
+            r#"{"cmd":"flows"}"#,
+            r#"{"cmd":"feed","after":null}"#,
+            r#"{"cmd":"ports"}"#,
+            r#"{"cmd":"metrics"}"#,
+            r#"{"cmd":"breakdown","by":"host","app":null,"days":7}"#,
+            r#"{"cmd":"log","limit":50}"#,
+            r#"{"cmd":"alerts","after":null,"unread":false,"limit":50}"#,
+            r#"{"cmd":"alerts_read"}"#,
+            r#"{"cmd":"alerts_mute","app":"curl","muted":true}"#,
+            r#"{"cmd":"alerts_kind","kind":"spike","on":false}"#,
+            r#"{"cmd":"plan"}"#,
+            r#"{"cmd":"plan_set","limit_bytes":1,"cycle":null,"reset_day":null,"used_bytes":null,"include_lan":null}"#,
+            r#"{"cmd":"plan_off"}"#,
+            r#"{"cmd":"devices"}"#,
+            r#"{"cmd":"device_scan","interface":null}"#,
+            r#"{"cmd":"device_rename","device":"10.0.0.2","name":"tv"}"#,
+            r#"{"cmd":"device_watch","on":true,"every_minutes":null}"#,
         ] {
             assert!(serde_json::from_str::<Request>(text).is_ok(), "{text}");
         }
