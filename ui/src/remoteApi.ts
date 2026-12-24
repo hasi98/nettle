@@ -5,7 +5,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  readApps, readConnections, readLimits, readLive, readRules, readStatus, readUsage,
+  readApps, readConnections, readIcon, readLimits, readLive, readRules, readStatus, readUsage,
 } from "./components/remote/read";
 import type {
   FoundPc, HostKey, HostStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
@@ -57,6 +57,7 @@ export const remote = {
   connections: (id: string, limit: number) => ask(id, { cmd: "connections", app: null, limit }).then(readConnections),
   rules: (id: string) => ask(id, { cmd: "rules" }).then(readRules),
   limits: (id: string) => ask(id, { cmd: "limits" }).then(readLimits),
+  icon: (id: string, app: string) => call<unknown>("remote_icon", { id, app }).then(readIcon),
   block: (id: string, app: string, directions: Array<"in" | "out">, seconds: number | null) =>
     ask(id, { cmd: "block", app, directions, seconds }),
   unblock: (id: string, app: string) => ask(id, { cmd: "unblock", app }),

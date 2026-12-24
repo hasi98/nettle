@@ -140,6 +140,7 @@
 .rm-table th button:hover,.rm-table th[aria-sort] {color:var(--text-primary)}
 .rm-app {display:flex;align-items:center;gap:9px;min-width:0}
 .rm-app-mark {display:grid;flex:none;place-items:center;width:22px;height:22px;border:1px solid;border-radius:6px;font-size:11px;font-weight:600}
+.rm-app-icon {flex:none;width:22px;height:22px;object-fit:contain}
 .studio main .rm-apps td {height:42px}
 .rm-apps th:nth-child(-n+4):not(:first-child),.rm-apps td:nth-child(-n+4):not(:first-child) {text-align:right}
 .rm-apps th:nth-child(2),.rm-apps th:nth-child(3) {width:clamp(84px,9vw,130px)}
@@ -227,7 +228,7 @@
 .rm-asker {display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;color:var(--accent-text)}
 
 @media(max-width:900px) {
-  .rm-apps .rm-app-mark {display:none}
+  .rm-apps :is(.rm-app-mark,.rm-app-icon) {display:none}
   .rm-head > .rm-muted {display:none}
   .rm-search {width:190px}
 }

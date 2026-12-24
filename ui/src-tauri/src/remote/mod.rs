@@ -7,6 +7,7 @@ mod answers;
 pub mod commands;
 mod host;
 mod host_keys;
+mod icon_store;
 mod lines;
 mod manager;
 mod net;

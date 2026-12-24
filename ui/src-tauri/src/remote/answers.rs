@@ -77,6 +77,7 @@ pub enum Request {
     Connections { app: Option<String>, limit: usize },
     Rules,
     Limits,
+    Icon { app: String },
     Block { app: String, directions: Vec<String>, seconds: Option<i64> },
     Unblock { app: String },
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool },
@@ -87,7 +88,7 @@ impl Request {
     /// Everything not listed counts as a change, so a new request is refused until it is added here.
     fn only_reads(&self) -> bool {
         use Request::*;
-        matches!(self, Hello | Status | Live | Apps | Usage { .. } | Connections { .. } | Rules | Limits)
+        matches!(self, Hello | Status | Live | Apps | Usage { .. } | Connections { .. } | Rules | Limits | Icon { .. })
     }
 }
 
@@ -128,6 +129,7 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             json!({ "rules": rules.iter().map(row).collect::<Vec<_>>() })
         }),
         Request::Limits => limits(service).await,
+        Request::Icon { app } => icon(service, &app).await,
         Request::Block { app, directions, seconds } => block(service, &app, &directions, seconds).await,
         Request::Unblock { app } => unblock(service, &app).await,
         Request::Limit { app, down, up, off } => limit(service, &app, down, up, off).await,
@@ -146,6 +148,14 @@ async fn find_app(service: &dyn Service, path: &str) -> Result<AppSummary, Strin
     let wanted = path.to_lowercase();
     let apps = service.apps().await?;
     apps.into_iter().find(|a| a.exe_path.to_lowercase() == wanted).ok_or_else(|| format!("Nettle on that PC does not know the app {path}."))
+}
+
+/// The icon of an app that Nettle knows. Never of any other path, so that nobody can test which files exist here.
+async fn icon(service: &dyn Service, path: &str) -> Result<Value, String> {
+    let path = find_app(service, path).await?.exe_path;
+    let uri = tokio::task::spawn_blocking(move || crate::icons::get_app_icon_data_uri(&path)).await.unwrap_or_default();
+    let png = uri.as_deref().and_then(|u| u.strip_prefix("data:image/png;base64,"));
+    Ok(json!({ "png": png }))
 }
 
 async fn status(service: &dyn Service) -> Result<Value, String> {

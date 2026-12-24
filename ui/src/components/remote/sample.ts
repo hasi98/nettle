@@ -17,6 +17,7 @@ interface Computer { hello: RemoteHello; apps: App[]; rules: RemoteRule[]; limit
 
 const options = new URLSearchParams(location.search);
 const now = () => Math.floor(Date.now() / 1000);
+const SAMPLE_ICON = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAmUlEQVR42sXGEZYCAABF0becv8QgCIIgCIIgCIIgCAYGgiAIgiAIgoEgCILx+rt4cM+5ZHD/mMiwEZFRIyLjRkQmjYhMGxGZNSIyb0Rk0YjIshGRVSMi60ZENo2IbBsR2TUi8tOIyG8jIvtGRA6NiBwbETk1InJuROTSiMi1EZFbIyL3RkT+GhF5NCLybETk1YjIuxGR/0b0BaLi5Jf9TCNjAAAAAElFTkSuQmCC";
 const later = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const fail = (code: RemoteErrorCode, message: string) => { throw { code, message }; };
 const handlers = new Map<string, Set<(payload: unknown) => void>>();
@@ -167,6 +168,7 @@ function answerRequest(id: string, ask: Args): unknown {
     }
     case "apps":
       return { apps: apps.map((a, i) => ({ app_id: i + 1, name: a.name, exe_path: a.path, today_bytes_down: a.today * 0.3, today_bytes_up: a.today * 0.7 })) };
+    case "icon": return { png: app.name.length % 3 ? SAMPLE_ICON : null };
     case "rules": return { rules: computer.rules };
     case "limits": return { limits: computer.limits, error: null };
     case "connections":
@@ -238,6 +240,7 @@ async function run(command: string, args: Args): Promise<unknown> {
     case "remote_connect": void connect(id); return null;
     case "remote_disconnect": setStatus(id, { state: "disconnected" }); return null;
     case "remote_request": await later(80); return answerRequest(id, args.request as Args);
+    case "remote_icon": return answerRequest(id, { cmd: "icon", app: args.app });
     case "remote_host_keys":
       await later(500);
       return [

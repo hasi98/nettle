@@ -22,6 +22,7 @@ describe("remote commands", () => {
     [() => remote.connect("d"), "remote_connect", { id: "d" }],
     [() => remote.disconnect("d"), "remote_disconnect", { id: "d" }],
     [() => remote.live("d"), "remote_request", { id: "d", request: { cmd: "live" } }],
+    [() => remote.icon("d", "/a"), "remote_icon", { id: "d", app: "/a" }],
     [() => remote.hostKeys("d"), "remote_host_keys", { id: "d" }],
     [() => remote.trustHost("d", ["SHA256:x"]), "remote_trust_host", { id: "d", fingerprints: ["SHA256:x"] }],
     [() => remote.findPcs(), "remote_find_pcs"],
@@ -43,7 +44,7 @@ describe("remote commands", () => {
   it("covers every command of the contract with its argument names", () => {
     const wanted = [...contract.matchAll(/^\/\/ {3}(remote_\w+)\((?:\{([^}]*)\})?\)/gm)]
       .map(([, name, args = ""]) => [name, args.split(/,(?![^<]*>)/).map(a => a.split(":")[0].trim()).filter(Boolean)]);
-    expect(wanted.length).toBe(19);
+    expect(wanted.length).toBe(20);
     expect(calls.map(([, name, args]) => [name, Object.keys(args ?? {})])).toEqual(wanted);
   });
 

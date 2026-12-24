@@ -892,6 +892,7 @@ pub fn run() {
             remote::commands::remote_disconnect,
             remote::commands::remote_request,
             remote::commands::remote_host_keys,
+            remote::commands::remote_icon,
             remote::commands::remote_trust_host,
             remote::commands::remote_find_pcs,
             remote::commands::remote_pair,

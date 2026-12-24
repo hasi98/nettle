@@ -153,10 +153,10 @@ function Connected({ device, hello, live, trail, paused }: {
         <button type="button" aria-label="Close message" onClick={() => setNotice(null)}>✕</button></p>}
     </div>
     <div role="tabpanel" aria-label={tab} className="rm-panel">
-      {tab === "apps" && <AppsPanel data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy}
+      {tab === "apps" && <AppsPanel id={id} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy}
         onBlock={app => setOpen({ kind: "block", app })} onLimit={app => setOpen({ kind: "limit", app })} onUnblock={app => void unblock(app)} />}
       {tab === "connections" && <ConnectionsPanel rows={connections} search={search} />}
-      {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} />}
+      {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={hello.os === "windows" ? id : null} />}
     </div>
     {tab === "apps" && canChange && blocked + limited > 0 && (
       <footer className="rm-foot">

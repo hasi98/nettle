@@ -39,6 +39,7 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"connections","app":null,"limit":200}` | `connections: [{app, proto, remote_addr, remote_port, domain, domain_source, country, organization, service, first_seen, last_seen, bytes_down, bytes_up}]` | |
 | `{"cmd":"rules"}` | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` | |
 | `{"cmd":"limits"}` | `limits: [{app, exe_path, download_bps, upload_bps}], error` | |
+| `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Windows only | |
 | `{"cmd":"block","app":PATH,"directions":["in","out"],"seconds":null}` | `app, exe_path, expires_at` | yes |
 | `{"cmd":"unblock","app":PATH}` | `app, exe_path` | yes |
 | `{"cmd":"limit","app":PATH,"down":N,"up":N,"off":false}` | `app, exe_path, download_bps, upload_bps` | yes |

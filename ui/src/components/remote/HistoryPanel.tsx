@@ -9,7 +9,7 @@ import { AppMark } from "./ui";
 export type HistoryRange = 7 | 30 | 90;
 const TOP_APPS = 20;
 
-export function HistoryPanel({ usage, range }: { usage: RemoteUsage | null; range: HistoryRange }) {
+export function HistoryPanel({ usage, range, iconsFrom }: { usage: RemoteUsage | null; range: HistoryRange; iconsFrom: string | null }) {
   if (!usage) return <div className="rm-scroll"><p className="rm-empty">Loading history…</p></div>;
   if (!usage.apps.length) return <div className="rm-scroll"><p className="rm-empty">No traffic in the last {range} days.</p></div>;
   const days = usageDays(usage, range);
@@ -32,7 +32,7 @@ export function HistoryPanel({ usage, range }: { usage: RemoteUsage | null; rang
             const name = plain(app.name) || plain(app.exe_path);
             return (
               <tr key={app.exe_path}>
-                <td><div className="rm-app"><AppMark name={name} path={app.exe_path} />
+                <td><div className="rm-app"><AppMark name={name} path={app.exe_path} from={iconsFrom} />
                   <span className="rm-names"><strong title={plain(app.exe_path)}>{name}</strong></span></div></td>
                 <td>{formatBytes(app.bytes_down)}</td><td>{formatBytes(app.bytes_up)}</td><td>{formatBytes(app.bytes_down + app.bytes_up)}</td>
               </tr>

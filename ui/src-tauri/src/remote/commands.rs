@@ -53,6 +53,11 @@ pub async fn remote_request(remote: App<'_>, id: String, request: Value) -> Resu
 }
 
 #[tauri::command]
+pub async fn remote_icon(remote: App<'_>, id: String, app: String) -> Result<Value> {
+    remote.icon(&id, &app).await
+}
+
+#[tauri::command]
 pub async fn remote_host_keys(remote: App<'_>, id: String) -> Result<Vec<HostKey>> {
     remote.host_keys(&id).await
 }

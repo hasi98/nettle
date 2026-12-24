@@ -71,6 +71,17 @@ export function readRules(answer: unknown): RemoteRule[] {
   }));
 }
 
+/** An icon as an image address, or null. A small picture file can unpack to a huge one, so its real size is checked. */
+export function readIcon(answer: unknown): string | null {
+  const png = text(fields(answer).png);
+  if (png.length < 44 || png.length > 90_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+  const head = Uint8Array.from(atob(png.slice(0, 32)), c => c.charCodeAt(0));
+  const view = new DataView(head.buffer);
+  if (view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(12) !== 0x49484452) return null;
+  const fits = (n: number) => n > 0 && n <= 256;
+  return fits(view.getUint32(16)) && fits(view.getUint32(20)) ? `data:image/png;base64,${png}` : null;
+}
+
 export function readLimits(answer: unknown): { limits: RemoteLimit[]; error: string | null } {
   const a = fields(answer);
   return {

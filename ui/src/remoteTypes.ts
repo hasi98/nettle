@@ -99,6 +99,7 @@ export interface HostStatus {
 //   remote_connect({ id }) -> void            progress arrives as "nettle:remote-state"
 //   remote_disconnect({ id }) -> void
 //   remote_request({ id, request }) -> unknown  rejects with a RemoteError object
+//   remote_icon({ id, app }) -> { png: string | null }  saved on this PC after the first time
 //   remote_host_keys({ id }) -> HostKey[]      reads the keys a server presents
 //   remote_trust_host({ id, fingerprints: string[] }) -> void
 //   remote_find_pcs() -> FoundPc[]             PCs on this network that allow remote control

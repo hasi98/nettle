@@ -30,6 +30,7 @@ struct Fake {
     firewall: Mutex<Vec<bool>>,
     changes: Mutex<u32>,
     stopped: Mutex<bool>,
+    extra_app: Mutex<Option<String>>,
 }
 
 impl Fake {
@@ -56,7 +57,8 @@ impl Service for Fake {
         let app = |app_id, name: &str, exe_path: &str, down_bps| AppSummary {
             app_id, name: name.into(), exe_path: exe_path.into(), today_bytes_down: down_bps * 10, today_bytes_up: 5, down_bps, up_bps: down_bps / 10,
         };
-        self.reply(vec![app(1, "Chrome", CHROME, 1000), app(2, "Steam", STEAM, 0)])
+        let extra = lock(&self.extra_app).as_deref().map(|path| app(3, "Extra", path, 0));
+        self.reply([app(1, "Chrome", CHROME, 1000), app(2, "Steam", STEAM, 0)].into_iter().chain(extra).collect())
     }
     fn daily_usage(&self, from: i64, to: i64, app_id: Option<i64>) -> BoxFuture<'_, Result<UsageResponse, String>> {
         let rows = lock(&self.usage).clone();
@@ -147,6 +149,16 @@ async fn answers_as_the_protocol_says() {
     }
     *lock(&fake.stopped) = true;
     assert!(ask(&fake, true, json!({ "cmd": "apps" })).await.unwrap_err().contains("service is not running"));
+}
+
+#[tokio::test]
+async fn gives_icons_only_of_known_apps() {
+    let fake = Fake::default();
+    // Known, but there is no such file on the PC that runs this test.
+    let known = ask(&fake, false, json!({ "cmd": "icon", "app": STEAM })).await.unwrap();
+    assert!(known.as_object().unwrap().contains_key("png"));
+    // This file exists, but Nettle has not seen it use the network.
+    assert!(ask(&fake, true, json!({ "cmd": "icon", "app": r"C:\Windows\explorer.exe" })).await.is_err());
 }
 
 #[tokio::test]
@@ -337,6 +349,25 @@ async fn pairs_with_the_right_code_and_obeys_the_access_at_once() {
     let states: Vec<_> = lock(&viewer.events).iter().filter(|e| e.0 == "nettle:remote-state").map(|e| e.1["status"]["state"].clone()).collect();
     assert_eq!(states, ["connecting", "connected", "error", "connecting", "error"]);
     assert!(lock(&host.events).iter().any(|e| e.0 == "nettle:remote-host" && e.1["request"]["name"] == "viewer"));
+}
+
+#[tokio::test]
+async fn an_icon_is_sent_once_and_kept_until_the_pc_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, viewer, id) = connected(dir.path(), Access::View).await;
+    let app = r"C:\Windows\explorer.exe";
+    assert!(viewer.remote.icon(&id, app).await.is_err());
+    *lock(&host.service.extra_app) = Some(app.into());
+    let first = viewer.remote.icon(&id, app).await.unwrap();
+    assert!(first["png"].as_str().is_some_and(|p| p.starts_with("iVBOR")));
+    assert_eq!(viewer.remote.icon(&id, STEAM).await.unwrap(), json!({ "png": null }));
+    // Now it comes from the disk.
+    *lock(&host.service.extra_app) = None;
+    assert_eq!(viewer.remote.icon(&id, app).await.unwrap(), first);
+    let folder = dir.path().join("viewer").join("remote-icons");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    viewer.remote.remove(&id).await.unwrap();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
 
 #[tokio::test]

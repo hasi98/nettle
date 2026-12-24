@@ -21,7 +21,8 @@ export function loadApps(id: string): Promise<AppsData> {
     .then(([apps, rules, { limits, error }]) => ({ apps, rules, limits, limitsError: error }));
 }
 
-export function AppsPanel({ data, live, os, canChange, search, busy, onBlock, onUnblock, onLimit }: {
+export function AppsPanel({ id, data, live, os, canChange, search, busy, onBlock, onUnblock, onLimit }: {
+  id: string;
   data: AppsData | null;
   live: RemoteLive | undefined;
   os: RemoteHello["os"];
@@ -75,7 +76,7 @@ export function AppsPanel({ data, live, os, canChange, search, busy, onBlock, on
             return (
               <tr key={app.path}>
                 <td>
-                  <div className="rm-app"><AppMark name={app.name} path={app.path} />
+                  <div className="rm-app"><AppMark name={app.name} path={app.path} from={os === "windows" ? id : null} />
                     <span className="rm-names"><strong title={app.name}>{app.name}</strong>{path !== app.name && <small title={path}>{path}</small>}</span>
                   </div>
                 </td>

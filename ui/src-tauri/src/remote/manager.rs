@@ -55,6 +55,7 @@ pub struct Remote {
     /// Held during an attempt of another PC to pair with this one.
     pub(super) pairing: tokio::sync::Mutex<()>,
     known_hosts: PathBuf,
+    pub(super) icons: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
     next_session: AtomicU64,
     /// Changes when a new attempt to pair replaces an older one.
@@ -110,6 +111,7 @@ impl Remote {
             host: Default::default(),
             pairing: Default::default(),
             known_hosts: dir.join("known_hosts"),
+            icons: dir.join("remote-icons"),
             sessions: Default::default(),
             next_session: Default::default(),
             pair_attempt: watch::Sender::new(0),
@@ -219,6 +221,7 @@ impl Remote {
         let kind = self.device(id)?.kind;
         self.store.update(|d| { d.devices.retain(|d| d.id != id); Ok(()) })?;
         self.disconnect(id);
+        self.forget_icons(id);
         if kind == Kind::Pc && !self.store.read(|d| d.devices.iter().any(|d| d.kind == Kind::Pc)) {
             self.close_unused_net(true).await;
         }

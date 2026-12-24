@@ -5,6 +5,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { RemoteHello, RemoteState } from "../../remoteTypes";
 import { appColor } from "../../utils/format";
+import { loadIcon, savedIcon } from "./icons";
 import { toRemoteError } from "./logic";
 
 export function Icon({ path, size = 15 }: { path: string; size?: number }) {
@@ -26,11 +27,28 @@ export function OsMark({ os }: { os: RemoteHello["os"] }) {
   );
 }
 
-/** A letter, never the program's own icon: the path is on the other computer and must not be opened here. */
-export function AppMark({ name, path }: { name: string; path: string }) {
+/** The program's icon as the other PC sends it, or a letter. The path is on that computer and must not be opened here. */
+export function AppMark({ name, path, from }: { name: string; path: string; from: string | null }) {
   const color = appColor(path);
+  const mark = useRef<HTMLSpanElement>(null);
+  const [icon, setIcon] = useState(() => (from && savedIcon(from, path)) || null);
+
+  // Only rows on screen ask for their icon.
+  useEffect(() => {
+    if (!from || icon || !mark.current) return;
+    let gone = false;
+    const seen = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      seen.disconnect();
+      void loadIcon(from, path, () => !gone).then(found => { if (found && !gone) setIcon(found); });
+    });
+    seen.observe(mark.current);
+    return () => { gone = true; seen.disconnect(); };
+  }, [from, path, icon]);
+
+  if (icon) return <img className="rm-app-icon" src={icon} alt="" width={22} height={22} />;
   return (
-    <span className="rm-app-mark" aria-hidden="true" style={{ backgroundColor: `${color}33`, borderColor: `${color}55`, color }}>
+    <span ref={mark} className="rm-app-mark" aria-hidden="true" style={{ backgroundColor: `${color}33`, borderColor: `${color}55`, color }}>
       {(name[0] ?? "?").toUpperCase()}
     </span>
   );
