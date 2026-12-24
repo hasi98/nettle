@@ -163,7 +163,7 @@ export function AppDetailView({
 
       {/* Compact 1h chart */}
       <div
-        className="h-[155px] px-3 py-1.5 border-b shrink-0"
+        className="h-[max(155px,24vh)] px-3 py-1.5 border-b shrink-0"
         style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--chart-surface)" }}
       >
         <div ref={chartEl} className="w-full h-full" />
@@ -206,12 +206,12 @@ export function AppDetailView({
           <table className="w-full table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                <th className="w-[30%] px-3.5 py-2">Host / IP</th>
-                <th className="w-[10%] px-2 py-2">Country</th>
-                <th className="w-[24%] px-2.5 py-2">Network</th>
-                <th className="w-[17%] px-2 py-2">Service / Port</th>
-                <th className="w-[9%] px-2 py-2">Dir</th>
-                <th className="w-[10%] px-3.5 py-2 text-right">Bytes</th>
+                <th className="w-[30%] max-[961px]:w-[29%] xl:w-auto px-3.5 py-2">Host / IP</th>
+                <th className="w-[10%] xl:w-[100px] px-2 py-2">Country</th>
+                <th className="w-[24%] max-[961px]:w-[22%] xl:w-[27%] px-2.5 py-2">Network</th>
+                <th className="w-[17%] max-[961px]:w-[18%] xl:w-[210px] px-2 py-2">Service / Port</th>
+                <th className="w-[9%] max-[961px]:w-[8%] xl:w-[80px] px-2 py-2">Dir</th>
+                <th className="w-[10%] max-[961px]:w-[13%] xl:w-[120px] px-3.5 py-2 text-right">Bytes</th>
               </tr>
             </thead>
             <tbody>
@@ -236,7 +236,7 @@ export function AppDetailView({
                     <td className="px-2.5 py-1.5 text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
                       {c.asn_org ?? "unknown"}
                     </td>
-                    <td className="px-2 py-1.5 text-[11px] tabular-nums whitespace-nowrap">
+                    <td className="px-2 py-1.5 text-[11px] tabular-nums truncate">
                       {c.likely_encrypted && <span className="mr-1" title="Usually encrypted">🔒</span>}
                       {c.service ? `${c.service} (${c.remote_port})` : c.remote_port}{" "}
                       <span className="text-[9px] uppercase" style={{ color: "var(--text-secondary)" }}>
@@ -244,7 +244,7 @@ export function AppDetailView({
                       </span>
                     </td>
                     <td className="px-2 py-1.5 text-[11px] uppercase">{c.direction}</td>
-                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right">
+                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right whitespace-nowrap">
                       {formatBytes(c.bytes_down + c.bytes_up)}
                     </td>
                   </tr>
@@ -256,10 +256,10 @@ export function AppDetailView({
           <table className="w-full table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
-                <th className="w-[50%] px-3.5 py-2">Domain</th>
-                <th className="w-[15%] px-2.5 py-2">Country</th>
-                <th className="w-[18%] px-2.5 py-2">Source</th>
-                <th className="w-[17%] px-3.5 py-2 text-right">Bytes</th>
+                <th className="w-[50%] xl:w-auto px-3.5 py-2">Domain</th>
+                <th className="w-[15%] xl:w-[150px] px-2.5 py-2">Country</th>
+                <th className="w-[18%] xl:w-[180px] px-2.5 py-2">Source</th>
+                <th className="w-[17%] xl:w-[150px] px-3.5 py-2 text-right">Bytes</th>
               </tr>
             </thead>
             <tbody>
@@ -279,7 +279,7 @@ export function AppDetailView({
                     <td className="px-2.5 py-1.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
                       {d.domain_source}
                     </td>
-                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right">
+                    <td className="px-3.5 py-1.5 text-[11px] tabular-nums text-right whitespace-nowrap">
                       {formatBytes(d.bytes_down + d.bytes_up)}
                     </td>
                   </tr>
