@@ -164,7 +164,9 @@ export function useAction() {
       setBusy(false);
     }
   };
-  return { busy, error, setError, run };
+  /** For a page that stays open after the action. */
+  const reset = () => { setBusy(false); setError(""); };
+  return { busy, error, setError, run, reset };
 }
 
 /** Asks before something that is hard to undo. */

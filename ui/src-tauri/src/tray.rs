@@ -62,8 +62,13 @@ pub fn setup_tray(
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let client = handle.state::<crate::service_client::NettleClient>();
-                    if client.panic_firewall().await.is_ok() {
-                        let _ = handle.emit("nettle:firewall-changed", ());
+                    match client.panic_firewall().await {
+                        Ok(_) => { let _ = handle.emit("nettle:firewall-changed", ()); }
+                        // The main window asks for permission.
+                        Err(e) if e.contains(nettle_lock::LOCKED) => {
+                            crate::ensure_main_window(&handle, &handle.state::<crate::RuntimeFlags>().window_active);
+                        }
+                        Err(_) => {}
                     }
                 });
             }

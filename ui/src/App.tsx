@@ -36,6 +36,9 @@ const AlertsView = lazy(() => import("./components/AlertsView").then(m => ({ def
 const DevicesView = lazy(() => import("./components/DevicesView").then(m => ({ default: m.DevicesView })));
 const RemoteView = lazy(() => import("./components/remote/RemoteView").then(m => ({ default: m.RemoteView })));
 const PairRequest = lazy(() => import("./components/remote/PairRequest").then(m => ({ default: m.PairRequest })));
+const LockStrip = lazy(() => import("./components/lock/LockStrip").then(m => ({ default: m.LockStrip })));
+const LockRequest = lazy(() => import("./components/lock/LockRequest").then(m => ({ default: m.LockRequest })));
+const UnlockPrompt = lazy(() => import("./components/lock/LockDialog").then(m => ({ default: m.UnlockPrompt })));
 import type { SettingsSection } from "./components/SettingsModal";
 const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
 const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
@@ -469,6 +472,8 @@ function MainApp() {
           </div>
         )}
 
+        {(isTauri() || preview) && (activeTab === "protect" || activeTab === "remote") && <Suspense fallback={null}><LockStrip /></Suspense>}
+
         {/* Active Workspace */}
         <main data-view={activeTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {activeTab !== "traffic" && !selectedApp && (
@@ -557,7 +562,7 @@ function MainApp() {
         </main>
       </div>
 
-      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /></Suspense>}
+      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /><LockRequest /><UnlockPrompt window="main" /></Suspense>}
       {settingsOpen && <Suspense fallback={null}><SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}

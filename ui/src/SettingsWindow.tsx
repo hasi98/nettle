@@ -5,6 +5,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import type { UiSettings, ServiceStatus, UpdateCheckResult } from "./types";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { UnlockPrompt } from "./components/lock/LockDialog";
 import { resolveIsDark, useAppearance } from "./appearance";
 
 export function SettingsWindow() {
@@ -75,6 +76,7 @@ function DetachedSettings({ settings, reduce, status, section }: {
           .catch(e => setError(String(e)));
       }}
     />
+    <UnlockPrompt window="settings" />
     {error && <div role="alert" className="fixed bottom-1 left-2 z-[60] text-red-400">{error}</div>}
   </>;
 }

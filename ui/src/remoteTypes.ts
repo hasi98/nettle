@@ -87,7 +87,30 @@ export interface HostStatus {
   pairing: { code: string; expires_at: number } | null;
   /** Someone typed the right code and is waiting for an answer. */
   request: { id: string; name: string } | null;
+  /** A paired PC asks to manage this one. */
+  lock_request: { id: string; name: string } | null;
   controllers: RemoteController[];
+}
+
+/** The lock of a PC. While it is on and not open, only its manager can change blocks, limits and settings. */
+export interface LockStatus {
+  /** False for the portable app. */
+  available: boolean;
+  locked: boolean;
+  /** Set while the lock is on but open. */
+  open_until: number | null;
+  /** The PC that manages this one. */
+  owner: { id: string; name: string } | null;
+  has_passcode: boolean;
+  /** Set while no passcode is accepted after too many wrong ones. */
+  wait_until: number | null;
+  /** The Windows user of that PC is an administrator, who can always remove the lock. */
+  admin_account: boolean;
+}
+
+export interface RemoteLockStatus extends LockStatus {
+  /** This PC is the manager. */
+  mine: boolean;
 }
 
 // Commands (invoke):
@@ -111,9 +134,23 @@ export interface HostStatus {
 //   remote_host_answer({ requestId, access: RemoteAccess | null }) -> HostStatus   null refuses
 //   remote_host_set_access({ id, access }) -> HostStatus
 //   remote_host_forget({ id }) -> HostStatus
+//   remote_lock_status({ id }) -> RemoteLockStatus
+//   remote_lock_request({ id }) -> void        the user there answers with lock_answer
+//   remote_lock_passcode({ id, passcode: string | null }) -> void   null leaves only administrators
+//   remote_lock_off({ id }) -> void
+// The lock of this PC:
+//   lock_status() -> LockStatus
+//   lock_open({ passcode }) -> void
+//   lock_close() -> void
+//   lock_remove({ passcode }) -> void
+//   lock_set_passcode({ new: string | null, old }) -> void
+//   lock_as_admin({ action: on | off | open | passcode, passcode: string | null }) -> boolean   false if someone said no
+//   lock_answer({ id, accept }) -> HostStatus
 // Events (listen):
 //   "nettle:remote-state"  { id: string; status: RemoteState }
 //   "nettle:remote-host"   HostStatus
+//   "nettle:lock-changed"  nothing
+//   "nettle:locked"        "main" | "settings"   a change was refused; that window asks for permission
 
 export interface RemoteStatusInfo {
   version: string;

@@ -69,7 +69,8 @@ pub enum Request {
     Lock,
     LockChallenge,
     /// Asks the user of this PC to let the other PC manage it.
-    LockRequest,
+    #[serde(rename = "lock_request")]
+    AskForLock,
     /// The service reads the details of these.
     Block {},
     Unblock {},
@@ -99,7 +100,7 @@ pub fn after(request: &[u8]) -> After {
     use Request::*;
     match serde_json::from_slice::<Value>(request).and_then(serde_json::from_value::<Request>) {
         Ok(Block {} | Unblock {} | Limit {} | Panic | Signed { .. }) => After::Refresh,
-        Ok(LockRequest) => After::AskForLock,
+        Ok(AskForLock) => After::AskForLock,
         _ => After::Nothing,
     }
 }
@@ -144,7 +145,7 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
         Request::Icon { app } => icon(service, &app).await,
         Request::Lock => service.lock_status().await.map(with_account),
         Request::LockChallenge => service.lock_challenge().await,
-        Request::LockRequest => match service.lock_status().await {
+        Request::AskForLock => match service.lock_status().await {
             Ok(lock) if lock["available"] != true => Err("The lock needs the installed Nettle on that PC, not the portable one.".into()),
             lock => lock.map(|_| json!({})),
         },

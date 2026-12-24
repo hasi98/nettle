@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /* The Remote tab, its dialogs, and the request window that can show on any tab. */
-.rm,.rm-dialog {
+.rm,.rm-dialog,.lock-page {
   font-size:12px; line-height:1.45;
   --line:var(--glass-border); --muted:var(--text-secondary); --edge:color-mix(in srgb,var(--text-secondary) 38%,transparent);
   --wash:color-mix(in srgb,var(--accent) 12%,transparent); --upload:#fa995d;
 }
 .rm {display:flex;flex:1;min-height:0}
-.rm small,.rm-dialog small {font-size:11px;color:var(--muted)}
-.rm :focus-visible,.rm-dialog :focus-visible {outline:2px solid var(--accent-text);outline-offset:1px}
+.rm small,.rm-dialog small,.lock-page small {font-size:11px;color:var(--muted)}
+.rm :focus-visible,.rm-dialog :focus-visible,.lock-page :focus-visible {outline:2px solid var(--accent-text);outline-offset:1px}
 .rm-muted,.rm-note {color:var(--muted)}
 .rm-red {color:var(--status-err)}
 .rm-error {color:var(--status-err);overflow-wrap:anywhere}
@@ -20,13 +20,13 @@
 .rm-btn {display:inline-flex;flex:none;align-items:center;justify-content:center;gap:5px;height:27px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:var(--glass-strip-bg);white-space:nowrap;cursor:pointer}
 .rm-btn:hover:not(:disabled) {background:var(--wash);color:var(--accent-text)}
 .rm-btn.rm-red:hover:not(:disabled) {background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err)}
-.rm :disabled,.rm-dialog :disabled {opacity:.55;cursor:default}
+.rm :disabled,.rm-dialog :disabled,.lock-page :disabled {opacity:.55;cursor:default}
 .rm-btn.rm-primary,.rm-btn.rm-primary:hover:not(:disabled) {border-color:transparent;background:var(--accent);color:var(--on-accent);font-weight:600}
 .rm-btn.rm-danger,.rm-btn.rm-danger:hover:not(:disabled) {border-color:transparent;background:color-mix(in srgb,var(--status-err) 82%,black);color:#fff;font-weight:600}
 .rm-btn:is(.rm-primary,.rm-danger):hover:not(:disabled) {filter:brightness(1.1)}
 .rm-square {width:27px;padding:0}
 .rm-link {color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
-:is(.rm,.rm-dialog) :is(select,input:not([type=checkbox],[type=search])) {height:30px;min-width:0;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit}
+:is(.rm,.rm-dialog,.lock-page) :is(select,input:not([type=checkbox],[type=search])) {height:30px;min-width:0;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit}
 :is(.rm,.rm-dialog) select {cursor:pointer}
 .rm-dialog input::placeholder,.rm input::placeholder {color:color-mix(in srgb,var(--muted) 75%,transparent)}
 .rm-dialog input[aria-invalid] {border-color:var(--status-err)}
@@ -52,7 +52,7 @@
 .rm-cards button {display:flex;align-items:center;gap:10px;min-width:0;padding:11px 12px;border:1px solid var(--edge);border-radius:10px;background:var(--glass-subtle-bg);text-align:left;cursor:pointer}
 .rm-cards button:hover:not(:disabled) {background:var(--wash)}
 .rm-cards [aria-checked=true] {border-color:var(--accent);background:var(--wash);box-shadow:inset 0 0 0 1px var(--accent)}
-.rm-cards small {white-space:normal}
+.rm-cards .rm-names > small {white-space:normal}
 .rm-list {display:grid;gap:4px;max-height:118px;overflow:auto;padding:2px}
 .rm-list button {display:flex;align-items:center;gap:9px;min-width:0;padding:6px 9px;border:1px solid var(--edge);border-radius:8px;text-align:left;cursor:pointer}
 .rm-list button:hover {background:var(--wash)}
@@ -202,6 +202,15 @@
 .rm-welcome {display:grid;gap:14px;max-width:470px;margin:auto;padding:24px;text-align:center}
 .rm-welcome h2 {text-wrap:balance;font-size:16px;font-weight:600;letter-spacing:-.3px}
 .rm-welcome p {color:var(--muted)}
+
+/* The Lock page of Settings */
+.lock-page {display:grid;align-content:start;gap:12px}
+.lock-page h2 {font-size:14px;font-weight:600}
+.lock-page p {color:var(--muted)}
+.lock-page p.rm-error {color:var(--status-err)}
+.lock-page p b {color:var(--text-primary);font-weight:600}
+.lock-buttons {display:flex;flex-wrap:wrap;gap:8px}
+:is(.lock-page,.rm-dialog) p.lock-warning {padding:9px 11px;border-radius:8px;background:color-mix(in srgb,var(--status-warn) 12%,transparent)}
 
 /* Dialogs */
 .rm-dialog {width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 32px);margin:auto;padding:18px 20px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:14px;background:var(--chart-surface);color:var(--text-primary);box-shadow:0 18px 50px #0007}

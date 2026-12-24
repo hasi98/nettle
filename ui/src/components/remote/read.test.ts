@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { readApps, readConnections, readIcon, readLimits, readLive, readRules, readStatus, readUsage } from "./read";
+import { readApps, readConnections, readIcon, readLimits, readLive, readLock, readRules, readStatus, readUsage } from "./read";
 
 describe("answers from other computers", () => {
   it.each([null, undefined, 7, "text", [], {}, { apps: "no", rules: 1, connections: null, limits: {}, by_day: [null, 3] }])(
@@ -12,6 +12,7 @@ describe("answers from other computers", () => {
       expect(readConnections(answer)).toEqual([]);
       expect(readRules(answer)).toEqual([]);
       expect(readLimits(answer)).toEqual({ limits: [], error: null });
+      expect(readLock(answer)).toMatchObject({ available: false, locked: false, owner: null, mine: false });
     });
 
   it("takes only small PNG icons", () => {

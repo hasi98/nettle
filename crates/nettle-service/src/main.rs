@@ -174,14 +174,12 @@ fn main() {
 
 /// The exit code tells the app what happened: 0 done, 1 failed, 2 refused.
 fn run_lock(args: &[String]) -> Result<(), String> {
-    if !is_elevated().unwrap_or(false) {
-        return Err("Error: nettle-service lock requires Administrator privileges.".into());
-    }
-    match lock::admin_command(args) {
+    // The app starts this with a hidden console, so nothing here may wait for a key.
+    let allowed = is_elevated().unwrap_or(false);
+    match if allowed { lock::admin_command(args) } else { Err("Only a Windows administrator can change the lock.".into()) } {
         Ok(true) => Ok(()),
         Ok(false) => std::process::exit(2),
         Err(error) => {
-            // The app starts this without a console.
             lock::show_error(&error);
             std::process::exit(1);
         }

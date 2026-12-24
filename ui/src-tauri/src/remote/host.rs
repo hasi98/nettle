@@ -239,7 +239,7 @@ impl Remote {
         if !is_closed || state["owner"].is_null() || of.is_some_and(|id| state["owner"]["id"] != id) {
             return Ok(());
         }
-        self.emit("nettle:locked", &());
+        self.emit("nettle:locked", &"main");
         Err(other(nettle_lock::LOCKED))
     }
 

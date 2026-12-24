@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { remote } from "../../remoteApi";
-import type { RemoteConnection, RemoteDevice, RemoteHello, RemoteLive, RemoteStatusInfo, RemoteUsage } from "../../remoteTypes";
+import type { RemoteConnection, RemoteDevice, RemoteHello, RemoteLive, RemoteLockStatus, RemoteStatusInfo, RemoteUsage } from "../../remoteTypes";
 import { formatBytes, formatRate } from "../../utils/format";
 import { AppsPanel, BlockDialog, LimitDialog, loadApps, type AppsData } from "./AppsPanel";
 import { Legend, LiveChart } from "./Charts";
@@ -11,6 +11,7 @@ import { nameOf, osOf } from "./DeviceList";
 import { HistoryPanel, type HistoryRange } from "./HistoryPanel";
 import { plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
 import { Problem } from "./Problem";
+import { RemoteLock } from "./RemoteLock";
 import { Choice, Confirm, Icon, Menu, OsMark, StateDot, stateText, type MenuItem } from "./ui";
 import { useTable } from "./useRemote";
 
@@ -67,7 +68,7 @@ export function Waiting({ text, busy = false, children }: { text: string; busy?:
 }
 
 type Tab = "apps" | "connections" | "history";
-type Open = { kind: "block" | "limit"; app: AppRow } | { kind: "panic" } | null;
+type Open = { kind: "block" | "limit"; app: AppRow } | { kind: "panic" | "lock" } | null;
 const CONNECTIONS = 200;
 
 function Connected({ device, hello, live, trail, paused }: {
@@ -83,6 +84,7 @@ function Connected({ device, hello, live, trail, paused }: {
   const [changes, setChanges] = useState(0);
   const [totals, setTotals] = useState<RemoteStatusInfo | null>(null);
   const [apps, setApps] = useState<AppsData | null>(null);
+  const [lock, setLock] = useState<RemoteLockStatus | null>(null);
   const [connections, setConnections] = useState<RemoteConnection[] | null>(null);
   const [usage, setUsage] = useState<{ range: HistoryRange; data: RemoteUsage } | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -90,6 +92,9 @@ function Connected({ device, hello, live, trail, paused }: {
   const show = <T,>(set: (value: T) => void) => (value: T) => { set(value); setLoadError(""); };
 
   useTable({ name: `${id} status`, on: !paused, again: changes, load: () => remote.status(id), done: setTotals, failed });
+  // An older Nettle has no lock and answers with an error.
+  const canLock = device.kind === "pc" && hello.os === "windows" && hello.can_control;
+  useTable({ name: `${id} lock`, on: !paused && canLock, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
   useTable({ name: `${id} apps`, on: !paused && tab === "apps", again: changes, load: () => loadApps(id), done: show(setApps), failed });
   useTable({
     name: `${id} connections`, on: !paused && tab === "connections", again: 0,
@@ -146,6 +151,7 @@ function Connected({ device, hello, live, trail, paused }: {
             value={search} onChange={e => setSearch(e.target.value)} /></label>}
     </div>
     {!canChange && tab === "apps" && <p className="rm-strip"><b>View only.</b> {viewOnlyReason(device)}</p>}
+    {tab === "apps" && lock?.locked && !lock.mine && <p className="rm-strip"><b>Locked.</b> {lock.owner ? `Only ${plain(lock.owner.name)} can change this computer.` : "Changes have to be allowed on that computer."}</p>}
     {tab === "apps" && apps?.limitsError && <p className="rm-strip" data-bad>Speed limits do not work on this computer now: {plain(apps.limitsError)}</p>}
     {loadError && <p className="rm-strip" data-bad role="status">Could not refresh. {loadError}</p>}
     <div role="status">
@@ -158,11 +164,13 @@ function Connected({ device, hello, live, trail, paused }: {
       {tab === "connections" && <ConnectionsPanel rows={connections} search={search} />}
       {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={hello.os === "windows" ? id : null} />}
     </div>
-    {tab === "apps" && canChange && blocked + limited > 0 && (
+    {tab === "apps" && canChange && (blocked + limited > 0 || canLock) && (
       <footer className="rm-foot">
-        <button type="button" className="rm-btn rm-red" onClick={() => setOpen({ kind: "panic" })}>Remove all blocks and limits</button>
+        {canLock && <button type="button" className="rm-btn rm-first" onClick={() => setOpen({ kind: "lock" })}>{lock?.locked && lock.mine ? "Lock is on…" : "Lock changes…"}</button>}
+        {blocked + limited > 0 && <button type="button" className="rm-btn rm-red" onClick={() => setOpen({ kind: "panic" })}>Remove all blocks and limits</button>}
       </footer>
     )}
+    {open?.kind === "lock" && <RemoteLock id={id} computer={computer} onClose={() => { setOpen(null); setChanges(n => n + 1); }} onDone={changed} />}
     {open?.kind === "block" && <BlockDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "limit" && <LimitDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "panic" && (

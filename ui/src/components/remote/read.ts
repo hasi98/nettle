@@ -4,7 +4,7 @@
 // empty values here, so one bad answer cannot break the tab.
 
 import type {
-  RemoteApp, RemoteConnection, RemoteLimit, RemoteLive, RemoteRule, RemoteStatusInfo, RemoteUsage,
+  RemoteApp, RemoteConnection, RemoteLimit, RemoteLive, RemoteLockStatus, RemoteRule, RemoteStatusInfo, RemoteUsage,
 } from "../../remoteTypes";
 
 type Fields = Record<string, unknown>;
@@ -69,6 +69,17 @@ export function readRules(answer: unknown): RemoteRule[] {
     direction: r.direction === "in" ? "in" : "out", action: r.action === "block" ? "block" : "allow",
     expires_at: orNull(num(r.expires_at)), enabled: r.enabled !== false,
   }));
+}
+
+export function readLock(answer: unknown): RemoteLockStatus {
+  const a = fields(answer);
+  const owner = fields(a.owner);
+  const is = (v: unknown) => v === true;
+  return {
+    available: is(a.available), locked: is(a.locked), open_until: orNull(num(a.open_until)),
+    owner: text(owner.id) ? { id: text(owner.id), name: text(owner.name) } : null,
+    has_passcode: is(a.has_passcode), wait_until: orNull(num(a.wait_until)), admin_account: is(a.admin_account), mine: is(a.mine),
+  };
 }
 
 /** An icon as an image address, or null. A small picture file can unpack to a huge one, so its real size is checked. */

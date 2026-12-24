@@ -5,10 +5,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  readApps, readConnections, readIcon, readLimits, readLive, readRules, readStatus, readUsage,
+  readApps, readConnections, readIcon, readLimits, readLive, readLock, readRules, readStatus, readUsage,
 } from "./components/remote/read";
 import type {
-  FoundPc, HostKey, HostStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
+  FoundPc, HostKey, HostStatus, LockStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
 } from "./remoteTypes";
 
 // The browser preview answers from sample data. Production builds leave all of it out.
@@ -72,5 +72,25 @@ export const remote = {
   hostAnswer: (requestId: string, access: RemoteAccess | null) => call<HostStatus>("remote_host_answer", { requestId, access }),
   hostSetAccess: (id: string, access: RemoteAccess) => call<HostStatus>("remote_host_set_access", { id, access }),
   hostForget: (id: string) => call<HostStatus>("remote_host_forget", { id }),
+  lockStatus: (id: string) => call<unknown>("remote_lock_status", { id }).then(readLock),
+  lockRequest: (id: string) => call<void>("remote_lock_request", { id }),
+  lockPasscode: (id: string, passcode: string | null) => call<void>("remote_lock_passcode", { id, passcode }),
+  lockOff: (id: string) => call<void>("remote_lock_off", { id }),
   onHost: (handler: (status: HostStatus) => void, ready: () => void) => on("nettle:remote-host", handler, ready),
+};
+
+export type AdminAction = "on" | "off" | "open" | "passcode";
+
+/** The lock of this PC. */
+export const lockApi = {
+  status: () => call<LockStatus>("lock_status"),
+  open: (passcode: string) => call<void>("lock_open", { passcode }),
+  close: () => call<void>("lock_close"),
+  remove: (passcode: string) => call<void>("lock_remove", { passcode }),
+  setPasscode: (passcode: string | null, old: string) => call<void>("lock_set_passcode", { new: passcode, old }),
+  /** Windows asks for an administrator. Resolves to false if someone said no. */
+  asAdmin: (action: AdminAction, passcode: string | null = null) => call<boolean>("lock_as_admin", { action, passcode }),
+  answer: (id: string, accept: boolean) => call<HostStatus>("lock_answer", { id, accept }),
+  onChange: (handler: () => void, ready: () => void) => on<unknown>("nettle:lock-changed", handler, ready),
+  onRefused: (handler: (window: string) => void) => on<string>("nettle:locked", handler, () => {}),
 };

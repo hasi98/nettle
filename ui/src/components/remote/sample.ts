@@ -4,12 +4,15 @@
 //   ?preview&empty     no computers yet
 //   ?preview&nobody    no Windows PC is found on the network
 //   ?preview&icons     every Windows app has a (plain blue) icon
+//   ?preview&locked    this PC is locked, with &passcode (it is "secret1") or &managed by another PC
+//   ?preview&control   the Windows PC allows changes, so it can be locked
+//   ?preview&lockme    another PC asks to manage this one after 2 seconds
 //   ?preview&asking    another PC asks for access after 2 seconds, on any tab
 // The code 1234 5678 is right. A server address that contains an error code, such as
 // not_installed.example.com, answers with that error. "Show code" leads to a request after 8 seconds.
 
 import type {
-  HostStatus, RemoteAccess, RemoteConnection, RemoteDevice, RemoteErrorCode, RemoteHello, RemoteLimit, RemoteRule, RemoteState, ServerInput,
+  HostStatus, LockStatus, RemoteAccess, RemoteConnection, RemoteDevice, RemoteErrorCode, RemoteHello, RemoteLimit, RemoteRule, RemoteState, ServerInput,
 } from "../../remoteTypes";
 
 type Args = Record<string, unknown>;
@@ -54,7 +57,7 @@ const linux: Computer = {
   ],
 };
 const windows: Computer = {
-  hello: { version: "1.2.0", os: "windows", name: "STUDY-PC", can_control: false },
+  hello: { version: "1.2.0", os: "windows", name: "STUDY-PC", can_control: options.has("control") },
   apps: [
     { name: "Firefox", path: "C:\\Program Files\\Mozilla Firefox\\firefox.exe", down: 1.4 * MB, up: 88 * KB, today: 5.7 * GB },
     { name: "Steam", path: "C:\\Program Files (x86)\\Steam\\steam.exe", down: 6.2 * MB, up: 120 * KB, today: 21.3 * GB },
@@ -88,7 +91,7 @@ let devices: RemoteDevice[] = options.has("empty") ? [] : [
 const computers = new Map<string, Computer>([["web", linux], ["study", windows]]);
 const trusted = new Set(["web"]);
 let host: HostStatus = {
-  enabled: options.has("asking"), name: "DESK-PC", error: null, pairing: null, request: null,
+  enabled: options.has("asking"), name: "DESK-PC", error: null, pairing: null, request: null, lock_request: null,
   controllers: [{ id: "tablet", name: "GARDEN-LAPTOP", access: "view", paired_at: now() - 86_400 * 20, last_seen: now() - 7200, connected: false }],
 };
 let searches = 0;
@@ -102,6 +105,22 @@ function setHost(change: Partial<HostStatus>): HostStatus {
 }
 const askSoon = (ms: number) => { request = setTimeout(() => setHost({ pairing: null, request: { id: `r${now()}`, name: "KITCHEN-LAPTOP" } }), ms); };
 if (options.has("asking")) askSoon(2000);
+if (options.has("lockme")) setTimeout(() => setHost({ lock_request: { id: "tablet", name: "GARDEN-LAPTOP" } }), 2000);
+
+const OPEN: LockStatus = { available: true, locked: false, open_until: null, owner: null, has_passcode: false, wait_until: null, admin_account: options.has("admin") };
+let lock: LockStatus = {
+  ...OPEN, locked: options.has("locked"), has_passcode: options.has("passcode"), owner: options.has("managed") ? { id: "tablet", name: "GARDEN-LAPTOP" } : null,
+};
+let passcode = "secret1";
+let wrong = 0;
+const remoteLocks = new Map<string, LockStatus & { mine: boolean }>();
+const setLock = (change: Partial<LockStatus>) => { lock = { ...lock, ...change }; emit("nettle:lock-changed", null); };
+function checkPasscode(tried: unknown) {
+  if (tried === passcode) return;
+  if (++wrong < 5) throw "Wrong passcode.";
+  setLock({ wait_until: now() + 60 });
+  throw "Wrong passcode. Wait 1 minute before the next try.";
+}
 
 function setStatus(id: string, status: RemoteState) {
   if (!devices.some(d => d.id === id)) return;
@@ -278,6 +297,28 @@ async function run(command: string, args: Args): Promise<unknown> {
     case "remote_host_set_access":
       return setHost({ controllers: host.controllers.map(c => (c.id === id ? { ...c, access: args.access as RemoteAccess } : c)) });
     case "remote_host_forget": return setHost({ controllers: host.controllers.filter(c => c.id !== id) });
+    case "remote_lock_status": return remoteLocks.get(id) ?? { ...OPEN, admin_account: true, mine: false };
+    case "remote_lock_request":
+      setTimeout(() => remoteLocks.set(id, { ...OPEN, locked: true, owner: { id: "us", name: host.name }, mine: true }), 5000);
+      return null;
+    case "remote_lock_passcode": remoteLocks.set(id, { ...remoteLocks.get(id)!, has_passcode: args.passcode !== null }); return null;
+    case "remote_lock_off": remoteLocks.delete(id); return null;
+    case "lock_status": return lock;
+    case "lock_open": checkPasscode(args.passcode); setLock({ open_until: now() + 600 }); return null;
+    case "lock_close": setLock({ open_until: null }); return null;
+    case "lock_remove": checkPasscode(args.passcode); setLock(OPEN); return null;
+    case "lock_set_passcode": checkPasscode(args.old); passcode = String(args.new); setLock({ has_passcode: args.new !== null }); return null;
+    case "lock_as_admin":
+      await later(1500);
+      if (args.passcode) passcode = String(args.passcode);
+      if (args.action === "on") setLock({ ...OPEN, locked: true, has_passcode: Boolean(args.passcode) });
+      if (args.action === "off") setLock(OPEN);
+      if (args.action === "open") setLock({ open_until: now() + 600 });
+      if (args.action === "passcode") setLock({ has_passcode: true, wait_until: null });
+      return true;
+    case "lock_answer":
+      if (args.accept) setLock({ ...OPEN, locked: true, owner: host.lock_request });
+      return setHost({ lock_request: null });
     default: throw new Error(`No sample answer for ${command}${device ? "" : " (unknown computer)"}`);
   }
 }

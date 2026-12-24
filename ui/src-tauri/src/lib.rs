@@ -763,7 +763,11 @@ pub fn run() {
                 });
             }
             let handle = app.handle().clone();
-            let _ = app.state::<NettleClient>().on_locked.set(Box::new(move || { let _ = handle.emit("nettle:locked", ()); }));
+            let _ = app.state::<NettleClient>().on_locked.set(Box::new(move || {
+                // The window whose button was refused asks for permission.
+                let settings = handle.get_webview_window("settings").is_some_and(|w| w.is_focused().unwrap_or(false));
+                let _ = handle.emit("nettle:locked", if settings { "settings" } else { "main" });
+            }));
             spawn_live_ws_loop(app.handle().clone(), paused_setup, active_setup);
             spawn_alerts_ws_loop(app.handle().clone());
             let handle = app.handle().clone();

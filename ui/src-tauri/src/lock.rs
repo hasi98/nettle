@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TokenElevationType, TokenElevationTypeLimited, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::remote::{passcode_problem, HostStatus, Remote};
 use crate::service_client::NettleClient;
@@ -59,7 +59,8 @@ fn run_elevated(exe: &Path, args: &str, window: isize) -> Result<bool, String> {
         lpVerb: w!("runas"),
         lpFile: PCWSTR(exe.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        // Hides only the console. The question is a window of its own.
+        nShow: SW_HIDE.0,
         ..Default::default()
     };
     // SAFETY: the texts outlive the calls, and the process handle is closed once.

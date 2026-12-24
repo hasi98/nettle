@@ -5,7 +5,7 @@ const invoke = vi.hoisted(() => vi.fn());
 const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-import { remote } from "./remoteApi";
+import { lockApi, remote } from "./remoteApi";
 import contract from "./remoteTypes.ts?raw";
 
 const input = { name: "Web", host: "web.example.com", user: "", port: null, identity_file: null, view_only: true };
@@ -34,6 +34,17 @@ describe("remote commands", () => {
     [() => remote.hostAnswer("r", null), "remote_host_answer", { requestId: "r", access: null }],
     [() => remote.hostSetAccess("c", "control"), "remote_host_set_access", { id: "c", access: "control" }],
     [() => remote.hostForget("c"), "remote_host_forget", { id: "c" }],
+    [() => remote.lockStatus("d"), "remote_lock_status", { id: "d" }],
+    [() => remote.lockRequest("d"), "remote_lock_request", { id: "d" }],
+    [() => remote.lockPasscode("d", "secret1"), "remote_lock_passcode", { id: "d", passcode: "secret1" }],
+    [() => remote.lockOff("d"), "remote_lock_off", { id: "d" }],
+    [() => lockApi.status(), "lock_status"],
+    [() => lockApi.open("secret1"), "lock_open", { passcode: "secret1" }],
+    [() => lockApi.close(), "lock_close"],
+    [() => lockApi.remove("secret1"), "lock_remove", { passcode: "secret1" }],
+    [() => lockApi.setPasscode("secret2", "secret1"), "lock_set_passcode", { new: "secret2", old: "secret1" }],
+    [() => lockApi.asAdmin("on"), "lock_as_admin", { action: "on", passcode: null }],
+    [() => lockApi.answer("c", true), "lock_answer", { id: "c", accept: true }],
   ];
 
   it.each(calls)("%s", async (run, command, args) => {
@@ -42,9 +53,9 @@ describe("remote commands", () => {
   });
 
   it("covers every command of the contract with its argument names", () => {
-    const wanted = [...contract.matchAll(/^\/\/ {3}(remote_\w+)\((?:\{([^}]*)\})?\)/gm)]
+    const wanted = [...contract.matchAll(/^\/\/ {3}((?:remote|lock)_\w+)\((?:\{([^}]*)\})?\)/gm)]
       .map(([, name, args = ""]) => [name, args.split(/,(?![^<]*>)/).map(a => a.split(":")[0].trim()).filter(Boolean)]);
-    expect(wanted.length).toBe(20);
+    expect(wanted.length).toBe(31);
     expect(calls.map(([, name, args]) => [name, Object.keys(args ?? {})])).toEqual(wanted);
   });
 
