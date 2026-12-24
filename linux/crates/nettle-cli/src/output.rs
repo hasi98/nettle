@@ -1,82 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Turns the service's answers into tables.
+//! Turns the service's answers into text.
 
 use nettle_core::alerts::format_bytes;
 use serde_json::Value;
 
-/// App and host names come from other programs and the network. Remove control characters so
-/// they cannot send commands to the terminal.
-fn clean(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+use crate::term;
+use crate::text::{
+    bar, clean, clean_lines, clock, count, date, date_time, duration, line, number, paint, rows, size, speed, style,
+    table, table_with_width, text, text_or, when, wrap, Cell, Color, Cut,
+};
+use crate::views;
+
+/// From this width on there is room for the names of ports, for user names, and for wide headers.
+const WIDE: usize = 100;
+
+fn is_wide(width: Option<usize>) -> bool {
+    width.is_none_or(|w| w >= WIDE)
 }
 
-pub fn clean_lines(text: &str) -> String {
-    text.lines().map(clean).collect::<Vec<_>>().join("\n")
-}
-
-fn text(value: &Value) -> String {
-    value.as_str().filter(|s| !s.is_empty()).map_or_else(|| "-".into(), clean)
-}
-
-fn number(value: &Value) -> u64 {
-    value.as_u64().unwrap_or(0)
-}
-
-fn size(value: &Value) -> String {
-    format_bytes(number(value), false)
-}
-
-fn speed(value: &Value) -> String {
-    format!("{}/s", size(value))
-}
-
-fn rows(value: &Value) -> &[Value] {
-    value.as_array().map_or(&[], Vec::as_slice)
-}
-
-fn local_time(utc: i64) -> libc::tm {
-    // SAFETY: both pointers are valid for the call, and an all-zero `tm` is a valid value.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&utc, &mut tm);
-        tm
-    }
-}
-
-fn clock(value: &Value) -> String {
-    let t = local_time(value.as_i64().unwrap_or(0));
-    format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec)
-}
-
-fn date(value: &Value) -> String {
-    let t = local_time(value.as_i64().unwrap_or(0));
-    format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
-}
-
-/// Columns whose header starts with '>' are right-aligned.
-fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
-    let titles: Vec<String> = headers.iter().map(|h| h.trim_start_matches('>').to_string()).collect();
-    let mut widths: Vec<usize> = titles.iter().map(|t| t.chars().count()).collect();
-    for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
-        }
-    }
-    let mut out = String::new();
-    for row in std::iter::once(&titles).chain(rows) {
-        let mut line = String::new();
-        for ((cell, width), header) in row.iter().zip(&widths).zip(headers) {
-            if header.starts_with('>') {
-                line.push_str(&format!("{cell:>width$}  "));
-            } else {
-                line.push_str(&format!("{cell:<width$}  "));
-            }
-        }
-        out.push_str(line.trim_end());
-        out.push('\n');
-    }
-    out
+fn country_title(width: Option<usize>) -> &'static str {
+    if is_wide(width) { "COUNTRY" } else { "CC" }
 }
 
 pub fn status(v: &Value) -> String {
@@ -95,6 +39,10 @@ pub fn status(v: &Value) -> String {
     if blocked + limited > 0 {
         out.push_str(&format!("\nBlocked apps: {blocked}, limited apps: {limited}\n"));
     }
+    let unread = number(&v["unread_alerts"]);
+    if unread > 0 {
+        out.push_str(&format!("\nUnread alerts: {unread}. See them with: nettle alerts --unread\n"));
+    }
     if v["reverse_dns"] == false {
         out.push_str("\nReverse DNS lookups are off.\n");
     }
@@ -105,64 +53,510 @@ pub fn status(v: &Value) -> String {
     out
 }
 
-pub fn live(v: &Value, max_apps: usize) -> String {
-    let mut out = format!("Total   down {}, up {}\n\n", speed(&v["total_down_bps"]), speed(&v["total_up_bps"]));
-    let apps: Vec<_> = rows(&v["apps"])
+/// `nettle top` printed once.
+pub fn top(v: &Value) -> String {
+    let total = format!("Total   down {}, up {}\n\n", speed(&v["total_down_bps"]), speed(&v["total_up_bps"]));
+    total + &speeds(v, usize::MAX, style().width)
+}
+
+/// The rows of `nettle top`, from the `live` answer or from `views::aggregate`.
+pub fn speeds(v: &Value, max: usize, width: Option<usize>) -> String {
+    let by = v["by"].as_str().unwrap_or("app");
+    let list = rows(if v["apps"].is_array() { &v["apps"] } else { &v["rows"] });
+    if list.is_empty() {
+        return "Nothing is using the network right now.\n".into();
+    }
+    let country = country_title(width);
+    let headers: &[&str] = match by {
+        "app" => &[">DOWN", ">UP", "~APP", "^PATH"],
+        "service" => &[">DOWN", ">UP", "~SERVICE", "~APPS"],
+        "user" => &[">DOWN", ">UP", "~USER", "~APPS"],
+        "process" => &[">DOWN", ">UP", ">PID", "~APP", "~USER", "~SERVICE"],
+        "host" => &[">DOWN", ">UP", "^HOST", country, "~APPS"],
+        "country" => &[">DOWN", ">UP", "COUNTRY", "~APPS"],
+        "port" => &[">DOWN", ">UP", "PORT", "~APPS"],
+        _ => &[">DOWN", ">UP", "~APP", "", "^HOST", country],
+    };
+    // One line less when the last one says how many are missing.
+    let shown = if list.len() > max { max.saturating_sub(1).max(1) } else { list.len() };
+    let lines: Vec<Vec<Cell>> = list[..shown]
         .iter()
-        .take(max_apps)
-        .map(|a| vec![speed(&a["down_bps"]), speed(&a["up_bps"]), text(&a["name"]), text(&a["exe_path"])])
+        .map(|r| {
+            // As wide as any speed, so that the columns stand still while the numbers change.
+            let mut cells: Vec<Cell> =
+                vec![format!("{:>11}", speed(&r["down_bps"])).into(), format!("{:>11}", speed(&r["up_bps"])).into()];
+            match by {
+                "app" if r["name"].is_string() => cells.extend([text(&r["name"]).into(), text(&r["exe_path"]).into()]),
+                "app" => cells.extend([text(&r["label"]).into(), text(&r["exe_path"]).into()]),
+                "process" => cells.extend(
+                    [number(&r["pid"]).to_string(), text(&r["app"]), text(&r["user"]), text(&r["service"])]
+                        .map(Cell::from),
+                ),
+                "host" => cells.extend([text(&r["label"]), text(&r["country"]), names(&r["apps"])].map(Cell::from)),
+                "service" | "user" | "country" | "port" => {
+                    cells.extend([text(&r["label"]), names(&r["apps"])].map(Cell::from));
+                }
+                _ => {
+                    cells.extend(who_and_whom(r, &r["port"], &r["service_name"], is_wide(width)));
+                    cells.push(text(&r["country"]).into());
+                }
+            }
+            cells
+        })
         .collect();
-    out.push_str(&table(&[">DOWN", ">UP", "APP", "PATH"], &apps));
+    let mut out = table_with_width(headers, &lines, width);
+    if shown < list.len() {
+        out.push_str(&paint(&format!("{} more\n", list.len() - shown), Color::Dim));
+    }
+    if v["truncated"] == true {
+        out.push_str("Only the busiest connections are in this list.\n");
+    }
     out
+}
+
+fn names(value: &Value) -> String {
+    rows(value).iter().map(text).collect::<Vec<_>>().join(", ")
+}
+
+/// App, arrow and host. The port is written after the side that was contacted.
+fn who_and_whom(row: &Value, port: &Value, service: &Value, with_names: bool) -> [Cell; 3] {
+    let app = text(&row["app"]);
+    let host = clean(views::host(row));
+    let end = clean(&views::port_end(port, service, &row["proto"], with_names));
+    if row["incoming"] == true {
+        [Cell::with_end(app, &end), "<-".into(), host.into()]
+    } else {
+        let host = if host.contains(':') { format!("[{host}]") } else { host };
+        [app.into(), "->".into(), Cell::with_end(host, &end)]
+    }
 }
 
 pub fn apps(v: &Value) -> String {
     let list: Vec<_> = rows(&v["apps"])
         .iter()
-        .map(|a| vec![size(&a["today_bytes_down"]), size(&a["today_bytes_up"]), text(&a["name"]), text(&a["exe_path"])])
+        .map(|a| {
+            [size(&a["today_bytes_down"]), size(&a["today_bytes_up"]), text(&a["name"]), text(&a["exe_path"])]
+                .map(Cell::from)
+                .into()
+        })
         .collect();
     if list.is_empty() {
         return "No traffic recorded yet.\n".into();
     }
-    table(&[">DOWN TODAY", ">UP TODAY", "APP", "PATH"], &list)
+    table(&[">DOWN TODAY", ">UP TODAY", "~APP", "^PATH"], &list)
 }
+
+fn traffic_by_app(v: &Value) -> String {
+    let apps: Vec<_> = rows(&v["apps"])
+        .iter()
+        .map(|a| {
+            [size(&a["bytes_down"]), size(&a["bytes_up"]), text(&a["name"]), text(&a["exe_path"])]
+                .map(Cell::from)
+                .into()
+        })
+        .collect();
+    table(&[">DOWN", ">UP", "~APP", "^PATH"], &apps)
+}
+
+const NO_TRAFFIC: &str = "No traffic recorded in this period.\n";
 
 pub fn usage(v: &Value) -> String {
     let days: Vec<_> = rows(&v["by_day"])
         .iter()
-        .map(|d| vec![date(&d["day"]), size(&d["bytes_down"]), size(&d["bytes_up"])])
+        .map(|d| [date(&d["day"]), size(&d["bytes_down"]), size(&d["bytes_up"])].map(Cell::from).into())
         .collect();
     if days.is_empty() {
-        return "No traffic recorded in this period.\n".into();
+        return NO_TRAFFIC.into();
     }
-    let apps: Vec<_> = rows(&v["apps"])
+    format!("{}\n{}", table(&["DAY", ">DOWN", ">UP"], &days), traffic_by_app(v))
+}
+
+pub fn usage_by_app(v: &Value) -> String {
+    if rows(&v["apps"]).is_empty() {
+        return NO_TRAFFIC.into();
+    }
+    traffic_by_app(v)
+}
+
+pub fn breakdown(v: &Value) -> String {
+    let list = rows(&v["rows"]);
+    if list.is_empty() {
+        return NO_TRAFFIC.into();
+    }
+    let by = v["by"].as_str().unwrap_or_default();
+    let title = match by {
+        "hour" => "HOUR",
+        "day" => "DAY",
+        "host" => "^HOST",
+        "country" => "~COUNTRY",
+        "network" => "~NETWORK",
+        "port" => "PORT",
+        "service" => "~SERVICE",
+        "user" => "~USER",
+        _ => "~NAME",
+    };
+    let total = |r: &Value| number(&r["bytes_down"]).saturating_add(number(&r["bytes_up"]));
+    let most = list.iter().map(total).max().unwrap_or(0);
+    // Bars are for people. Pipes get the plain table.
+    let bars = style().width.map(|w| if w >= WIDE { 30 } else { 16 });
+    let lines: Vec<Vec<Cell>> = list
         .iter()
-        .map(|a| vec![size(&a["bytes_down"]), size(&a["bytes_up"]), text(&a["name"]), text(&a["exe_path"])])
+        .map(|r| {
+            let label = match by {
+                "hour" => date_time(&views::time_key(r)),
+                "day" => date(&views::time_key(r)),
+                _ => text_or(&r["label"], "unknown"),
+            };
+            let mut cells: Vec<Cell> = vec![label.into(), size(&r["bytes_down"]).into(), size(&r["bytes_up"]).into()];
+            if let Some(width) = bars {
+                cells.push(Cell::from(bar(total(r), most, width)).color(Color::Cyan));
+            }
+            cells
+        })
         .collect();
-    format!("{}\n{}", table(&["DAY", ">DOWN", ">UP"], &days), table(&[">DOWN", ">UP", "APP", "PATH"], &apps))
+    let headers = [title, ">DOWN", ">UP", ""];
+    table(&headers[..if bars.is_some() { 4 } else { 3 }], &lines)
 }
 
 pub fn connections(v: &Value) -> String {
-    let list: Vec<_> = rows(&v["connections"])
+    let width = style().width;
+    let list: Vec<Vec<Cell>> = rows(&v["connections"])
         .iter()
         .map(|c| {
-            let host = if c["domain"].is_string() { &c["domain"] } else { &c["remote_addr"] };
-            let service = c["service"].as_str().map_or_else(|| text(&c["proto"]), clean);
-            vec![
-                clock(&c["last_seen"]),
-                text(&c["app"]),
-                text(host),
-                format!("{} ({service})", number(&c["remote_port"])),
-                text(&c["country"]),
-                size(&c["bytes_down"]),
-                size(&c["bytes_up"]),
-            ]
+            let mut cells: Vec<Cell> = vec![clock(&c["last_seen"]).into()];
+            cells.extend(who_and_whom(c, &c["remote_port"], &c["service"], is_wide(width)));
+            cells.extend([text(&c["country"]), size(&c["bytes_down"]), size(&c["bytes_up"])].map(Cell::from));
+            cells
         })
         .collect();
     if list.is_empty() {
         return "No connections recorded today.\n".into();
     }
-    table(&["LAST SEEN", "APP", "HOST", "PORT", "COUNTRY", ">DOWN", ">UP"], &list)
+    table(&["LAST SEEN", "~APP", "", "^HOST", country_title(width), ">DOWN", ">UP"], &list)
+}
+
+/// One line of `nettle connections --follow`. Pipes also get the date, user and service, uncut.
+pub fn new_connection(c: &Value) -> String {
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut widths = Vec::new();
+    let mut add = |cell: Cell, width: usize| {
+        cells.push(cell);
+        widths.push(width);
+    };
+    // In the narrow column for the app, its name matters more than that of the port.
+    let end = views::port_end(&c["port"], &c["service_name"], &c["proto"], true);
+    let fits = c["incoming"] != true || text(&c["app"]).chars().count() + end.chars().count() <= 20;
+    let named = fits || style().width.is_none();
+    let [app, arrow, host] = who_and_whom(c, &c["port"], &c["service_name"], named);
+    let (country, user) = (text(&c["country"]), text(&c["user"]));
+    match style().width {
+        Some(width) => {
+            let user_width = if width >= WIDE { 12 } else { 0 };
+            // What is left after time, app, arrow, country, user and the gaps between them.
+            let room = width.saturating_sub(8 + 20 + 2 + 2 + 8 + user_width).max(16);
+            add(clock(&c["ts"]).into(), 8);
+            add(app, 20);
+            add(arrow, 2);
+            add(host, room);
+            add(country.into(), 2);
+            if user_width > 0 {
+                add(user.into(), user_width - 2);
+            }
+        }
+        None => {
+            add(format!("{} {}", date(&c["ts"]), clock(&c["ts"])).into(), 19);
+            add(app, 24);
+            add(arrow, 2);
+            add(host, 40);
+            add(country.into(), 2);
+            add(user.into(), 10);
+            add(text(&c["service"]).into(), 0);
+        }
+    }
+    let end = if style().width.is_some() { Cut::End } else { Cut::Never };
+    let start = if style().width.is_some() { Cut::Start } else { Cut::Never };
+    let cuts = [Cut::Never, end, Cut::Never, start, Cut::Never, end, end];
+    line(&cells, &widths, &[false; 7], &cuts) + "\n"
+}
+
+pub fn ports(v: &Value) -> String {
+    let list: Vec<Vec<Cell>> = rows(&v["ports"])
+        .iter()
+        .map(|p| {
+            let open_to = match p["reach"].as_str() {
+                Some("local") => Cell::from("this host"),
+                Some("all") => Cell::from("all networks").color(Color::Yellow),
+                _ => Cell::from(format!("via {}", text(&p["address"]))).color(Color::Yellow),
+            };
+            let pid = p["pid"].as_u64().filter(|pid| *pid > 0).map_or_else(|| "-".into(), |pid| pid.to_string());
+            vec![
+                format!("{}/{}", number(&p["port"]), text(&p["proto"])).into(),
+                text(&p["service_name"]).into(),
+                open_to,
+                text(&p["app"]).into(),
+                pid.into(),
+                text(&p["user"]).into(),
+                text(&p["service"]).into(),
+            ]
+        })
+        .collect();
+    if list.is_empty() {
+        return "No program is waiting for connections.\n".into();
+    }
+    // Only long IPv6 addresses may be shortened: this is what people look for.
+    let long = rows(&v["ports"]).iter().any(|p| text(&p["address"]).len() > 15);
+    let open_to = if long { "~OPEN TO" } else { "OPEN TO" };
+    table(&["PORT", "USE", open_to, "~APP", ">PID", "~USER", "~SERVICE"], &list)
+}
+
+pub fn public_ports(v: &Value) -> String {
+    if rows(&v["ports"]).is_empty() {
+        return "No program is waiting for connections from other computers.\n".into();
+    }
+    ports(v)
+}
+
+fn severity(alert: &Value) -> Cell {
+    let cell = Cell::from(text(&alert["severity"]));
+    match alert["severity"].as_str() {
+        Some("high") => cell.color(Color::Red),
+        Some("warning") => cell.color(Color::Yellow),
+        _ => cell,
+    }
+}
+
+pub fn alerts(v: &Value) -> String {
+    let mut out = String::new();
+    // The text goes below the title, where long ones have room.
+    for alert in rows(&v["alerts"]) {
+        let mark = if alert["read"] == false { "*" } else { "" };
+        let cells =
+            [Cell::from(mark), date_time(&alert["created_at"]).into(), severity(alert), text(&alert["title"]).into()];
+        out.push_str(&line(&cells, &[1, 16, 7, 0], &[false; 4], &[Cut::Never; 4]));
+        out.push('\n');
+        out.push_str(&wrap(alert["body"].as_str().unwrap_or_default(), 21, style().width));
+    }
+    let unread = number(&v["unread"]);
+    if out.is_empty() {
+        out.push_str(if unread > 0 { "No alerts to show.\n" } else { "No alerts.\n" });
+    }
+    if unread > 0 {
+        out.push_str(&format!("\n* {unread} not read yet. Mark all as read with: nettle alerts --read\n"));
+    }
+    let off: Vec<String> = v["kinds"]
+        .as_object()
+        .map(|kinds| kinds.iter().filter(|(_, on)| **on == false).map(|(kind, _)| clean(kind)).collect())
+        .unwrap_or_default();
+    if !off.is_empty() {
+        out.push_str(&format!("\nTurned off: {}\n", off.join(", ")));
+    }
+    let muted: Vec<String> = rows(&v["muted"]).iter().map(|m| text(&m["name"])).collect();
+    if !muted.is_empty() {
+        out.push_str(&format!("\nMuted apps: {}\n", muted.join(", ")));
+    }
+    out
+}
+
+/// One line of `nettle alerts --follow`.
+pub fn new_alert(alert: &Value) -> String {
+    let body = alert["body"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    let cells = [
+        Cell::from(format!("{} {}", date(&alert["created_at"]), clock(&alert["created_at"]))),
+        severity(alert),
+        format!("{}. {}", text(&alert["title"]), clean(&body)).trim_end_matches([' ', '.']).into(),
+    ];
+    line(&cells, &[19, 7, 0], &[false; 3], &[Cut::Never; 3]) + "\n"
+}
+
+pub fn alerts_read(v: &Value) -> String {
+    format!("Marked {} as read\n", count(number(&v["changed"]), "alert", "alerts"))
+}
+
+pub fn alerts_mute(v: &Value) -> String {
+    let (app, path) = (text(&v["app"]), text(&v["exe_path"]));
+    if v["muted"] == true {
+        format!("No more alerts about {app} ({path})\n")
+    } else {
+        format!("Alerts about {app} ({path}) are on again\n")
+    }
+}
+
+pub fn alerts_kind(v: &Value) -> String {
+    format!("Alerts of the kind {} are {}\n", text(&v["kind"]), if v["on"] == true { "on" } else { "off" })
+}
+
+pub fn plan(v: &Value) -> String {
+    plan_at(v, term::now())
+}
+
+fn plan_at(v: &Value, now: i64) -> String {
+    let limit = number(&v["limit_bytes"]);
+    if v["enabled"] != true || limit == 0 {
+        return "There is no data plan. Set one with, for example: nettle plan set 100G\n".into();
+    }
+    let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    let day = number(&v["reset_day"]);
+    let period = match v["cycle"].as_str() {
+        Some("daily") => "per day".to_string(),
+        Some("weekly") => {
+            format!("per week, from {}", weekdays.get(day as usize).copied().unwrap_or("Sunday"))
+        }
+        _ => format!("per month, from day {day}"),
+    };
+    let used = number(&v["used_bytes"]);
+    let percent = used as f64 * 100.0 / limit as f64;
+    let color = match percent {
+        p if p >= 100.0 => Color::Red,
+        p if p >= 80.0 => Color::Yellow,
+        _ => Color::Green,
+    };
+    let filled = bar(used, limit, 24);
+    let empty = if style().unicode { "░" } else { "." }.repeat(24 - filled.chars().count());
+    let mut out = format!(
+        "Data plan   {} {period}\nUsed        {} ({percent:.0}%)  {}{}\n",
+        format_bytes(limit, false),
+        format_bytes(used, false),
+        paint(&filled, color),
+        paint(&empty, Color::Dim),
+    );
+    let (start, end) = (v["cycle_start"].as_i64(), v["cycle_end"].as_i64().filter(|end| *end > now));
+    let left = end.map(|end| format!("{}, until {}", duration(end - now), date_time(&end.into())));
+    if used > limit {
+        out.push_str(&format!("Over by     {}\n", format_bytes(used - limit, false)));
+        if let Some(left) = left {
+            out.push_str(&format!("Time left   {left}\n"));
+        }
+    } else {
+        let time = left.map(|left| format!(" for {left}")).unwrap_or_default();
+        out.push_str(&format!("Left        {}{time}\n", format_bytes(limit - used, false)));
+    }
+    if let (Some(start), Some(end)) = (start, end) {
+        if let Some((total, full_at)) = projection(used, limit, start, end, now) {
+            out.push_str(&format!("Pace        about {} by the end", format_bytes(total, false)));
+            if let Some(time) = full_at.map(Value::from) {
+                let time = if v["cycle"] == "daily" { date_time(&time) } else { date(&time) };
+                out.push_str(&format!(", used up around {time}"));
+            }
+            out.push('\n');
+        }
+    }
+    let lan = if v["include_lan"] == true { "counts" } else { "does not count" };
+    out.push_str(&format!(
+        "\nDown {}, up {}. Traffic in the local network {lan}.\n",
+        size(&v["bytes_down"]),
+        size(&v["bytes_up"])
+    ));
+    out
+}
+
+/// Use at the end of the period, and when the limit is reached if that is still ahead. `None`
+/// while too little of the period has passed to tell.
+fn projection(used: u64, limit: u64, start: i64, end: i64, now: i64) -> Option<(u64, Option<i64>)> {
+    let (passed, length) = (now.checked_sub(start)?, end.checked_sub(start)?);
+    if used == 0 || passed <= 0 || passed >= length || passed < length / 10 {
+        return None;
+    }
+    let per_second = used as f64 / passed as f64;
+    let total = (per_second * length as f64) as u64;
+    let full_at = (used < limit && total > limit).then(|| start + (limit as f64 / per_second) as i64);
+    Some((total, full_at))
+}
+
+pub fn plan_set(v: &Value) -> String {
+    format!("Saved.\n\n{}", plan(v))
+}
+
+pub fn plan_off(_: &Value) -> String {
+    "There is no data plan any more. The history is kept.\n".into()
+}
+
+pub fn devices(v: &Value) -> String {
+    let list = rows(&v["devices"]);
+    let network = &v["network"];
+    let mut out = if network.is_null() {
+        String::new()
+    } else {
+        let online = list.iter().filter(|d| d["online"] == true).count();
+        format!("{} on {}, {online} of {} online\n", text(&network["range"]), text(&network["interface"]), list.len())
+    };
+    let now = term::now();
+    if let Some(time) = v["last_scan"].as_i64().filter(|t| *t > 0) {
+        out.push_str(&format!("Last scan {} ago", duration(now - time)));
+        if v["auto_scan"] == true {
+            out.push_str(&format!(", repeated every {}", duration(number(&v["every_minutes"]) as i64 * 60)));
+        }
+        out.push('\n');
+    }
+    if v["scanning"] == true {
+        out.push_str(&format!("A scan is running ({}%)\n", number(&v["progress"])));
+    }
+    if v["error"].is_string() {
+        out.push_str(&format!("Warning: {}\n", text(&v["error"])));
+    }
+    if list.is_empty() {
+        out.push_str("No devices known yet. Look for them with: nettle devices --scan\n");
+        return out;
+    }
+    let lines: Vec<Vec<Cell>> = list
+        .iter()
+        .map(|d| {
+            let name = match (d["router"] == true, d["name"].is_string()) {
+                (true, true) if is_wide(style().width) => Cell::with_end(text(&d["name"]), " (router)"),
+                (true, false) => "router".into(),
+                _ => text(&d["name"]).into(),
+            };
+            vec![
+                if d["online"] == true { Cell::from("online").color(Color::Green) } else { "offline".into() },
+                name,
+                text(&d["address"]).into(),
+                text(&d["mac"]).into(),
+                text(&d["manufacturer"]).into(),
+                when(&d["last_seen"], now).into(),
+            ]
+        })
+        .collect();
+    out.push('\n');
+    out.push_str(&table(&["STATE", "~NAME", "ADDRESS", "MAC", "~MAKER", "LAST SEEN"], &lines));
+    out
+}
+
+pub fn device_renamed(v: &Value) -> String {
+    // One of the two can be unknown.
+    let known: Vec<String> =
+        [&v["address"], &v["mac"]].into_iter().filter(|part| part.is_string()).map(text).collect();
+    let device = known.join(", ");
+    match v["name"].as_str().filter(|n| !n.is_empty()) {
+        Some(name) => format!("{device} is now called {}\n", clean(name)),
+        None => format!("Removed the name of {device}\n"),
+    }
+}
+
+pub fn device_watch(v: &Value) -> String {
+    if v["auto_scan"] != true {
+        return "The network is not scanned automatically any more.\n".into();
+    }
+    let network = if v["network"].is_null() { "the network".into() } else { text(&v["network"]["range"]) };
+    format!("Scanning {network} every {}\n", duration(number(&v["every_minutes"]) as i64 * 60))
+}
+
+pub fn log(v: &Value) -> String {
+    let list: Vec<Vec<Cell>> = rows(&v["log"])
+        .iter()
+        .map(|l| {
+            let time = format!("{} {}", date(&l["ts"]), clock(&l["ts"]));
+            [time, text(&l["actor"]), text(&l["action"]), text(&l["detail"])].map(Cell::from).into()
+        })
+        .collect();
+    if list.is_empty() {
+        return "No blocks or limits were changed yet.\n".into();
+    }
+    table(&["TIME", "BY", "ACTION", "DETAIL"], &list)
+}
+
+pub fn metrics(v: &Value) -> String {
+    let text = v["text"].as_str().unwrap_or_default();
+    // Exactly as it is for programs. A terminal must not run what names contain.
+    if style().width.is_some() { clean_lines(text) + "\n" } else { text.into() }
 }
 
 fn limit_speed(value: &Value) -> String {
@@ -192,13 +586,13 @@ pub fn rules(v: &Value) -> String {
                 "unblocked".into()
             };
             let direction = if r["direction"] == "in" { "incoming" } else { "outgoing" };
-            vec![text(&r["app_name"]), direction.into(), until, text(&r["exe_path"])]
+            [text(&r["app_name"]), direction.into(), until, text(&r["exe_path"])].map(Cell::from).into()
         })
         .collect();
     if list.is_empty() {
         return "Nothing is blocked.\n".into();
     }
-    table(&["APP", "BLOCKED", "UNTIL", "PATH"], &list)
+    table(&["~APP", "BLOCKED", "UNTIL", "^PATH"], &list)
 }
 
 pub fn limited(v: &Value) -> String {
@@ -211,12 +605,16 @@ pub fn limited(v: &Value) -> String {
 pub fn limits(v: &Value) -> String {
     let list: Vec<_> = rows(&v["limits"])
         .iter()
-        .map(|l| vec![limit_speed(&l["download_bps"]), limit_speed(&l["upload_bps"]), text(&l["app"]), text(&l["exe_path"])])
+        .map(|l| {
+            [limit_speed(&l["download_bps"]), limit_speed(&l["upload_bps"]), text(&l["app"]), text(&l["exe_path"])]
+                .map(Cell::from)
+                .into()
+        })
         .collect();
     let mut out = if list.is_empty() {
         "There are no speed limits.\n".into()
     } else {
-        table(&[">DOWN", ">UP", "APP", "PATH"], &list)
+        table(&[">DOWN", ">UP", "~APP", "^PATH"], &list)
     };
     if v["error"].is_string() {
         out.push_str(&format!("\nWarning: {}\n", text(&v["error"])));
@@ -235,15 +633,96 @@ mod tests {
 
     #[test]
     fn hostile_names_cannot_control_the_terminal() {
-        let v = json!({ "apps": [{ "name": "a\u{1b}[2Jb\n", "exe_path": "/x", "today_bytes_down": 1, "today_bytes_up": 2 }] });
-        let out = apps(&v);
-        assert!(!out.contains('\u{1b}'));
-        assert_eq!(out.lines().count(), 2);
+        let bad = "a\u{1b}[2Jb\n";
+        let app = json!({ "apps": [{ "name": bad, "exe_path": "/x", "today_bytes_down": 1, "today_bytes_up": 2 }] });
+        assert_eq!(apps(&app).lines().count(), 2);
+        let row = json!({
+            "app": bad, "incoming": false, "remote_addr": bad, "domain": bad, "user": bad, "service": bad,
+            "country": bad, "service_name": bad, "proto": bad, "title": bad, "body": bad, "severity": bad,
+            "detail": bad, "action": bad, "actor": bad, "name": bad, "manufacturer": bad, "mac": bad, "address": bad,
+            "reach": bad, "label": bad, "ts": 1, "created_at": 1,
+        });
+        let list = json!([row]);
+        for out in [
+            apps(&app),
+            new_connection(&row),
+            new_alert(&row),
+            connections(&json!({ "connections": list })),
+            ports(&json!({ "ports": list })),
+            alerts(&json!({ "alerts": list, "muted": list })),
+            devices(&json!({ "devices": list, "error": bad })),
+            log(&json!({ "log": list })),
+            top(&json!({ "by": "connection", "rows": list })),
+            breakdown(&json!({ "by": "host", "rows": list })),
+        ] {
+            assert!(!out.contains('\u{1b}'), "{out}");
+        }
     }
 
     #[test]
-    fn tables_line_up() {
-        let out = table(&[">N", "NAME"], &[vec!["1".into(), "a".into()], vec!["200".into(), "b".into()]]);
-        assert_eq!(out, "  N  NAME\n  1  a\n200  b\n");
+    fn the_port_belongs_to_the_side_that_was_contacted() {
+        let v = json!({ "connections": [
+            { "app": "curl", "proto": "tcp", "incoming": false, "remote_addr": "2001:db8::1", "remote_port": 443,
+              "domain": null, "country": "US", "service": "https", "last_seen": 0, "bytes_down": 1500, "bytes_up": 1 },
+            { "app": "sshd", "proto": "tcp", "incoming": true, "remote_addr": "10.0.0.2", "remote_port": 22,
+              "domain": "laptop.lan", "country": null, "service": "ssh", "last_seen": 0, "bytes_down": 1, "bytes_up": 1 },
+        ] });
+        let out = connections(&v);
+        assert!(out.contains("curl           ->  [2001:db8::1]:443 (https)  US"), "{out}");
+        assert!(out.contains("sshd:22 (ssh)  <-  laptop.lan                 -"), "{out}");
+    }
+
+    #[test]
+    fn followed_lines_are_complete_in_pipes() {
+        let long = "a-host-name-that-is-longer-than-its-column.example.com";
+        let v = json!({
+            "app": "curl", "proto": "udp", "incoming": false, "remote_addr": "10.0.0.2", "domain": long, "port": 443,
+            "service_name": "https", "country": null, "user": "dev", "service": "container web", "ts": 0,
+        });
+        let out = new_connection(&v);
+        assert!(out.contains(&format!("->  {long}:443 (https, udp)  -")), "{out}");
+        assert!(out.ends_with("dev         container web\n"), "{out}");
+        let alert = json!({ "created_at": 0, "severity": "high", "title": "Spike", "body": "One\n\nTwo." });
+        assert!(new_alert(&alert).ends_with("  high     Spike. One Two\n"));
+    }
+
+    #[test]
+    fn top_shows_what_fits_and_counts_the_rest() {
+        let apps: Vec<Value> =
+            (0..9).map(|i| json!({ "name": format!("app{i}"), "exe_path": "/x", "down_bps": 1, "up_bps": 0 })).collect();
+        let v = json!({ "apps": apps });
+        let out = speeds(&v, 5, Some(80));
+        assert_eq!((out.lines().count(), out.lines().last()), (6, Some("5 more")));
+        assert_eq!(speeds(&v, 9, Some(80)).lines().count(), 10);
+        assert!(speeds(&json!({ "apps": [] }), 5, None).starts_with("Nothing"));
+    }
+
+    #[test]
+    fn plans_are_projected_only_when_that_means_something() {
+        let day = 86_400;
+        assert_eq!(projection(10, 100, 0, 10 * day, day / 2), None);
+        assert_eq!(projection(0, 100, 0, 10 * day, 5 * day), None);
+        assert_eq!(projection(10, 100, 0, 10 * day, 5 * day), Some((20, None)));
+        assert_eq!(projection(80, 100, 0, 8 * day, 4 * day), Some((160, Some(5 * day))));
+        assert_eq!(projection(120, 100, 0, 8 * day, 4 * day), Some((240, None)));
+        assert_eq!(projection(10, 100, 0, day, 2 * day), None);
+
+        let mut v = json!({
+            "enabled": true, "limit_bytes": 100_000_000_000_u64, "used_bytes": 80_000_000_000_u64, "cycle": "weekly",
+            "reset_day": 1, "cycle_start": 0, "cycle_end": 8 * day, "bytes_down": 1, "bytes_up": 1,
+        });
+        let out = plan_at(&v, 4 * day);
+        assert!(out.contains("100.00 GB per week, from Monday") && out.contains("(80%)"), "{out}");
+        assert!(out.contains("20.00 GB for 4 days") && out.contains("about 160.00 GB"), "{out}");
+        v["used_bytes"] = json!(130_000_000_000_u64);
+        assert!(plan_at(&v, 4 * day).contains("Over by     30.00 GB"));
+        assert!(plan_at(&json!({ "enabled": false }), 0).starts_with("There is no data plan"));
+    }
+
+    #[test]
+    fn pipes_get_no_bars() {
+        let v = json!({ "by": "country", "rows": [{ "key": "US", "label": "US", "bytes_down": 1500, "bytes_up": 20 }] });
+        assert_eq!(breakdown(&v), "COUNTRY    DOWN    UP\nUS       1.5 KB  20 B\n");
+        assert_eq!(breakdown(&json!({ "by": "hour", "rows": [] })), NO_TRAFFIC);
     }
 }

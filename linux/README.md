@@ -1,85 +1,309 @@
 # Nettle for Linux
 
-A command-line version of Nettle for Linux desktops. **In development: monitoring, blocking and speed limits work. Devices, alerts and the data plan are not available yet.**
+Nettle shows which program, service, container or user is using the network, with whom it talks, and how much data it moved, live and for the past year. It can also block an app, limit its speed, and warn about things that are new or unusual.
 
-This folder is a separate Cargo workspace. It holds its own copy of the shared code, so changes here never affect the Windows app, and changes there do not arrive here automatically.
+It has two parts: `nettled`, a systemd service that counts traffic inside the kernel with eBPF, and `nettle`, the command that shows the results. Everything stays on the computer. There is no account and no cloud.
 
-| Folder | What it is |
-| --- | --- |
-| `crates/nettle-core` | Storage, alerts, data plan, DNS and GeoIP, app identity, firewall rules |
-| `crates/nettled` | Background service (`nettled`), run by systemd |
-| `crates/nettle-cli` | The `nettle` command |
-| `packaging` | systemd unit and, later, `.deb` files |
-| `docs` | [Plan](docs/PLAN.md) |
+**Version 0.2 is new. Try it on a machine you can reach in another way before you rely on it.**
 
-## Build and test (on Linux)
+## Install
+
+Needs Linux 5.15 or newer with cgroup v2 and kernel type information (BTF), on Intel/AMD or ARM (64 bit). Ubuntu 22.04, Debian 12, Fedora 35 and Oracle Linux 9 with its UEK kernel have this. The 5.14 kernel of RHEL 9, Rocky 9 and AlmaLinux 9 is too old.
+
+**Debian and Ubuntu**
 
 ```bash
-cd linux
-cargo test --workspace
-cargo build --release
-sudo ./target/release/nettled check
+sudo apt install ./nettle-monitor_*.deb
 ```
 
-`nettled check` only reports whether the system has what Nettle needs. It changes nothing.
+The package is called `nettle-monitor`, because `nettle` is a cryptography library. To update, install the newer file the same way. It also replaces an installation from the `.tar.gz`, and keeps the history.
 
-Building needs `clang`, `libbpf-dev`, `libelf-dev` and `zlib1g-dev`.
-
-## Install a download
-
-Needs Ubuntu 22.04, Debian 12, Fedora 35, Oracle Linux 9 or newer.
+**Other distributions**
 
 ```bash
 tar xzf nettle-linux-*.tar.gz
 cd nettle-linux-*/
-sudo ./install.sh             # sudo ./install.sh uninstall removes it
+sudo ./install.sh
 ```
 
-## Install your own build
+**Use it without sudo.** Only root and members of the `nettle` group can use Nettle:
 
 ```bash
-sudo install -m755 target/release/nettled target/release/nettle /usr/bin/
-sudo install -m644 packaging/nettled.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now nettled
+sudo usermod -aG nettle USER    # then log in again
 ```
 
-| Command | Shows |
+Members can see the traffic of every user, and can block any app. Do not add people who should not.
+
+## What is using my network right now?
+
+```bash
+nettle top                      # live, per app
+nettle top --by connection      # who talks to whom
+nettle top --by host --once     # print once and stop
+```
+
+```
+Nettle   down  12.40 MB/s   up   1.10 MB/s   press q to quit
+[a app]  s service   u user   p process   h host   c connection
+
+      DOWN           UP  APP     PATH
+11.80 MB/s  210.0 KB/s  curl    /usr/bin/curl
+600.0 KB/s  890.0 KB/s  nginx   /usr/sbin/nginx
+```
+
+`--by` can be `app`, `service`, `user`, `process`, `host`, `country`, `port` or `connection`.
+
+## Which service or container?
+
+```bash
+nettle top --by service
+nettle usage --by service --days 7
+```
+
+```
+SERVICE            DOWN         UP
+nginx.service    1.20 GB   48.31 GB
+container web  820.40 MB    2.15 GB
+user session   310.75 MB   22.10 MB
+```
+
+A service is a systemd unit, `container NAME`, `user session` (what logged-in people run), or `system`. Names come from Docker, Podman, Kubernetes (`NAMESPACE/POD`) and LXC. Containers that an ordinary user runs with rootless Podman appear with the first 12 characters of their id, because their names are kept in files that the user can change.
+
+## What is listening?
+
+```bash
+nettle ports
+nettle ports --public           # leave out ports that only this computer can reach
+```
+
+```
+PORT      USE         OPEN TO       APP       PID  USER      SERVICE
+22/tcp    ssh         all networks  sshd      812  root      ssh.service
+443/tcp   https       all networks  nginx    1034  root      nginx.service
+5432/tcp  postgresql  this host     postgres  977  postgres  postgresql@14-main.service
+```
+
+Ports inside containers are listed too. `all networks` describes the program, not your firewall, which may still keep others out.
+
+## Who connects to my server?
+
+```bash
+nettle connections                      # today
+nettle connections nginx --limit 20
+nettle connections --follow             # each new one as it appears, until Ctrl+C
+```
+
+```
+LAST SEEN  APP                HOST                         COUNTRY       DOWN        UP
+14:02:11   sshd:22 (ssh)  <-  203.0.113.5                  DE         18.2 KB   41.7 KB
+14:01:58   curl           ->  deb.debian.org:443 (https)   US        12.60 MB  210.4 KB
+```
+
+The arrow shows who contacted whom, and the port stands next to the side that was contacted. With `--follow`, a connection is printed again after it was quiet for 5 minutes.
+
+## Where did the traffic go?
+
+```bash
+nettle status                           # today's total
+nettle apps                             # today, per app
+nettle usage --days 30                  # per day and per app
+nettle usage --by hour
+nettle usage firefox --by host --days 7
+```
+
+`--by` can be `app`, `hour`, `day`, `host`, `country`, `network`, `port`, `service` or `user`. `host`, `country`, `network` and `port` show the 200 biggest. New traffic appears in the history after about 5 seconds.
+
+| Kept for | What |
 | --- | --- |
-| `nettle status` | Whether it is running, and today's total |
-| `nettle top` | Live speeds per app; `q` quits |
-| `nettle apps` | Today's traffic per app |
-| `nettle usage [app] --days 7` | Traffic per day and per app |
-| `nettle connections [app]` | Today's hosts, ports and traffic |
-| `nettle block APP --for 30m` | Blocks an app; `--direction in` or `out` for one way only |
-| `nettle unblock APP` | Removes the block |
-| `nettle rules` | What is blocked |
-| `nettle limit APP --down 2M --up 512K` | Limits speed in bytes per second; `--off` removes it |
-| `nettle limits` | Speed limits |
-| `nettle panic` | Removes every block and limit |
+| 7 days | Traffic per minute |
+| 30 days | Hosts, countries, networks and ports |
+| 90 days | Alerts |
+| 180 days | Changes to blocks and limits |
+| 1 year | Traffic per hour, and per service and user |
+| Always | Daily totals per app |
 
-Blocks and limits return after a restart. They stop while the service is stopped, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited, and SSH and network services are refused. A rule applies to a program file: blocking `python3` blocks every Python script.
+## Block and limit
 
-Add `--json` for scripts. New traffic appears in everything except `top` after about 5 seconds.
+```bash
+nettle block firefox --for 30m          # or --direction in, --direction out
+nettle unblock firefox
+nettle limit steam --down 2M --up 512K  # bytes per second; --off removes it
+nettle rules
+nettle limits
+nettle log                              # what was changed
+nettle panic                            # remove every block and limit
+```
 
-Only root and members of the `nettle` group can use Nettle. `install.sh` creates the group; add a user with `sudo usermod -aG nettle USER`, then log in again. Members can see every user's traffic and block any app. If you installed your own build, run `sudo groupadd -f nettle && sudo systemctl restart nettled` first.
+APP is a path, a name, or part of a name. Blocks and limits return after a restart. They end when the service stops, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited. SSH, systemd and network managers are refused, so you cannot lock yourself out that way.
 
-## Use it from the Windows app
+A rule applies to a program file. Blocking `python3` blocks every Python script. Use a normal firewall for rules about ports and addresses; Nettle does not replace one.
 
-Nettle 1.2 for Windows can show and control this computer: open **Remote**, then **Add computer**. It logs in with your SSH key and runs `nettle bridge`, so the server needs no extra open port. The SSH user must be root or in the `nettle` group.
+## Alerts
 
-To give someone a key that can only look, put this in front of it in `~/.ssh/authorized_keys`:
+```bash
+nettle alerts                           # --unread for new ones only
+nettle alerts --follow
+nettle alerts --read                    # mark all as read
+nettle alerts --mute steam              # --unmute
+nettle alerts --disable spike           # --enable
+```
+
+| Kind | Tells you that |
+| --- | --- |
+| `new-app` | a program used the network for the first time |
+| `new-hosts` | an app contacted hosts it never contacted before |
+| `spike` | an app moved much more than it usually does |
+| `data-plan` | 75, 90 or 100 percent of the data plan is used |
+| `new-device` | an unknown device joined the network |
+
+Nettle learns first: apps from the first hour are not reported, and `new-hosts` needs a week of history. It looks for alerts every 30 seconds.
+
+For desktop notifications, each user turns this on for themselves. It needs `notify-send`, from the package `libnotify-bin` or `libnotify`:
+
+```bash
+systemctl --user enable --now nettle-notify
+```
+
+## Data plan
+
+```bash
+nettle plan set 100G --starts 15        # every month from the 15th
+nettle plan set --used 34.5G            # correct it to what your provider says
+nettle plan
+nettle plan off
+```
+
+Sizes are decimal, as providers count them. `--every` can be `day`, `week` or `month`. Traffic in the local network does not count, unless you set `--lan include`.
+
+## Devices on the local network
+
+```bash
+nettle devices --scan                   # takes about 15 seconds
+nettle devices rename 192.168.1.20 "Printer"
+nettle devices watch on --every 10m     # scan again and again, for alerts
+```
+
+A scan sends one small packet to every address, so do this only in networks where you may. Nothing is scanned until you ask. It works in private IPv4 networks with up to 254 addresses (/24 or smaller).
+
+## Scripts
+
+`--json` works with every command that asks the service, `--csv` with every one that prints a table. Numbers are exact, speeds are bytes per second. In JSON, times are Unix time.
+
+```bash
+nettle apps --json | jq -r '.apps[] | [.name, .today_bytes_down] | @tsv'
+nettle connections --follow --json | jq -r 'select(.incoming) | .remote_addr'
+nettle usage --by day --days 30 --csv > month.csv
+```
+
+`--follow --json` prints one object per line at once, and continues when the service restarts. Exit codes: 0 fine, 1 failed, 2 wrong usage. [SOCKET.md](https://github.com/hasi98/nettle/blob/master/linux/docs/SOCKET.md) describes every field.
+
+## Prometheus
+
+`nettle metrics` prints counters per app and per service, uncounted packets, blocks, limits and unread alerts.
+
+**Let Prometheus fetch them.** Set `"metrics_listen": "127.0.0.1:9477"` in the settings below, restart the service, and add:
+
+```yaml
+scrape_configs:
+  - job_name: nettle
+    static_configs:
+      - targets: ["127.0.0.1:9477"]
+```
+
+There is no login and no encryption, and the answer names your programs and services. Keep it on `127.0.0.1` or behind a firewall. The port must be 1024 or higher.
+
+**Or use the textfile collector of node_exporter**, for example from `/etc/cron.d/nettle`:
+
+```
+* * * * * root cd /var/lib/node_exporter/textfile && nettle metrics > nettle.prom.new && mv nettle.prom.new nettle.prom
+```
+
+An example query, the busiest services: `topk(5, rate(nettle_service_transmit_bytes_total[5m]))`. Counters begin at zero when the service restarts, which `rate` handles.
+
+## Settings
+
+Optional, in `/etc/nettle/config.json`. Restart the service after a change: `sudo systemctl restart nettled`. A mistake in the file stops the service with a message in `journalctl -u nettled`, so that a privacy choice is never ignored.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `reverse_dns` | `true` | Ask your DNS server for the names of addresses that no DNS answer explained |
+| `include_loopback` | `false` | Also count traffic between programs on this computer |
+| `geoip_auto_download` | `true` | Get the free country and network lists from download.db-ip.com once a month |
+| `metrics_listen` | `null` | Address and port for Prometheus |
+
+```json
+{ "reverse_dns": false, "metrics_listen": "127.0.0.1:9477" }
+```
+
+The DNS questions and the monthly download are all that the service sends out by itself.
+
+## From another computer
+
+Nettle 1.2 for Windows can show and control this computer: open **Remote**, then **Add computer**. It logs in with your SSH key and runs `nettle bridge`, so no extra port is open. The SSH user must be root or in the `nettle` group.
+
+For a key that can only look, put this in front of it in `~/.ssh/authorized_keys`:
 
 ```
 command="nettle bridge --read-only",restrict ssh-ed25519 AAAA...
 ```
 
-## Settings
+## Permissions
 
-Optional settings go in `/etc/nettle/config.json`; restart the service after a change:
+`nettled` runs as root, but with only the rights it needs: loading its kernel programs (`CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`), seeing which program owns a connection (`CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`), and sharing its socket (`CAP_CHOWN`). It can write only to `/var/lib/nettle` and `/run/nettle`. The comments in `nettled.service` explain each restriction.
 
-```json
-{ "reverse_dns": true, "include_loopback": false }
+Nettle never reads what is inside connections, except DNS answers, which it needs for host names. Command lines and environment variables are never shown or stored.
+
+## Known gaps
+
+- Only TCP and UDP of programs on this computer are counted. Ping, and traffic that is only forwarded, such as that of virtual machines or a router, is not.
+- Sizes include packet headers, so they are a few percent above the size of a file.
+- Scripts appear as `python3`, `node` or `java`. `--by service` or `--by process` often says more.
+- A program inside a container is merged with a program at the same path on the host. `--by service` keeps them apart. Programs on Btrfs or overlay filesystems may not match a block that is given by path.
+- When systemd opens a port for a service, what arrives before the service accepts its first connection is counted for systemd. Later connections are counted for the service from the first byte.
+- Some kernels cannot tell who accepts a connection, or cannot show Multipath TCP. The service then says so in `journalctl -u nettled`.
+- Programs that use encrypted DNS hide host names. Nettle then uses reverse DNS, which is less exact.
+- Download limits drop packets that already arrived, so they are less exact than upload limits.
+- The Windows app has a map, firewall presets with the DISA STIG check, and app icons. These commands do not.
+
+## Problems
+
+```bash
+systemctl status nettled
+journalctl -u nettled -n 50
+sudo nettled check              # does this system have what Nettle needs?
+nettle report                   # versions and counters for a bug report, without names or addresses
 ```
 
-`reverse_dns` asks your DNS server for the names of addresses Nettle could not name from DNS answers it saw. Data is kept in `/var/lib/nettle`.
+## Uninstall
+
+```bash
+sudo apt remove nettle-monitor  # keeps history and settings
+sudo apt purge nettle-monitor   # erases them too
+sudo ./install.sh uninstall     # for the .tar.gz; history stays in /var/lib/nettle
+```
+
+## Build it yourself
+
+Needs Rust, `clang`, `libbpf-dev`, `libelf-dev` and `zlib1g-dev`.
+
+```bash
+cd linux
+cargo test --workspace
+cargo build --release
+bash scripts/build-deb.sh       # or scripts/build-tar.sh; results are in target/package
+```
+
+This folder is a Cargo workspace of its own, with its own copy of the shared code, so changes here never affect the Windows app. The [plan](https://github.com/hasi98/nettle/blob/master/linux/docs/PLAN.md) has the background.
+
+| Folder | What it is |
+| --- | --- |
+| `crates/nettle-core` | Storage, alerts, data plan, DNS and GeoIP, app identity |
+| `crates/nettled` | The service and its kernel programs |
+| `crates/nettle-cli` | The `nettle` command |
+| `gui` | The desktop app, a separate package |
+| `packaging` | systemd units and the `.deb` files |
+| `scripts` | Packages, installer, and the tests on real traffic |
+
+## License
+
+GPL-3.0-or-later. IP Geolocation by [DB-IP](https://db-ip.com), CC BY 4.0.

@@ -1,0 +1,30 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Changelog of Nettle for Linux
+
+## [0.2.0] - unreleased
+
+### Added
+- `nettle top --by service, user, process, host, country, port or connection`. In the live view, one key switches between them.
+- The systemd service, container and user behind traffic, live and in the history. Containers of Docker, Podman, Kubernetes and LXC are shown by name.
+- Incoming and outgoing connections are told apart, with the port of the side that was contacted.
+- `nettle connections --follow` prints each new connection as it appears, also very short ones.
+- `nettle ports` lists programs that wait for connections, including those inside containers.
+- `nettle usage --by app, hour, day, host, country, network, port, service or user`.
+- `nettle alerts`: new apps, new hosts, unusual traffic, the data plan and new devices. `--follow --notify` shows them on the desktop.
+- `nettle plan`, `nettle devices`, `nettle log` and `nettle report`.
+- `nettle metrics`, and an optional HTTP listener for Prometheus.
+- Country and network of each host, from the free lists of DB-IP. The service downloads them once a month; `geoip_auto_download` turns this off.
+- `--csv` for every command that prints a table.
+- A `.deb` package, `nettle-monitor`, for Intel/AMD and ARM.
+- Multipath TCP connections are counted, blocked and limited on kernels that allow it.
+
+### Changed
+- `install.sh` puts the systemd unit in `/usr/lib/systemd/system` and removes the old one from `/etc/systemd/system`.
+- `nettle connections` shows the direction, and the country next to the host.
+
+### Good to know when updating
+- Your history, blocks, limits and settings stay. Traffic by service and by user starts with this version, and older connections are shown as outgoing.
+
+## [0.1.0]
+
+First version: live speeds, history and connections per app, blocking, speed limits, and `nettle bridge` for the Windows app.

@@ -1,6 +1,6 @@
 # Linux CLI plan
 
-Goal: the features of the Windows app, from the terminal, for people running Linux on their own PC. Server features and a GUI come later.
+Goal: the features of the Windows app, from the terminal, for people who run Linux on servers and on their own PC. Three things stay in the Windows app only: the map, the firewall presets with the DISA STIG check, and app icons.
 
 ## How it fits together
 
@@ -10,7 +10,7 @@ nettle (CLI) --Unix socket--> nettled (root, systemd) --> eBPF programs in the k
                                    +--> SQLite in /var/lib/nettle
 ```
 
-The service does all the work. The CLI only asks it questions and sends commands. A future GUI can use the same socket.
+The service does all the work. The CLI only asks it questions and sends commands. The Windows app (over SSH, through `nettle bridge`) and the desktop app in `gui` use the same requests, described in [SOCKET.md](SOCKET.md).
 
 ## Decisions
 
@@ -27,10 +27,8 @@ The service does all the work. The CLI only asks it questions and sends commands
 | 2 | Prototypes: count traffic, block one app, limit one app | VM | Works on GitHub (kernel test); VM still to do |
 | 3 | Service and socket, `status`, `top`, `apps`, `usage`, `connections` | VM, then PC | Works on GitHub (`scripts/e2e.sh`); VM and PC still to do |
 | 4 | `block`, `unblock`, `rules`, `limit`, `limits`, `panic` | PC first | Works on GitHub, Intel/AMD and ARM; VM and PC still to do |
-| 5 | `devices`, `alerts`, desktop notifications, GeoIP, `plan` | PC | |
-| 6 | `.deb` and `.tar.gz`, install guide, changelog, release workflow | Both | |
-
-Stage 2 decides whether per-app blocking and limiting are good enough before anything is built on them.
+| 5 | Services, users and containers behind traffic, `ports`, `--follow`, `usage --by`, `devices`, `alerts`, desktop notifications, GeoIP, `plan`, `log`, `report`, `metrics`, CSV | GitHub, then VM | Written; done when GitHub passes (`e2e.sh insight` and `alerts`) |
+| 6 | `.deb` and `.tar.gz`, install guide, changelog | GitHub, then VM | Written; done when GitHub passes (`e2e.sh package`). Nothing is released automatically |
 
 ## Prototype results (`crates/nettle-spike`)
 
@@ -44,13 +42,15 @@ Measured over loopback on a GitHub Ubuntu 22.04 machine.
 | Incoming connections | Credited to the listening app |
 | Nettle killed | All rules disappear |
 
+Solved in `nettled` since then: a half-second allowance makes limits reach 94-103% of the set speed over a simulated 20 ms link, and connections that were open before Nettle started are tagged at startup.
+
 Still to solve:
 
-- **Limits were too strict**: solved in `nettled` with a half-second allowance. Over a simulated 20 ms link they reach 94-103% of the set speed.
-- **Connections opened before Nettle starts**: solved in `nettled`, which tags them at startup. Tested.
+- **Ports opened by systemd for a service**: what arrives before the service accepts its first connection is credited to systemd. Later connections are right from the first byte.
 - **Btrfs and overlay filesystems** can report a different device number to programs than the kernel uses, so apps there may not match.
 - **`nettle-core/firewall.rs`**: the rule manager copied from Windows is unused; `nettled/rules.rs` and `enforce.rs` replace it. Remove the copy when sharing code.
-- **Containers**: an app inside a container is listed by its path inside that container, so it is merged with a program at the same path on the host.
+- **Containers**: an app inside a container is listed by its path inside that container, so it is merged with a program at the same path on the host. `--by service` tells them apart.
+- **Rootless Podman containers** are shown by the start of their id. Their names are in files that users control.
 - **Encrypted DNS inside a browser** hides host names. Nettle then falls back to reverse DNS.
 
 ## Where each file came from
@@ -60,19 +60,19 @@ Still to solve:
 | `nettle-core`: `aggregator`, `alerts`, `device_storage`, `mac_vendors`, `ports`, `rdns`, `ring_buffer` | same names | Unchanged copy |
 | `nettle-core`: `storage`, `geoip`, `config`, `dns`, `batcher` | same names | Linux paths, time zone and case-sensitive app paths |
 | `nettle-core/app_id` | same name | Reads `/proc` |
-| `nettle-core/firewall` | same name | Rules, expiry and reconciliation kept; kernel backend missing |
-| `nettle-core/capture` | same name | Types only; eBPF source missing |
+| `nettle-core/firewall` | same name | Unused, except for the check of protected programs |
+| `nettle-core/capture` | same name | Types only |
 | `nettled/speed_limits`, `speed_primitives` | same names | Validation and saving kept |
-| `nettled/speed_engine` | `speed_engine`, `divert`, `speed_snapshot` | Placeholder |
+| `nettled/speed_engine` | `speed_engine`, `divert`, `speed_snapshot` | Written for Linux; the kernel program does the work |
 | `nettled/devices`, `device_mdns` | same names | Logic kept |
-| `nettled/lan` | `lan_windows` | Range checks kept; scanning missing |
+| `nettled/lan` | `lan_windows` | Written for Linux, with the same range checks |
 | Not copied | `api`, `runner`, `service_scm`, `main` | Written for Linux in stage 3 |
 
 ## Safety when testing over SSH
 
 - `sshd`, network managers and Nettle itself can never be blocked (`PROTECTED_NAMES` in `firewall.rs`).
 - Set `NETTLE_RULE_TTL_SECS=60` so every test rule removes itself.
-- Rules must disappear if the service stops or crashes. Stage 2 must prove this before any remote test.
+- Rules disappear when the service stops or crashes. `e2e.sh control` checks this.
 
 ## Open questions
 

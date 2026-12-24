@@ -15,7 +15,10 @@ const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 /// More than one, so that loading a long history does not hold up the live speeds.
 const WORKERS: usize = 4;
 /// Everything else counts as a change, so a new command is refused in view-only mode until it is added.
-const VIEW_COMMANDS: [&str; 7] = ["status", "live", "apps", "usage", "connections", "rules", "limits"];
+const VIEW_COMMANDS: [&str; 16] = [
+    "status", "live", "apps", "usage", "connections", "rules", "limits", "flows", "feed", "ports", "breakdown",
+    "alerts", "plan", "devices", "log", "metrics",
+];
 
 type Answer = Result<Value, String>;
 
@@ -110,7 +113,10 @@ mod tests {
 
     #[test]
     fn view_only_refuses_everything_that_is_not_known_to_be_harmless() {
-        for command in ["block", "unblock", "limit", "panic", "added-later"] {
+        for command in [
+            "block", "unblock", "limit", "panic", "alerts_read", "alerts_mute", "alerts_kind", "plan_set", "plan_off",
+            "device_scan", "device_rename", "device_watch", "added-later",
+        ] {
             let line = format!("{}\n", json!({ "id": 1, "request": { "cmd": command } }));
             let (hello, answers) = talk(&line, true);
             assert_eq!(hello["can_control"], json!(false));
@@ -120,6 +126,14 @@ mod tests {
         // The last of two equal keys counts, for the check and for the service.
         let (_, answers) = talk("{\"id\":1,\"request\":{\"cmd\":\"status\",\"cmd\":\"panic\"}}\n", true);
         assert!(answers["1"]["ok"].is_null());
+    }
+
+    #[test]
+    fn view_only_shows_everything() {
+        for command in VIEW_COMMANDS {
+            let line = format!("{}\n", json!({ "id": 1, "request": { "cmd": command } }));
+            assert_eq!(talk(&line, true).1["1"]["ok"]["cmd"], json!(command));
+        }
     }
 
     #[test]
