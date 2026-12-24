@@ -167,7 +167,7 @@
 
 /* Problems and commands */
 .rm-problem {display:grid;gap:10px;max-width:620px;margin:0 auto;padding:clamp(14px,4vh,44px) 20px 20px}
-.rm-problem h3 {display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;letter-spacing:-.2px}
+.rm-problem h3 {text-wrap:balance;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;letter-spacing:-.2px}
 .rm-problem h3 svg {flex:none;color:var(--status-warn)}
 .rm-problem[data-danger] :is(h3,h3 svg) {color:var(--status-err)}
 .rm-problem ul,.rm-hints ul {padding-left:18px;list-style:disc}
@@ -199,13 +199,13 @@
 
 /* Empty state */
 .rm-welcome {display:grid;gap:14px;max-width:470px;margin:auto;padding:24px;text-align:center}
-.rm-welcome h2 {font-size:16px;font-weight:600;letter-spacing:-.3px}
+.rm-welcome h2 {text-wrap:balance;font-size:16px;font-weight:600;letter-spacing:-.3px}
 .rm-welcome p {color:var(--muted)}
 
 /* Dialogs */
 .rm-dialog {width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 32px);margin:auto;padding:18px 20px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:14px;background:var(--chart-surface);color:var(--text-primary);box-shadow:0 18px 50px #0007}
 .rm-dialog::backdrop {background:#0008}
-.rm-dialog h2 {margin-bottom:12px;font-size:16px;font-weight:600;letter-spacing:-.3px;line-height:1.3;overflow-wrap:anywhere}
+.rm-dialog h2 {text-wrap:balance;margin-bottom:12px;font-size:16px;font-weight:600;letter-spacing:-.3px;line-height:1.3;overflow-wrap:anywhere}
 .rm-dialog > :not(h2,.rm-actions) + *,.rm-dialog form > * + * {margin-top:12px}
 .rm-dialog p {color:var(--muted)}
 .rm-dialog p.rm-error {color:var(--status-err)}
