@@ -31,9 +31,9 @@ const OPTIONAL: [(&str, &str); 2] = [
 ];
 
 pub enum Message {
-    /// Traffic during the last `seconds`, sent about every second even when empty. `lost` counts
+    /// Traffic during the `seconds` before `now`, sent every second even when empty. `lost` counts
     /// packets that did not fit in the kernel table since the service started.
-    Traffic { flows: Vec<Flow>, seconds: f64, lost: u64 },
+    Traffic { flows: Vec<Flow>, now: i64, seconds: f64, lost: u64 },
     Dns(DnsAnswerEvent),
 }
 
@@ -423,11 +423,14 @@ fn run(
     let mut last = Instant::now();
     loop {
         let stopping = stop.load(Ordering::SeqCst);
+        // Wait to just past the full second, so that graphs miss as few seconds as possible.
+        let left = DRAIN_INTERVAL.saturating_sub(last.elapsed()) + Duration::from_millis(1);
         // Being interrupted by a signal is not a failure.
-        let _ = ring.poll(Duration::from_millis(if stopping { 0 } else { 100 }));
+        let _ = ring.poll(if stopping { Duration::ZERO } else { left.min(Duration::from_millis(100)) });
         if stopping || last.elapsed() >= DRAIN_INTERVAL {
             let seconds = last.elapsed().as_secs_f64();
             last = Instant::now();
+            let now = crate::now_utc_secs();
             let read = drain(&flows, apps, loopback, || {
                 let _ = ring.consume();
             });
@@ -437,7 +440,7 @@ fn run(
                 .flatten()
                 .and_then(|v| Some(u64::from_ne_bytes(v.try_into().ok()?)))
                 .unwrap_or(0);
-            if out.send(Message::Traffic { flows: read, seconds, lost }).is_err() || stopping {
+            if out.send(Message::Traffic { flows: read, now, seconds, lost }).is_err() || stopping {
                 return Ok(());
             }
         }

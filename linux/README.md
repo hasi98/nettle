@@ -134,7 +134,7 @@ nettle log                              # what was changed
 nettle panic                            # remove every block and limit
 ```
 
-APP is a path, a name, or part of a name. Blocks and limits return after a restart. They end when the service stops, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited. SSH, systemd and network managers are refused, so you cannot lock yourself out that way.
+APP is a path, a name, or part of a name. If it fits several programs, nothing happens and Nettle lists their paths. This is normal for `apt`, which downloads with several small programs, and for a program that is installed twice. Blocks and limits return after a restart. They end when the service stops, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited. SSH, systemd and network managers are refused, so you cannot lock yourself out that way.
 
 A rule applies to a program file. Blocking `python3` blocks every Python script. Use a normal firewall for rules about ports and addresses; Nettle does not replace one.
 
@@ -236,6 +236,12 @@ Optional, in `/etc/nettle/config.json`. Restart the service after a change: `sud
 ```
 
 The DNS questions and the monthly download are all that the service sends out by itself.
+
+## Desktop app
+
+The desktop app in [gui](https://github.com/hasi98/nettle/blob/master/linux/gui/README.md) looks and works like Nettle for Windows and shows the icons of your apps.
+Its **Remote** page shows and controls Linux servers over SSH, and Windows PCs and Linux computers with the app on the same network.
+Other PCs can control this computer only after you turn it on under **Remote > This PC**.
 
 ## From another computer
 

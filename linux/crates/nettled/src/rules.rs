@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use nettle_core::app_id::app_name;
 use nettle_core::firewall::{current_exe_path, testing_rule_ttl_secs, validate_blockable_app, ALL_PROFILES};
 use nettle_core::storage::{AppInfoRow, Database};
 use serde_json::{json, Value};
@@ -82,10 +83,9 @@ impl Rules {
                 path.display()
             ));
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let path = path.to_str().ok_or("The path is not valid text.")?.to_string();
         validate_blockable_app(&path, current_exe_path().as_deref()).map_err(text)?;
-        db.ensure_app_for_exe(&path, &name, now).map_err(text)
+        db.ensure_app_for_exe(&path, &app_name(&path), now).map_err(text)
     }
 
     /// With `replace`, a direction that is not named is unblocked in the same step.

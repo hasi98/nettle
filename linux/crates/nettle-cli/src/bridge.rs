@@ -15,9 +15,9 @@ const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 /// More than one, so that loading a long history does not hold up the live speeds.
 const WORKERS: usize = 4;
 /// Everything else counts as a change, so a new command is refused in view-only mode until it is added.
-const VIEW_COMMANDS: [&str; 16] = [
-    "status", "live", "apps", "usage", "connections", "rules", "limits", "flows", "feed", "ports", "breakdown",
-    "alerts", "plan", "devices", "log", "metrics",
+const VIEW_COMMANDS: [&str; 18] = [
+    "status", "live", "recent", "apps", "usage", "history", "connections", "rules", "limits", "flows", "feed", "ports",
+    "breakdown", "alerts", "plan", "devices", "log", "metrics",
 ];
 
 type Answer = Result<Value, String>;

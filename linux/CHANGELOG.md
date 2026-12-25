@@ -17,10 +17,19 @@
 - `--csv` for every command that prints a table.
 - A `.deb` package, `nettle-monitor`, for Intel/AMD and ARM.
 - Multipath TCP connections are counted, blocked and limited on kernels that allow it.
+- The service answers `recent`, the speeds of the last 5 minutes, and `history`, traffic per app by minute, hour or day. Graphs use them. View-only connections may ask both.
+- Desktop app: the same pages, layout and wording as Nettle for Windows.
+- Desktop app: **Remote**, for Linux servers over SSH, and for Windows PCs and other Linux computers on the same network.
+- Desktop app: the icons of your apps.
 
 ### Changed
 - `install.sh` puts the systemd unit in `/usr/lib/systemd/system` and removes the old one from `/etc/systemd/system`.
 - `nettle connections` shows the direction, and the country next to the host.
+- The helpers that apt downloads with are called `apt` instead of `http`, `https` or `store`. Their paths, and rules for them, stay the same.
+- `nettle unblock` and `nettle limit` print the path of the program, as `nettle block` does.
+
+### Fixed
+- Totals per hour and per day no longer shrink after 7 days, when the traffic per minute is deleted. Totals that already shrank cannot be repaired.
 
 ### Good to know when updating
 - Your history, blocks, limits and settings stay. Traffic by service and by user starts with this version, and older connections are shown as outgoing.

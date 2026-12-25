@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nettle_core::batcher::{SERVED_IN, SERVED_OUT};
-use nettle_core::ring_buffer::LiveTick;
 use nettle_core::storage::{
     local_midnight_utc, local_tz_offset_secs, AppSummaryRow, ConnectionRow, Database, GroupBy, UsageQueryError,
     UsageResolution,
@@ -24,9 +23,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::devices::Devices;
+use crate::history::{self, Unsaved};
 use crate::live::Live;
 use crate::metrics::{self, Gauges};
 use crate::now_utc_secs;
+use crate::recent::{self, Recent};
 use crate::rules::Rules;
 use crate::service::Settings;
 use crate::who::Who;
@@ -38,8 +39,9 @@ const MAX_USAGE_POINTS: usize = 500_000;
 const GROUP: &std::ffi::CStr = c"nettle";
 
 pub struct State {
-    pub tick: Mutex<LiveTick>,
+    pub recent: Mutex<Recent>,
     pub live: Arc<Live>,
+    pub unsaved_usage: Arc<Mutex<Unsaved>>,
     /// For changes to alerts, the data plan and devices.
     pub db: Arc<Mutex<Database>>,
     pub devices: Arc<Devices>,
@@ -57,6 +59,7 @@ pub struct State {
 enum Request {
     Status,
     Live,
+    Recent,
     Flows,
     Feed { after: Option<u64> },
     Ports,
@@ -82,6 +85,7 @@ enum Request {
     DeviceWatch { on: bool, every_minutes: Option<u32> },
     Apps,
     Usage { app: Option<String>, days: u32 },
+    History { from: i64, to: i64, resolution: String, app: Option<String> },
     Connections { app: Option<String>, limit: usize },
     Block { app: String, directions: Vec<String>, seconds: Option<i64>, #[serde(default)] replace: bool },
     Unblock { app: String },
@@ -284,7 +288,7 @@ pub fn metrics_text(state: &State) -> String {
     metrics::render(&state.live, &Gauges {
         blocked_apps,
         limited_apps,
-        uncounted_packets: state.tick.lock().unwrap().dropped_events,
+        uncounted_packets: state.recent.lock().unwrap().latest().dropped_events,
         unread_alerts: unread.unwrap_or(0),
         started_at: state.started_at,
     })
@@ -332,7 +336,7 @@ fn handle(request: Request, state: &State) -> Result<Value, String> {
         Request::DeviceWatch { on, every_minutes } => state.devices.watch(on, every_minutes),
         Request::Status => {
             let (blocked, limited) = state.rules.counts();
-            let live = state.tick.lock().unwrap().clone();
+            let live = state.recent.lock().unwrap().latest();
             let db = open()?;
             let apps = db.read_apps_with_today_totals(now, tz).map_err(text)?;
             Ok(json!({
@@ -354,7 +358,17 @@ fn handle(request: Request, state: &State) -> Result<Value, String> {
                 "metrics_listen": state.settings.metrics_listen,
             }))
         }
-        Request::Live => Ok(json!(*state.tick.lock().unwrap())),
+        Request::Live => {
+            let tick = state.recent.lock().unwrap().latest();
+            Ok(json!(*tick))
+        }
+        Request::Recent => {
+            let ticks = state.recent.lock().unwrap().all();
+            Ok(recent::answer(&ticks))
+        }
+        Request::History { from, to, resolution, app } => {
+            history::read(&open()?, &state.unsaved_usage, &history::Query { from, to, resolution, app }, now, tz)
+        }
         Request::Apps => Ok(json!({ "apps": open()?.read_apps_with_today_totals(now, tz).map_err(text)? })),
         Request::Usage { app, days } => {
             check_days(days)?;
@@ -425,12 +439,19 @@ mod tests {
             app(2, "firefox-helper", "/usr/lib/firefox/helper"),
             app(3, "python3.10", "/usr/bin/python3.10"),
             app(4, "python3.10", "/opt/python3.10"),
+            app(5, "apt", "/usr/lib/apt/methods/http"),
+            app(6, "apt", "/usr/lib/apt/methods/https"),
         ];
         let id = |q: &str| find_app(&apps, q).map(|a| a.app_id);
         assert_eq!(id("Firefox"), Ok(1));
         assert_eq!(id("helper"), Ok(2));
         assert_eq!(id("/opt/python3.10"), Ok(4));
         assert!(id("python3.10").unwrap_err().contains("matches 2 apps"));
+        assert_eq!(
+            id("apt").unwrap_err(),
+            "\"apt\" matches 2 apps. Use a full path:\n  /usr/lib/apt/methods/http\n  /usr/lib/apt/methods/https"
+        );
+        assert_eq!((id("http"), id("/usr/lib/apt/methods/https")), (Ok(5), Ok(6)));
         assert!(id("chrome").unwrap_err().contains("No app matches"));
     }
 
@@ -439,6 +460,8 @@ mod tests {
         for text in [
             r#"{"cmd":"status"}"#,
             r#"{"cmd":"live"}"#,
+            r#"{"cmd":"recent"}"#,
+            r#"{"cmd":"history","from":1,"to":2,"resolution":"auto","app":null}"#,
             r#"{"cmd":"apps"}"#,
             r#"{"cmd":"usage","app":null,"days":7}"#,
             r#"{"cmd":"connections","app":"curl","limit":50}"#,

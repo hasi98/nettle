@@ -202,6 +202,9 @@ CREATE INDEX idx_alerts_created_at ON alerts(created_at);
 CREATE INDEX idx_alerts_unread ON alerts(read_at, dismissed_at, created_at);
 "#;
 
+/// See `app_id::app_name`. Programs that run again get their name anyway, others only here.
+const MIGRATION_V7_SQL: &str = "UPDATE apps SET name = 'apt' WHERE exe_path GLOB '/usr/lib/apt/methods/*';";
+
 pub fn normalize_ip(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => v4.to_string(),
@@ -1264,6 +1267,8 @@ impl Database {
         let current_hour_ts = now_utc.div_euclid(3600) * 3600;
         let current_local_day_ts = local_midnight_utc(now_utc, tz_offset_secs);
 
+        // A total never becomes smaller: once the first minutes of an hour or day are pruned, the
+        // rest adds up to less.
         // 1. Roll complete UTC minutes into UTC hours.
         let hours_rolled = tx.execute(
             "INSERT INTO usage_1h (app_id, hour_ts, bytes_down, bytes_up)
@@ -1273,8 +1278,8 @@ impl Database {
              WHERE minute_ts < ?1
              GROUP BY app_id, hour_ts
              ON CONFLICT(app_id, hour_ts) DO UPDATE SET
-                 bytes_down = excluded.bytes_down,
-                 bytes_up = excluded.bytes_up",
+                 bytes_down = MAX(usage_1h.bytes_down, excluded.bytes_down),
+                 bytes_up = MAX(usage_1h.bytes_up, excluded.bytes_up)",
             params![current_hour_ts],
         )?;
 
@@ -1289,8 +1294,8 @@ impl Database {
              WHERE minute_ts < ?2
              GROUP BY app_id, day_ts
              ON CONFLICT(app_id, day_ts) DO UPDATE SET
-                 bytes_down = excluded.bytes_down,
-                 bytes_up = excluded.bytes_up",
+                 bytes_down = MAX(usage_1d.bytes_down, excluded.bytes_down),
+                 bytes_up = MAX(usage_1d.bytes_up, excluded.bytes_up)",
             params![tz_offset_secs, current_local_day_ts],
         )?;
 
@@ -3319,6 +3324,13 @@ fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
         tx.pragma_update(None, "user_version", 6i64)?;
         tx.commit()?;
     }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < 7 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V7_SQL)?;
+        tx.pragma_update(None, "user_version", 7i64)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -3440,6 +3452,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(next_day_count, 0);
+    }
+
+    #[test]
+    fn totals_stay_when_their_minutes_are_deleted() {
+        let mut db = Database::open_in_memory().unwrap();
+        let day = 1_796_083_200i64;
+        for hour in 0..24 {
+            for minute in [0, 1800] {
+                db.flush_batch(&make_batch("/bin/a", "a", day + hour * 3600 + minute, 100, 10), 500).unwrap();
+            }
+        }
+        // Every hour, until the minutes of that day are gone. They go in the middle of an hour.
+        for hour in 24..(9 * 24) {
+            db.run_maintenance(day + hour * 3600 + 900, 0, &RetentionConfig::default()).unwrap();
+        }
+        let sum = |table: &str| -> (i64, i64, i64) {
+            let sql = format!("SELECT COUNT(*), COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0) FROM {table}");
+            db.connection().query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        };
+        assert_eq!((sum("usage_1m"), sum("usage_1h"), sum("usage_1d")), ((0, 0, 0), (24, 4800, 480), (1, 4800, 480)));
+    }
+
+    #[test]
+    fn older_names_of_apt_helpers_are_corrected_once() {
+        let mut db = Database::open_in_memory().unwrap();
+        for path in ["/usr/lib/apt/methods/http", "/usr/lib/apt/methods/store", "/usr/bin/http"] {
+            db.ensure_app_for_exe(path, path.rsplit('/').next().unwrap(), 1).unwrap();
+        }
+        db.conn.pragma_update(None, "user_version", 6i64).unwrap();
+        migrate(&mut db.conn).unwrap();
+        let names: Vec<String> = db.read_all_app_infos().unwrap().into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["apt", "apt", "http"]);
     }
 
     #[test]
@@ -3940,7 +3984,7 @@ mod tests {
         let ver: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 6);
+        assert_eq!(ver, 7);
 
         let mut db = Database { conn };
         let app_id: i64 = db

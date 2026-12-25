@@ -132,6 +132,34 @@ nettle connections > /dev/null; check "Connections of all apps" $? "ok"
 echo "--- usage"; nettle usage --days 7
 used=$(ask "v['apps'][0]['bytes_down']" usage nettle-test-new --days 7)
 check "Usage agrees with apps" "$([ "$used" = "$down" ]; echo $?)" "$used"
+
+# For the graphs of the desktop app, also over a connection that may only look.
+history() { # app, resolution
+    echo "{\"cmd\":\"history\",\"from\":$(($(date +%s) - 3600)),\"to\":$(($(date +%s) + 5)),\"resolution\":\"$2\",\"app\":\"$1\"}"
+}
+total="sum(p[1] for s in r[1]['ok']['series'] for p in s['points'])"
+out=$(bridge "r[1]['ok']['resolution'], $total" --read-only "$(history nettle-test-new auto)")
+check "History agrees with apps" "$([ "$out" = "1m $down" ]; echo $?)" "$out"
+/usr/local/bin/nettle-test-idle -s -o /dev/null http://127.0.0.1:8123/file; sleep 1.5
+out=$(bridge "$total" --read-only "$(history nettle-test-idle 1h)")
+check "History includes the last seconds" "$(within "$out" $((20 * MB)) $((22 * MB)))" "$out after 1.5 seconds"
+out=$(bridge "r[1].get('error')" --read-only "$(history nettle-test-new 1s)")
+check "History refuses an unknown resolution" "$([[ $out == *"no resolution"* ]]; echo $?)" "$out"
+out=$(bridge "*(lambda t, old: (0 if len(t) >= 20 and len(t) >= t[-1]['ts'] - t[0]['ts'] - 2 and old >= 10 else 1,
+    len(t), 'seconds,', old, 'of them with a download at about 1 MB/s'))(r[1]['ok']['ticks'],
+    sum(500000 < a['down_bps'] < 2000000 for t in r[1]['ok']['ticks'] for a in t['apps'] if a['name'] == 'nettle-test-old'))" \
+    --read-only '{"cmd":"recent"}')
+check "Speeds of the last minutes" "${out%% *}" "${out#* }"
+
+# Programs that share a name.
+/usr/lib/apt/apt-helper download-file http://127.0.0.1:8123/file /tmp/nettle-apt > /dev/null 2>&1
+mkdir -p /opt/nettle-test; cp "$(command -v curl)" /opt/nettle-test/nettle-test-old
+/opt/nettle-test/nettle-test-old -s -o /dev/null http://127.0.0.1:8123/file; sleep 6
+names=$(ask "[(a['name'], a['exe_path']) for a in v['apps'] if a['exe_path'].startswith('/usr/lib/apt/')]" apps)
+check "Helpers of apt are called apt" "$([[ $names == *"('apt', '/usr/lib/apt/methods/http')"* ]]; echo $?)" "$names"
+out=$(nettle block nettle-test-old 2>&1); code=$?
+check "A name of two programs is refused with their paths" "$([ $code = 1 ] && [[ $out == *"/opt/nettle-test/nettle-test-old"* && $out == *"/usr/local/bin/nettle-test-old"* && $(nettle rules) == Nothing* ]]; echo $?)" "$out"
+
 unknown=$(ask "[a['exe_path'] for a in v['apps'] if not a['exe_path'].startswith('/')]" apps)
 check "Every app identified" "$([ "$unknown" = "[]" ]; echo $?)" "unidentified: $unknown"
 
@@ -288,14 +316,15 @@ hello = json.loads(lines[start]); r = {m['id']: m for m in map(json.loads, lines
 print($expr)"
 }
 nettle-test-new -s -o /dev/null http://127.0.0.1:8123/file; nettle-test-new -s -o /dev/null --max-time 10 https://example.com/; sleep 6
-status='{"cmd":"status"}' live='{"cmd":"live"}' apps='{"cmd":"apps"}' rules='{"cmd":"rules"}' panic='{"cmd":"panic"}'
+status='{"cmd":"status"}' live='{"cmd":"live"}' apps='{"cmd":"apps"}' rules='{"cmd":"rules"}' recent='{"cmd":"recent"}' panic='{"cmd":"panic"}'
 usage='{"cmd":"usage","app":null,"days":7}' connections='{"cmd":"connections","app":null,"limit":200}' limits='{"cmd":"limits"}'
+history="{\"cmd\":\"history\",\"from\":$(($(date +%s) - 3600)),\"to\":$(date +%s),\"resolution\":\"auto\",\"app\":null}"
 block='{"cmd":"block","app":"/usr/local/bin/nettle-test-new","directions":["in","out"],"seconds":60}'
 unblock='{"cmd":"unblock","app":"/usr/local/bin/nettle-test-new"}'
 limit='{"cmd":"limit","app":"/usr/local/bin/nettle-test-new","down":65536,"up":null,"off":false}'
 
-out=$(talk "hello, all('ok' in r[i] for i in range(1, 8)), any(a['name'] == 'nettle-test-new' for a in r[3]['ok']['apps'])" \
-    nettle-member full "nettle bridge" "$status" "$live" "$apps" "$usage" "$connections" "$rules" "$limits")
+out=$(talk "hello, all('ok' in r[i] for i in range(1, 10)), any(a['name'] == 'nettle-test-new' for a in r[3]['ok']['apps'])" \
+    nettle-member full "nettle bridge" "$status" "$live" "$apps" "$usage" "$connections" "$rules" "$limits" "$recent" "$history")
 check "Every question is answered over SSH" "$([[ $out == *"'can_control': True"*"True True" ]] && [[ $out == *"'name': '$(hostname)'"* ]]; echo $?)" "$out"
 out=$(talk "r" nettle-member full "nettle bridge" "$block"); nettle-test-new -s -o /dev/null --max-time 5 https://example.com/; code=$?
 check "Block over SSH" "$([ $code != 0 ] && [[ $out == *"'ok'"* ]]; echo $?)" "curl error $code"

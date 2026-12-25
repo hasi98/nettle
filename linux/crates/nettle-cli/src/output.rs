@@ -350,7 +350,11 @@ pub fn alerts(v: &Value) -> String {
     if !off.is_empty() {
         out.push_str(&format!("\nTurned off: {}\n", off.join(", ")));
     }
-    let muted: Vec<String> = rows(&v["muted"]).iter().map(|m| text(&m["name"])).collect();
+    let muted = rows(&v["muted"]);
+    // Several programs can have the same name.
+    let is_double = |name: &Value| muted.iter().filter(|m| m["name"] == *name).count() > 1;
+    let muted: Vec<String> =
+        muted.iter().map(|m| text(&m[if is_double(&m["name"]) { "exe_path" } else { "name" }])).collect();
     if !muted.is_empty() {
         out.push_str(&format!("\nMuted apps: {}\n", muted.join(", ")));
     }
@@ -573,7 +577,7 @@ pub fn blocked(v: &Value) -> String {
 }
 
 pub fn unblocked(v: &Value) -> String {
-    format!("Unblocked {}\n", text(&v["app"]))
+    format!("Unblocked {} ({})\n", text(&v["app"]), text(&v["exe_path"]))
 }
 
 pub fn rules(v: &Value) -> String {
@@ -596,10 +600,11 @@ pub fn rules(v: &Value) -> String {
 }
 
 pub fn limited(v: &Value) -> String {
+    let (app, path) = (text(&v["app"]), text(&v["exe_path"]));
     if v["download_bps"].is_null() && v["upload_bps"].is_null() {
-        return format!("Removed the speed limit of {}\n", text(&v["app"]));
+        return format!("Removed the speed limit of {app} ({path})\n");
     }
-    format!("Limited {}: down {}, up {}\n", text(&v["app"]), limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]))
+    format!("Limited {app} ({path}): down {}, up {}\n", limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]))
 }
 
 pub fn limits(v: &Value) -> String {
@@ -717,6 +722,14 @@ mod tests {
         v["used_bytes"] = json!(130_000_000_000_u64);
         assert!(plan_at(&v, 4 * day).contains("Over by     30.00 GB"));
         assert!(plan_at(&json!({ "enabled": false }), 0).starts_with("There is no data plan"));
+    }
+
+    #[test]
+    fn programs_with_the_same_name_are_told_apart() {
+        let app = |name: &str, path: &str| json!({ "name": name, "exe_path": path });
+        let muted = [app("apt", "/m/http"), app("apt", "/m/https"), app("curl", "/usr/bin/curl")];
+        assert!(alerts(&json!({ "muted": muted })).ends_with("Muted apps: /m/http, /m/https, curl\n"));
+        assert_eq!(unblocked(&json!({ "app": "apt", "exe_path": "/m/http" })), "Unblocked apt (/m/http)\n");
     }
 
     #[test]

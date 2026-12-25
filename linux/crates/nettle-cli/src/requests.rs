@@ -145,6 +145,9 @@ mod tests {
             device_scan(None),
             device_rename("tv", ""),
             device_watch(true, None),
+            // Only the desktop app uses these.
+            simple("recent"),
+            json!({ "cmd": "history", "from": 1, "to": 2, "resolution": "auto", "app": null }),
         ]);
         let mut sent = BTreeSet::new();
         for request in requests {

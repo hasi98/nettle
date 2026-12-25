@@ -28,8 +28,10 @@ use crate::api;
 use crate::capture::{self, Apps, Flow, Message};
 use crate::devices::Devices;
 use crate::enforce::Enforcer;
+use crate::history::Unsaved;
 use crate::live::Live;
 use crate::now_utc_secs;
+use crate::recent::Recent;
 use crate::rules::Rules;
 use crate::who::Who;
 use crate::{alerts, metrics};
@@ -85,13 +87,14 @@ struct Recorder {
     config: StorageConfig,
     apps: Apps,
     live: Arc<Live>,
+    unsaved_usage: Arc<Mutex<Unsaved>>,
     /// Traffic by service and user that could not be saved yet.
     labels: Vec<LabelUsage>,
 }
 
 impl Recorder {
-    fn record(&mut self, flows: &[Flow], seconds: f64, lost: u64) -> LiveTick {
-        let (now, tz) = (now_utc_secs(), local_tz_offset_secs());
+    fn record(&mut self, flows: &[Flow], now: i64, seconds: f64, lost: u64) -> LiveTick {
+        let tz = local_tz_offset_secs();
         let mut rates: HashMap<String, AppRate> = HashMap::new();
         for event in flows.iter().flat_map(|flow| flow.events(now)) {
             let domain = event
@@ -103,6 +106,12 @@ impl Recorder {
             match event.direction {
                 Direction::Download => rate.down_bps += event.bytes,
                 Direction::Upload => rate.up_bps += event.bytes,
+            }
+        }
+        {
+            let mut unsaved = self.unsaved_usage.lock().unwrap_or_else(|e| e.into_inner());
+            for app in rates.values() {
+                unsaved.add(&app.exe_path, &app.name, now, app.down_bps, app.up_bps);
             }
         }
         let (dns, rdns, geoip) = (&self.dns, &self.rdns, &self.geoip);
@@ -132,10 +141,12 @@ impl Recorder {
     fn flush(&mut self) -> Result<(), String> {
         for _ in 0..2 {
             let batch = self.unsaved.take().unwrap_or_else(|| self.batcher.take_batch());
+            let mut unsaved = self.unsaved_usage.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(error) = self.db.flush_batch(&batch, self.config.max_connections_per_app_per_day) {
                 self.unsaved = Some(batch);
                 return Err(error.to_string());
             }
+            unsaved.saved(&batch);
         }
         for new in self.live.take_labels() {
             match self.labels.iter_mut().find(|l| l.kind == new.kind && l.label == new.label) {
@@ -247,6 +258,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let apps = Apps::default();
     db.prepare_labels().map_err(|e| e.to_string())?;
     let live = Arc::new(Live::new());
+    let unsaved_usage = Arc::new(Mutex::new(Unsaved::default()));
     let mut recorder = Recorder {
         batcher: EventBatcher::new(AppIdentifier::with_inspector(Box::new(apps.clone()))),
         unsaved: None,
@@ -257,6 +269,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         config,
         apps: apps.clone(),
         live: Arc::clone(&live),
+        unsaved_usage: Arc::clone(&unsaved_usage),
         labels: Vec::new(),
     };
     recorder.maintain(now_utc_secs());
@@ -285,14 +298,15 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     tracing::info!(existing_sockets = capture.existing_sockets, "Monitoring started");
 
     let state = Arc::new(api::State {
-        tick: Mutex::new(LiveTick {
+        recent: Mutex::new(Recent::new(LiveTick {
             ts: now_utc_secs(),
             total_down_bps: 0,
             total_up_bps: 0,
             dropped_events: 0,
             apps: Vec::new(),
-        }),
+        })),
         live,
+        unsaved_usage,
         devices: Devices::new(Arc::clone(&shared_db)),
         db: shared_db,
         who: Mutex::new(Who::default()),
@@ -318,8 +332,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
             Ok(Message::Dns(answer)) => {
                 recorder.dns.record_answer(&answer);
             }
-            Ok(Message::Traffic { flows, seconds, lost }) => {
-                *state.tick.lock().unwrap() = recorder.record(&flows, seconds, lost);
+            Ok(Message::Traffic { flows, now, seconds, lost }) => {
+                let tick = recorder.record(&flows, now, seconds, lost);
+                state.recent.lock().unwrap().push(tick);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -349,6 +364,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         }
         if last_maintenance.elapsed() >= maintain_every {
             last_maintenance = Instant::now();
+            // Totals per hour are made from what is saved.
+            if let Err(error) = recorder.flush() {
+                tracing::warn!(%error, "Could not save traffic; will retry");
+            }
             recorder.maintain(now_utc_secs());
         }
     }
