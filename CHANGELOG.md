@@ -20,6 +20,7 @@ All notable changes to Nettle are documented in this file.
 - When several apps use the same address, each app shows the name it asked for itself.
 - The two switches in **Settings > Privacy & GeoIP** are now saved by the Nettle service, so they also work when the app itself may not write to the settings file.
 - The Firewall page shows blocks and speed limits made from another PC at once.
+- Hour and day totals no longer shrink after a week, when the minutes they were added up from are deleted. Totals that already shrank cannot be repaired.
 
 ## [1.1.1] - 2026-12-21
 

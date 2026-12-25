@@ -1307,6 +1307,8 @@ impl Database {
         let current_hour_ts = now_utc.div_euclid(3600) * 3600;
         let current_local_day_ts = local_midnight_utc(now_utc, tz_offset_secs);
 
+        // A total never becomes smaller: once the first minutes of an hour or day are pruned, the
+        // rest adds up to less.
         // 1. Roll complete UTC minutes into UTC hours.
         let hours_rolled = tx.execute(
             "INSERT INTO usage_1h (app_id, hour_ts, bytes_down, bytes_up)
@@ -1316,8 +1318,8 @@ impl Database {
              WHERE minute_ts < ?1
              GROUP BY app_id, hour_ts
              ON CONFLICT(app_id, hour_ts) DO UPDATE SET
-                 bytes_down = excluded.bytes_down,
-                 bytes_up = excluded.bytes_up",
+                 bytes_down = MAX(usage_1h.bytes_down, excluded.bytes_down),
+                 bytes_up = MAX(usage_1h.bytes_up, excluded.bytes_up)",
             params![current_hour_ts],
         )?;
 
@@ -1332,8 +1334,8 @@ impl Database {
              WHERE minute_ts < ?2
              GROUP BY app_id, day_ts
              ON CONFLICT(app_id, day_ts) DO UPDATE SET
-                 bytes_down = excluded.bytes_down,
-                 bytes_up = excluded.bytes_up",
+                 bytes_down = MAX(usage_1d.bytes_down, excluded.bytes_down),
+                 bytes_up = MAX(usage_1d.bytes_up, excluded.bytes_up)",
             params![tz_offset_secs, current_local_day_ts],
         )?;
 
@@ -3487,6 +3489,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(next_day_count, 0);
+    }
+
+    #[test]
+    fn totals_stay_when_their_minutes_are_deleted() {
+        let mut db = Database::open_in_memory().unwrap();
+        let day = 1_796_083_200i64;
+        for hour in 0..24 {
+            for minute in [0, 1800] {
+                db.flush_batch(&make_batch("C:\\a.exe", "a", day + hour * 3600 + minute, 100, 10), 500).unwrap();
+            }
+        }
+        // Every hour, until the minutes of that day are gone. They go in the middle of an hour.
+        for hour in 24..(9 * 24) {
+            db.run_maintenance(day + hour * 3600 + 900, 0, &RetentionConfig::default()).unwrap();
+        }
+        let sum = |table: &str| -> (i64, i64, i64) {
+            let sql = format!("SELECT COUNT(*), COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0) FROM {table}");
+            db.connection().query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        };
+        assert_eq!((sum("usage_1m"), sum("usage_1h"), sum("usage_1d")), ((0, 0, 0), (24, 4800, 480), (1, 4800, 480)));
     }
 
     #[test]
