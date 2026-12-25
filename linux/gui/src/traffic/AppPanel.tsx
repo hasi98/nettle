@@ -75,7 +75,9 @@ function Connections({ path }: { path: string }) {
 }
 
 /** Everything about one program, next to the table. */
-export function AppPanel({ path, name, days, onClose }: { path: string; name: string; days: number; onClose: () => void }) {
+export function AppPanel({ path, name, days, onClose, onBlock = () => openView("firewall", { app: path, action: "block" }), onLimit = () => openView("firewall", { app: path, action: "limit" }) }: {
+  path: string; name: string; days: number; onClose: () => void; onBlock?: () => void; onLimit?: () => void;
+}) {
   const live = useLive();
   const now = live.now?.apps.find((a) => a.exe_path === path);
   const today = usePolled<Usage>("usage", { app: path, days: 1 }, 10_000).data?.apps[0];
@@ -83,15 +85,15 @@ export function AppPanel({ path, name, days, onClose }: { path: string; name: st
   return (
     <aside className="nt-side" aria-label={`Details of ${name}`} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
       <header>
-        <AppMark name={name} />
+        <AppMark name={name} exePath={path} size={24} />
         <div><h2 title={name}>{name}</h2><small title={path}>{path}</small></div>
         <button type="button" className="nt-close" aria-label="Close details" onClick={onClose}><Icon path="M6 6l12 12M18 6L6 18" /></button>
       </header>
       <div className="nt-side-body">
-        <div className="nt-actions">
-          <button type="button" className="nt-btn" onClick={() => openView("firewall", { app: path, action: "block" })}>Block</button>
-          <button type="button" className="nt-btn" onClick={() => openView("firewall", { app: path, action: "limit" })}>Limit speed</button>
-        </div>
+        {path.startsWith("/") && <div className="nt-actions">
+          <button type="button" className="nt-btn" onClick={onBlock}>Block</button>
+          <button type="button" className="nt-btn" onClick={onLimit}>Limit speed</button>
+        </div>}
         <dl>
           <div><dt>Down</dt><dd>{formatRate(now?.down_bps ?? 0)}</dd></div>
           <div><dt>Up</dt><dd>{formatRate(now?.up_bps ?? 0)}</dd></div>

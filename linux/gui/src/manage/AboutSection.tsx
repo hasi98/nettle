@@ -2,42 +2,39 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
-import { Modal } from "../ui";
-import { CopyButton, Failure, useAction } from "./parts";
+import { copyText, Failure, useAction } from "./parts";
 
 const PROJECT = "https://github.com/hasi98/nettle";
 
 export function AboutSection() {
-  const [report, setReport] = useState<string | null>(null);
+  const [report, setReport] = useState<{ text: string; copied: boolean } | null>(null);
   const { busy, error, run } = useAction();
   const open = (url: string) => run("open", async () => {
     if (isTauri()) await openUrl(url);
     else window.open(url, "_blank", "noopener");
   });
-  const makeReport = () => run("report", async () =>
-    setReport(isTauri() ? await invoke<string>("problem_report") : "Nettle problem report\n\nThis is the preview. The installed app shows versions and checks here."));
+  const makeReport = () => run("report", async () => {
+    const text = isTauri() ? await invoke<string>("problem_report") : "Nettle problem report\n\nThis is the preview. The installed app shows versions and checks here.";
+    setReport({ text, copied: await copyText(text).then(() => true, () => false) });
+  });
   const link = (url: string, text: string) => <a href={url} onClick={(e) => { e.preventDefault(); void open(url); }}>{text}</a>;
 
-  return <section className="mg-section"><h2>About</h2>
-    <p>Nettle shows which programs use your network, and lets you block or slow them. The traffic history stays on this computer.</p>
-    <dl className="mg-facts">
-      <dt>Licence</dt><dd>GPL-3.0-or-later</dd>
-      <dt>Project page</dt><dd>{link(PROJECT, "github.com/hasi98/nettle")}</dd>
-      <dt>Country data</dt><dd>{link("https://db-ip.com", "IP Geolocation by DB-IP")}</dd>
-    </dl>
-    <Failure error={error} />
-    <div className="mg-actions">
-      <button type="button" className="mg-button" disabled={busy === "report"} onClick={() => void makeReport()}>{busy === "report" ? "Collecting..." : "Copy problem report"}</button>
-    </div>
-    {report !== null && <Modal title="Problem report" onClose={() => setReport(null)}>
-      <div className="mg-form">
-        <p className="mg-hint">Read it before you share it. Nothing is sent by Nettle.</p>
-        <textarea className="mg-report" readOnly aria-label="Problem report" value={report} />
-        <div className="mg-actions">
-          <CopyButton text={report}>Copy</CopyButton>
-          <button type="button" className="mg-button" onClick={() => setReport(null)}>Close</button>
-        </div>
+  return <>
+    <h2>About Nettle</h2>
+    <p>Nettle Network Monitor · Licensed under GPL-3.0-or-later. {link(PROJECT, "Project page")}</p>
+    <p className="mg-hint">IP Geolocation and ASN data by {link("https://db-ip.com", "DB-IP.com")} (CC BY 4.0) · Country flag icons by flag-icons (MIT).</p>
+    <div className="st-box">
+      <strong>Something not working?</strong>
+      <small>The problem report describes your setup. Read it before you share it. Nettle sends nothing by itself.</small>
+      <div className="mg-row">
+        <button type="button" className="mg-button mg-primary" disabled={busy === "report"} onClick={() => void makeReport()}>{busy === "report" ? "Collecting..." : "Copy problem report"}</button>
+        {link(`${PROJECT}/issues/new`, "Report a problem")}
       </div>
-    </Modal>}
-  </section>;
+      <Failure error={error} />
+      {report !== null && <>
+        <small role="status">{report.copied ? "Copied. This is exactly what you will paste:" : "Could not copy. Select the text below and press Ctrl+C."}</small>
+        <textarea className="mg-report" readOnly aria-label="Problem report" value={report.text} />
+      </>}
+    </div>
+  </>;
 }

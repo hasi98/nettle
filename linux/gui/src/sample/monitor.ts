@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Params } from "../api";
-import type { Alerts, Breakdown, BreakdownBy, Connection, FeedItem, Flow, LiveApp, LiveFlow, OpenPort } from "../types";
+import type { Alerts, Breakdown, BreakdownBy, Connection, FeedItem, Flow, LiveApp, History, Live, LiveFlow, OpenPort, Resolution } from "../types";
 import { answer as manage } from "./manage";
 
 // A developer's machine that is also a small server. Hosts and addresses are reserved for documentation.
@@ -29,9 +29,14 @@ const ROWS: Row[] = [
   ["/usr/sbin/chronyd", 690, "_chrony", "chrony.service", "udp", false, "time.example.net", "192.0.2.123", "SE", 123, "ntp", 90, 90],
   ["/usr/bin/prometheus", 1440, "prometheus", "prometheus.service", "tcp", false, null, "192.168.1.31", null, 9100, null, 12_000, 900],
   ["/usr/bin/python3.12", 8123, "maya", "backup.service", "tcp", false, "storage.example.com", "203.0.113.200", "CA", 443, "https", 5_000, 640_000],
+  // Two programs with one name, as on every Ubuntu, and one that has to look up its name.
+  ["/usr/lib/snapd/snapd", 802, "root", "snapd.service", "tcp", false, "store.example.net", "203.0.113.61", "GB", 443, "https", 410_000, 5_000],
+  ["/snap/snapd/21759/usr/lib/snapd/snapd", 803, "root", "snapd.service", "tcp", false, null, "203.0.113.62", "GB", 443, "https", 120_000, 2_000],
+  ["/usr/lib/apt/methods/https", 9120, "_apt", "apt-daily.service", "tcp", false, null, "198.51.100.91", "FR", 443, "https", 250_000, 3_000],
+  ["/usr/sbin/avahi-daemon", 655, "avahi", "avahi-daemon.service", "udp", false, null, "224.0.0.251", null, 5353, "mdns", 200, 400],
 ];
 
-const name = (exe: string) => exe.slice(exe.lastIndexOf("/") + 1);
+const name = (exe: string) => (exe.startsWith("/usr/lib/apt/methods/") ? "apt" : exe.slice(exe.lastIndexOf("/") + 1));
 const COUNTRIES = ["US", "DE", "FR", "GB", "BR", "JP", "ZA", "AU", "PL", "MX"];
 
 /** `&many` in the address adds visitors of nginx, to try long lists. */
@@ -61,7 +66,7 @@ function flowsAt(ts: number): LiveFlow[] {
 
 const sum = (rows: readonly LiveFlow[], key: "down_bps" | "up_bps") => rows.reduce((total, r) => total + r[key], 0);
 
-function liveAt(ts: number) {
+function liveAt(ts: number): Live {
   const flows = flowsAt(ts);
   const apps = new Map<string, LiveApp>();
   for (const f of flows) {
@@ -129,6 +134,36 @@ function breakdown(by: BreakdownBy, app: unknown, days: number): Breakdown {
   })).slice(0, 200) };
 }
 
+const STEPS: Record<Resolution, number> = { "1m": 60, "1h": 3600, "1d": 86_400 };
+
+/** `wave` once per step stands for the whole step. Nights are quiet. */
+function history(params: Params): History {
+  const to = Math.min(number(params.to, now()), now());
+  const base = number(params.from, to - 3600);
+  const resolution = (params.resolution === "auto" || !params.resolution ? (to - base <= 7200 ? "1m" : to - base <= 3 * 86_400 ? "1h" : "1d") : params.resolution) as Resolution;
+  const step = STEPS[resolution];
+  const first = resolution === "1d" ? new Date(base * 1000).setHours(0, 0, 0, 0) / 1000 : Math.floor(base / step) * step;
+  const starts = Array.from({ length: Math.floor((to - first) / step) + 1 }, (_, i) => first + i * step);
+  const busy = (ts: number) => (step === 60 ? 1 : step === 3600 ? 0.1 + Math.max(0, Math.sin(((new Date(ts * 1000).getHours() - 6) / 18) * Math.PI)) : 0.35);
+  const series = new Map<string, History["series"][number]>();
+  for (const row of picked(params.app)) {
+    const i = ROWS.indexOf(row);
+    const app = series.get(row[0]) ?? { name: name(row[0]), exe_path: row[0], points: [] };
+    starts.forEach((ts, at) => {
+      const secs = Math.max(1, Math.min(step, to - ts));
+      const part = wave(i, ts / step * 7) * busy(ts) * secs;
+      const point = app.points[at] ?? [ts, 0, 0];
+      app.points[at] = [ts, point[1] + Math.round(row[11] * part), point[2] + Math.round(row[12] * part)];
+    });
+    series.set(row[0], app);
+  }
+  const total = (s: History["series"][number]) => s.points.reduce((all, p) => all + p[1] + p[2], 0);
+  return {
+    from: base, to, resolution, bucket_secs: step,
+    series: [...series.values()].sort((a, b) => total(b) - total(a)).map((s) => ({ ...s, points: s.points.filter((p) => p[1] + p[2] > 0) })),
+  };
+}
+
 function perApp(secs: number, app?: unknown) {
   return sumBy(picked(app).map((r) => ({ key: r[0], label: name(r[0]), ...totals(r, ROWS.indexOf(r), secs) })))
     .map(({ key, label, bytes_down, bytes_up }) => ({ name: label, exe_path: key, bytes_down, bytes_up }));
@@ -146,7 +181,7 @@ function connections(app: unknown, limit: number): Connection[] {
     const first = Math.min(now(), midnight() + (i * 397) % 20_000);
     return {
       app: f.app, proto: f.proto, incoming: f.incoming, remote_addr: f.remote_addr, remote_port: f.port, domain: f.domain,
-      domain_source: f.domain ? "dns" : null, country: f.country, organization: f.country ? `Example Network ${f.country}` : null,
+      domain_source: f.domain ? (f.incoming ? "reverse-dns" : "dns-query") : null, country: f.country, organization: f.country ? `Example Network ${f.country}` : null,
       service: f.service_name, first_seen: first, last_seen: Math.max(first, now() - (i * 11) % 9000), ...totals(r, i, now() - midnight()),
     };
   }).sort((a, b) => b.last_seen - a.last_seen).slice(0, limit);
@@ -192,6 +227,12 @@ export function answer(cmd: string, params: Params): unknown {
       };
     }
     case "live": return liveAt(ts);
+    // `&old` in the address behaves like a service that does not know these two yet.
+    case "recent":
+    case "history": {
+      if (new URLSearchParams(location.search).has("old")) throw new Error(`Unknown request: ${cmd}`);
+      return cmd === "recent" ? { ticks: Array.from({ length: 300 }, (_, i) => liveAt(ts - 299 + i)) } : history(params);
+    }
     case "flows": {
       const flows = flowsAt(ts);
       return { ts, total_down_bps: sum(flows, "down_bps"), total_up_bps: sum(flows, "up_bps"), truncated: false, flows };

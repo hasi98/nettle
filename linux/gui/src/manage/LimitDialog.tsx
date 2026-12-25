@@ -13,7 +13,7 @@ function SpeedInput({ label, value, onChange, focus }: {
 }) {
   return <div className="mg-field"><span>{label}</span>
     <div className="mg-row">
-      <input className="mg-input" inputMode="decimal" data-focus={focus || undefined} aria-label={`${label} speed`} placeholder="No limit" value={value.text}
+      <input className="mg-input" inputMode="decimal" data-focus={focus || undefined} aria-label={`${label} speed`} placeholder="Unlimited" value={value.text}
         onChange={(e) => onChange({ ...value, text: e.target.value })} />
       <select className="mg-input" aria-label={`${label} unit`} value={value.unit}
         onChange={(e) => onChange({ ...value, unit: e.target.value as SpeedUnit })}>
@@ -47,21 +47,21 @@ export function LimitDialog({ app, limit, onClose, onDone }: {
     if (await run("off", () => set({ down: null, up: null, off: true }))) onDone(`Removed the limit of ${app.name}.`);
   };
 
-  return <Modal title={`Limit ${app.name}`} onClose={onClose}>
+  return <Modal title={`Speed limits · ${app.name}`} onClose={onClose}>
     <form className="mg-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <code className="mg-path">{app.exe_path}</code>
       <SpeedInput label="Download" value={down} onChange={setDown} focus />
       <SpeedInput label="Upload" value={up} onChange={setUp} />
       <p className="mg-hint">
-        Leave a field empty for no limit. A limit applies to the program file: everything that runs from it shares the speed.
+        Everything that runs from this file shares one limit per direction. Leave a field blank for unlimited.
         Traffic inside this computer is never limited.
       </p>
       <Failure error={error} />
       <div className="mg-actions">
         {limit && <button type="button" className="mg-button mg-first" disabled={busy !== null} onClick={() => void remove()}>
-          {busy === "off" ? "Removing..." : "Remove limit"}</button>}
+          {busy === "off" ? "Removing..." : "Remove"}</button>}
         <button type="button" className="mg-button" onClick={onClose}>Cancel</button>
-        <button type="submit" className="mg-button mg-primary" disabled={busy !== null}>{busy === "save" ? "Saving..." : "Save"}</button>
+        <button type="submit" className="mg-button mg-primary" disabled={busy !== null}>{busy === "save" ? "Saving..." : "Save limits"}</button>
       </div>
     </form>
   </Modal>;

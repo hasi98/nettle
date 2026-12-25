@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Small parts that several views use.
 
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useAppIcon } from "./appIcons";
 import { appColor } from "./format";
 
 export function Icon({ path, size = 15 }: { path: string; size?: number }) {
@@ -11,13 +12,29 @@ export function Icon({ path, size = 15 }: { path: string; size?: number }) {
   );
 }
 
-/** A coloured letter for a program. */
-export function AppMark({ name }: { name: string }) {
-  const color = appColor(name);
+/** The icon of a program on this computer, or a coloured letter. Without a path it is always the letter. */
+export function AppMark({ name, exePath = "", size = 20 }: { name: string; exePath?: string; size?: number }) {
+  const icon = useAppIcon(exePath);
+  const [broken, setBroken] = useState<string | null>(null);
+  const box = { width: size, height: size };
+  if (icon && icon !== broken) {
+    return <img className="nt-appicon" src={icon} alt="" style={box} draggable={false} onError={() => setBroken(icon)} />;
+  }
+  const color = appColor(exePath || name);
   const letter = /[\p{L}\p{N}]/u.exec(name)?.[0] ?? "?";
   return (
-    <span className="nt-mark" aria-hidden="true" style={{ backgroundColor: `${color}33`, borderColor: `${color}55`, color }}>
+    <span className="nt-mark" aria-hidden="true" style={{ ...box, fontSize: size * 0.55, backgroundColor: `${color}33`, borderColor: `${color}55`, color }}>
       {letter.toUpperCase()}
+    </span>
+  );
+}
+
+/** A main text with a small second text beside it, which leaves when there is no room for it. */
+export function LabelLine({ text, second }: { text: string; second?: string | null }) {
+  return (
+    <span className="label-line">
+      <span className="truncate">{text}</span>
+      {second && <span className="quiet truncate" data-short={second.length < 6 || undefined}>{second}</span>}
     </span>
   );
 }
@@ -80,7 +97,7 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
 
 /** Choose one of a few. Arrow keys move, like in any radio group. */
 export function Segments<T extends string | number>({ value, options, onChange, label }: {
-  value: T; options: ReadonlyArray<{ value: T; label: ReactNode; disabled?: boolean }>; onChange: (value: T) => void; label: string;
+  value: T; options: ReadonlyArray<{ value: T; label: ReactNode; title?: string; disabled?: boolean }>; onChange: (value: T) => void; label: string;
 }) {
   const at = options.findIndex((o) => o.value === value);
   const move = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -98,7 +115,7 @@ export function Segments<T extends string | number>({ value, options, onChange, 
   return (
     <div role="radiogroup" aria-label={label} className="nt-segments" onKeyDown={move}>
       {options.map((o, i) => (
-        <button key={o.value} type="button" role="radio" aria-checked={i === at} disabled={o.disabled}
+        <button key={o.value} type="button" role="radio" aria-checked={i === at} disabled={o.disabled} title={o.title}
           tabIndex={i === Math.max(at, 0) ? 0 : -1} onClick={() => onChange(o.value)}>
           {o.label}
         </button>
@@ -116,8 +133,10 @@ export function countryName(code: string | null | undefined): string {
   try { return regions.of(code.toUpperCase()) ?? code; } catch { return code; }
 }
 
-/** Nothing when the country is not known. */
-export function Flag({ code }: { code: string | null | undefined }) {
-  if (!isCountry(code)) return null;
+/** Nothing when the country is not known, or a globe where rows have to line up. */
+export function Flag({ code, globe = false }: { code: string | null | undefined; globe?: boolean }) {
+  if (!isCountry(code)) {
+    return globe ? <span className="nt-globe" title={countryName(code)}><Icon path="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 3c-4.6 5-4.6 13 0 18M12 3c4.6 5 4.6 13 0 18M3 12h18" size={13} /></span> : null;
+  }
   return <span className={`fi fi-${code.toLowerCase()} nt-flag`} role="img" aria-label={countryName(code)} title={countryName(code)} />;
 }

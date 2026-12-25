@@ -28,23 +28,35 @@ export function mergeApps(apps: AppRow[], live: Live | null, rules: Rule[], limi
   return [...rows.values()];
 }
 
-export interface Block { name: string; exe_path: string; incoming?: number | null; outgoing?: number | null }
+/** The service writes this when it could not find the program file of a process. */
+export const isUnidentified = (path: string): boolean => !path.startsWith("/");
 
-/** The rules of one app together. The values say when the block ends, null means never. */
-export function groupBlocks(rules: Rule[]): Block[] {
-  const blocks = new Map<string, Block>();
-  for (const rule of rules.filter(active)) {
-    const block = blocks.get(rule.exe_path) ?? { name: rule.app_name, exe_path: rule.exe_path };
-    block[rule.direction === "in" ? "incoming" : "outgoing"] = rule.expires_at;
-    blocks.set(rule.exe_path, block);
+export interface AppGroup { id: "managed" | "active" | "idle" | "unidentified"; title: string; apps: FirewallApp[] }
+
+/** Programs with rules or limits come first and by name, so that they stay in one place. */
+export function groupApps(apps: FirewallApp[]): AppGroup[] {
+  const groups: AppGroup[] = [
+    { id: "managed", title: "Pinned · Managed apps", apps: [] }, { id: "active", title: "Active Apps", apps: [] },
+    { id: "idle", title: "Inactive / Earlier Today", apps: [] }, { id: "unidentified", title: "Unidentified processes", apps: [] },
+  ];
+  const [managed, active, idle, unidentified] = groups;
+  for (const app of apps) {
+    const group = isUnidentified(app.exe_path) ? unidentified : app.blocked.length || app.limit ? managed : app.down_bps + app.up_bps > 0 ? active : idle;
+    group.apps.push(app);
   }
-  return [...blocks.values()].sort((a, b) => a.name.localeCompare(b.name));
+  managed.apps.sort((a, b) => a.name.localeCompare(b.name) || a.exe_path.localeCompare(b.exe_path));
+  return groups.filter((group) => group.apps.length > 0);
 }
 
-export function directionText(directions: Direction[]): string {
-  if (directions.length === 0) return "Allowed";
-  if (directions.includes("in") && directions.includes("out")) return "Blocked";
-  return directions.includes("in") ? "Incoming blocked" : "Outgoing blocked";
+/**
+ * The service only unblocks whole programs. To let one direction through, the other one is blocked again
+ * for the time it still had.
+ */
+export function allowRequest(rules: Rule[], path: string, way: Direction, now: number): { cmd: "unblock" | "block"; params: Record<string, unknown> } {
+  const other = rules.find((r) => active(r) && r.exe_path === path && r.direction !== way && (r.expires_at === null || r.expires_at > now));
+  if (!other) return { cmd: "unblock", params: { app: path } };
+  const seconds = other.expires_at === null ? null : Math.max(1, Math.ceil(other.expires_at - now));
+  return { cmd: "block", params: { app: path, directions: [other.direction], seconds, replace: true } };
 }
 
 export function timeLeft(expiresAt: number | null, now: number): string {
@@ -99,7 +111,7 @@ export function describeChange(entry: LogEntry, time: (seconds: number) => strin
   const parts = /^(.*?) \((\/.*)\) \w+ (in|out) \w+ rule(?: \(expires_at=(?:Some\((\d+)\)|None)\))?$/.exec(entry.detail);
   if (!parts) return { text: entry.detail || entry.action, app: null, path: null };
   const [, app, path, direction, until] = parts;
-  const what = direction === "in" ? "Incoming" : "Outgoing";
+  const what = direction === "in" ? "Inbound" : "Outbound";
   const texts: Record<string, string> = {
     create: `${what} blocked${until ? ` until ${time(Number(until))}` : ""}`,
     enable: `${what} block changed${until ? `, now until ${time(Number(until))}` : ", now until unblocked"}`,

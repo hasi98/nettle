@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A sortable table that only draws the rows in sight, so that thousands stay smooth.
 
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 export interface Column<T> {
   id: string;
@@ -45,7 +45,7 @@ const SPARE = 16;
 /** Rows do not move away under a pointer that is about to click. */
 const HOLD_MS = 2500;
 
-export function Table<T>({ label, columns, rows, rowKey, firstSort, onOpen, selected, dim, live = false, children }: {
+export function Table<T>({ label, columns, rows, rowKey, firstSort, onOpen, selected, detail, dim, live = false, children }: {
   label: string;
   columns: readonly Column<T>[];
   rows: readonly T[];
@@ -53,6 +53,8 @@ export function Table<T>({ label, columns, rows, rowKey, firstSort, onOpen, sele
   firstSort: Sort;
   onOpen?: (row: T) => void;
   selected?: string | null;
+  /** What stands below the selected row. */
+  detail?: (row: T) => ReactNode;
   dim?: (row: T) => boolean;
   /** The values change all the time. */
   live?: boolean;
@@ -64,6 +66,8 @@ export function Table<T>({ label, columns, rows, rowKey, firstSort, onOpen, sele
   const [size, setSize] = useState({ width: 0, height: 600 });
   const [sort, setSort] = useState(firstSort);
   const heldUntil = useRef(0);
+  const detailRow = useRef<HTMLTableRowElement>(null);
+  const [detailHeight, setDetailHeight] = useState(0);
   const places = useRef<{ sort: Sort; at: Map<string, number> }>({ sort, at: new Map() });
 
   useLayoutEffect(() => {
@@ -91,6 +95,18 @@ export function Table<T>({ label, columns, rows, rowKey, firstSort, onOpen, sele
   const visible = ordered.slice(start, start + count);
   const after = ordered.length - start - visible.length;
   const seen = new Map<string, number>();
+  // The details scroll out of sight together with their row, but keep their place.
+  const at = detail && selected ? ordered.findIndex((row) => rowKey(row) === selected) : -1;
+  const above = start * ROW + (at >= 0 && at < start ? detailHeight : 0);
+  const below = after * ROW + (at >= start + visible.length ? detailHeight : 0);
+  const inSight = at >= start && at < start + visible.length;
+  useLayoutEffect(() => {
+    const element = detailRow.current;
+    if (!inSight || !element) return;
+    const observer = new ResizeObserver(() => { if (element.offsetHeight) setDetailHeight(element.offsetHeight); });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [inSight, selected]);
 
   const sortBy = (column: Column<T>) => {
     const number = rows.length > 0 && typeof column.sort?.(rows[0]) === "number";
@@ -114,24 +130,28 @@ export function Table<T>({ label, columns, rows, rowKey, firstSort, onOpen, sele
         </thead>
         <tbody onPointerMove={live ? () => { heldUntil.current = performance.now() + HOLD_MS; } : undefined}
           onPointerLeave={() => { heldUntil.current = 0; }}>
-          {start > 0 && <tr aria-hidden="true" className="nt-space"><td colSpan={shown.length} style={{ height: start * ROW }} /></tr>}
+          {start > 0 && <tr aria-hidden="true" className="nt-space"><td colSpan={shown.length} style={{ height: above }} /></tr>}
           {visible.map((row, i) => {
             const id = rowKey(row);
             const copies = seen.get(id) ?? 0;
             seen.set(id, copies + 1);
+            const opened = detail !== undefined && selected === id && copies === 0;
             return (
-              <tr key={copies ? `${id}#${copies}` : id} aria-rowindex={start + i + 2} data-dim={dim?.(row) || undefined}
+              <Fragment key={copies ? `${id}#${copies}` : id}>
+              <tr aria-rowindex={start + i + 2} data-dim={dim?.(row) || undefined}
                 data-selected={selected === id || undefined} data-open={onOpen ? "" : undefined} onClick={onOpen && (() => onOpen(row))}>
                 {shown.map((c, n) => (
                   <td key={c.id} data-right={c.right || undefined} title={c.title?.(row)}>
                     {/* The button is for the keyboard. Its click reaches the row. */}
-                    {n === 0 && onOpen ? <button type="button" className="nt-open">{c.cell(row)}</button> : c.cell(row)}
+                    {n === 0 && onOpen ? <button type="button" className="nt-open" aria-expanded={detail && opened}>{detail && <span className="nt-turn" aria-hidden="true">{opened ? "▾" : "▸"}</span>}{c.cell(row)}</button> : c.cell(row)}
                   </td>
                 ))}
               </tr>
+              {opened && <tr ref={detailRow} className="nt-detail"><td colSpan={shown.length} className="conn-details">{detail(row)}</td></tr>}
+              </Fragment>
             );
           })}
-          {after > 0 && <tr aria-hidden="true" className="nt-space"><td colSpan={shown.length} style={{ height: after * ROW }} /></tr>}
+          {after > 0 && <tr aria-hidden="true" className="nt-space"><td colSpan={shown.length} style={{ height: below }} /></tr>}
         </tbody>
       </table>
       {rows.length === 0 && children}

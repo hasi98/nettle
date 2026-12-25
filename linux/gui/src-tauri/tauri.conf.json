@@ -42,7 +42,7 @@
     "linux": {
       "deb": {
         "section": "net",
-        "recommends": ["nettle-monitor"],
+        "recommends": ["nettle-monitor", "openssh-client"],
         "desktopTemplate": "packaging/nettle.desktop",
         "files": {
           "/usr/share/metainfo/io.github.hasi98.Nettle.metainfo.xml": "packaging/io.github.hasi98.Nettle.metainfo.xml",

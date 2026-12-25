@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The commands and events of remoteTypes.ts, with types.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { preview } from "./api";
+import {
+  readApps, readConnections, readIcon, readLimits, readLive, readLock, readRecent, readRules, readStatus, readUsage,
+} from "./remote/read";
+import type {
+  FoundPc, HostKey, HostStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
+} from "./remoteTypes";
+
+// The browser preview answers from sample data. Production builds leave all of it out.
+const sample = import.meta.env.DEV && preview ? import("./remote/sample") : null;
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return sample ? ((await sample).answer(command, args) as Promise<T>) : invoke<T>(command, args);
+}
+
+/** Calls `ready` once events can arrive, so that nothing is missed between a first load and an event. */
+function on<T>(event: string, handler: (payload: T) => void, ready: () => void): () => void {
+  let stopped = false;
+  let stop = () => {};
+  const started = sample
+    ? sample.then(s => s.subscribe(event, payload => handler(payload as T)))
+    : listen<T>(event, e => handler(e.payload));
+  started
+    .then(fn => { if (stopped) fn(); else stop = fn; })
+    .catch(() => {})
+    .then(() => { if (!stopped) ready(); });
+  return () => { stopped = true; stop(); };
+}
+
+const ask = (id: string, request: { cmd: string } & Record<string, unknown>) => call<unknown>("remote_request", { id, request });
+
+export const remote = {
+  list: () => call<RemoteDevice[]>("remote_list"),
+  addServer: (input: ServerInput) => call<RemoteDevice>("remote_add_server", { input }),
+  updateServer: (id: string, input: ServerInput) => call<RemoteDevice>("remote_update_server", { id, input }),
+  rename: (id: string, name: string) => call<RemoteDevice>("remote_rename", { id, name }),
+  remove: (id: string) => call<void>("remote_remove", { id }),
+  connect: (id: string) => call<void>("remote_connect", { id }),
+  disconnect: (id: string) => call<void>("remote_disconnect", { id }),
+  hostKeys: (id: string) => call<HostKey[]>("remote_host_keys", { id }),
+  trustHost: (id: string, fingerprints: string[]) => call<void>("remote_trust_host", { id, fingerprints }),
+  findPcs: () => call<FoundPc[]>("remote_find_pcs"),
+  pair: (pc: FoundPc, code: string) => call<RemoteDevice>("remote_pair", { endpointId: pc.endpoint_id, name: pc.name, code }),
+  onState: (handler: (change: { id: string; status: RemoteState }) => void, ready: () => void) =>
+    on("nettle:remote-state", handler, ready),
+
+  status: (id: string) => ask(id, { cmd: "status" }).then(readStatus),
+  live: (id: string) => ask(id, { cmd: "live" }).then(readLive),
+  /** The speeds of the last 5 minutes. An older Nettle answers with an error. */
+  recent: (id: string) => ask(id, { cmd: "recent" }).then(readRecent),
+  apps: (id: string) => ask(id, { cmd: "apps" }).then(readApps),
+  usage: (id: string, days: number) => ask(id, { cmd: "usage", app: null, days }).then(readUsage),
+  connections: (id: string, limit: number) => ask(id, { cmd: "connections", app: null, limit }).then(readConnections),
+  rules: (id: string) => ask(id, { cmd: "rules" }).then(readRules),
+  limits: (id: string) => ask(id, { cmd: "limits" }).then(readLimits),
+  icon: (id: string, app: string) => call<unknown>("remote_icon", { id, app }).then(readIcon),
+  block: (id: string, app: string, directions: Array<"in" | "out">, seconds: number | null) =>
+    ask(id, { cmd: "block", app, directions, seconds }),
+  unblock: (id: string, app: string) => ask(id, { cmd: "unblock", app }),
+  limit: (id: string, app: string, change: { down: number | null; up: number | null; off: boolean }) =>
+    ask(id, { cmd: "limit", app, ...change }),
+  panic: (id: string) => ask(id, { cmd: "panic" }),
+
+  hostStatus: () => call<HostStatus>("remote_host_status"),
+  hostEnable: (enabled: boolean) => call<HostStatus>("remote_host_enable", { enabled }),
+  hostStartPairing: () => call<HostStatus>("remote_host_start_pairing"),
+  hostStopPairing: () => call<HostStatus>("remote_host_stop_pairing"),
+  hostAnswer: (requestId: string, access: RemoteAccess | null) => call<HostStatus>("remote_host_answer", { requestId, access }),
+  hostSetAccess: (id: string, access: RemoteAccess) => call<HostStatus>("remote_host_set_access", { id, access }),
+  hostForget: (id: string) => call<HostStatus>("remote_host_forget", { id }),
+  lockStatus: (id: string) => call<unknown>("remote_lock_status", { id }).then(readLock),
+  lockRequest: (id: string) => call<void>("remote_lock_request", { id }),
+  lockPasscode: (id: string, passcode: string | null) => call<void>("remote_lock_passcode", { id, passcode }),
+  lockOff: (id: string) => call<void>("remote_lock_off", { id }),
+  onHost: (handler: (status: HostStatus) => void, ready: () => void) => on("nettle:remote-host", handler, ready),
+};

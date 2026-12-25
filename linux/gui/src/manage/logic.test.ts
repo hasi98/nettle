@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Rule } from "../types";
 import {
-  compareAddresses, describeChange, directionText, duration, groupBlocks, mergeApps, parseSize, parseSpeed, secondsUntilTomorrow, sizeField, speedField, timeLeft,
+  compareAddresses, allowRequest, describeChange, duration, groupApps, mergeApps, parseSize, parseSpeed, secondsUntilTomorrow, sizeField, speedField, timeLeft,
 } from "./logic";
 
 const rule = (exe_path: string, direction: "in" | "out", expires_at: number | null = null, enabled = true): Rule =>
@@ -18,13 +18,22 @@ describe("firewall", () => {
     );
     expect(rows.map((r) => r.name)).toEqual(["curl", "idle", "slow"]);
     expect(rows[0]).toMatchObject({ today: 7, down_bps: 9, blocked: ["in", "out"], limit: null });
-    expect(directionText(rows[0].blocked)).toBe("Blocked");
-    expect(directionText(rows[1].blocked)).toBe("Outgoing blocked");
+    expect(rows[1].blocked).toEqual(["out"]);
     expect(rows[2].limit?.download_bps).toBe(70_000);
   });
 
-  it("groups the directions of a block", () => {
-    expect(groupBlocks([rule("/a", "in", 5), rule("/a", "out")])).toEqual([{ name: "a", exe_path: "/a", incoming: 5, outgoing: null }]);
+  it("puts managed apps first and programs without a file last", () => {
+    const app = (name: string, more = {}) => ({ name, exe_path: `/${name}`, today: 1, down_bps: 0, up_bps: 0, blocked: [], limit: null, ...more });
+    const groups = groupApps([app("busy", { down_bps: 1 }), app("z", { blocked: ["in"] }), app("quiet"), app("b", { blocked: ["out"], up_bps: 3 }), app("gone", { exe_path: "unknown:gone" })]);
+    expect(groups.map((g) => [g.id, g.apps.map((a) => a.name)])).toEqual([["managed", ["b", "z"]], ["active", ["busy"]], ["idle", ["quiet"]], ["unidentified", ["gone"]]]);
+  });
+
+  it("lets one direction through and keeps the other as it was", () => {
+    const both = [rule("/a", "in", 100), rule("/a", "out"), rule("/b", "out")];
+    expect(allowRequest(both, "/a", "in", 40)).toEqual({ cmd: "block", params: { app: "/a", directions: ["out"], seconds: null, replace: true } });
+    expect(allowRequest(both, "/a", "out", 40)).toEqual({ cmd: "block", params: { app: "/a", directions: ["in"], seconds: 60, replace: true } });
+    expect(allowRequest(both, "/a", "out", 100)).toEqual({ cmd: "unblock", params: { app: "/a" } });
+    expect(allowRequest(both, "/b", "out", 0)).toEqual({ cmd: "unblock", params: { app: "/b" } });
   });
 
   it("says how long a block lasts", () => {
@@ -53,10 +62,10 @@ describe("firewall", () => {
     const time = () => "18:00";
     const say = (action: string, detail: string) => describeChange({ ts: 0, action, detail, actor: "cli" }, time);
     expect(say("create", "curl (/usr/bin/curl) created out block rule (expires_at=Some(12))"))
-      .toEqual({ text: "Outgoing blocked until 18:00", app: "curl", path: "/usr/bin/curl" });
+      .toEqual({ text: "Outbound blocked until 18:00", app: "curl", path: "/usr/bin/curl" });
     expect(say("create", "a (b) (/opt/a (b)/x) created in block rule (expires_at=None)"))
-      .toEqual({ text: "Incoming blocked", app: "a (b)", path: "/opt/a (b)/x" });
-    expect(say("expire", "curl (/usr/bin/curl) expire in block rule").text).toBe("Incoming block ended, its time was up");
+      .toEqual({ text: "Inbound blocked", app: "a (b)", path: "/opt/a (b)/x" });
+    expect(say("expire", "curl (/usr/bin/curl) expire in block rule").text).toBe("Inbound block ended, its time was up");
     expect(say("create", "Speed limit: a (b) (/opt/a (b)/x) down 1.50 MB/s, up no limit"))
       .toEqual({ text: "Speed limit set: download 1.50 MB/s, upload no limit", app: "a (b)", path: "/opt/a (b)/x" });
     expect(say("delete", "Speed limit removed: curl (/usr/bin/curl)")).toEqual({ text: "Speed limit removed", app: "curl", path: "/usr/bin/curl" });

@@ -8,16 +8,14 @@ import { Failure, useAction } from "./parts";
 type Choice = "both" | Direction;
 type Time = "always" | "30m" | "1h" | "tomorrow";
 
-const MEANING: Record<Choice, string> = {
-  both: "The program cannot reach other computers, and they cannot reach it.",
-  in: "Other computers cannot reach the program. It can still open connections itself.",
-  out: "The program cannot open connections. Other computers can still reach it.",
-};
+const WAYS: Record<Choice, string> = { both: "Inbound & Outbound", out: "Outbound only", in: "Inbound only" };
 
-export function BlockDialog({ app, blocked, onClose, onDone }: {
-  app: { name: string; exe_path: string }; blocked: Direction[]; onClose: () => void; onDone: (text: string) => void;
+export function BlockDialog({ app, blocked, way, onClose, onDone }: {
+  app: { name: string; exe_path: string }; blocked: Direction[]; /** The direction that was clicked. */ way?: Direction;
+  onClose: () => void; onDone: (text: string) => void;
 }) {
-  const [choice, setChoice] = useState<Choice>(blocked.length === 1 ? blocked[0] : "both");
+  const [choice, setChoice] = useState<Choice>(way ? (blocked.length ? "both" : way) : blocked.length === 1 ? blocked[0] : "both");
+  const [advanced, setAdvanced] = useState(false);
   const [time, setTime] = useState<Time>("always");
   const { busy, error, run } = useAction();
 
@@ -28,26 +26,25 @@ export function BlockDialog({ app, blocked, onClose, onDone }: {
     if (done) onDone(`${blocked.length ? "Changed the block of" : "Blocked"} ${app.name}.`);
   };
 
-  return <Modal title={`${blocked.length ? "Change the block of" : "Block"} ${app.name}`} onClose={onClose}>
+  return <Modal title={blocked.length ? `Change the block of ${app.name}` : `Block ${app.name}?`} onClose={onClose}>
     <form className="mg-form" onSubmit={(e) => { e.preventDefault(); void block(); }}>
-      <code className="mg-path">{app.exe_path}</code>
-      <div className="mg-field"><span>What to block</span>
-        <Segments value={choice} onChange={setChoice} label="What to block"
-          options={[{ value: "both", label: "Both" }, { value: "in", label: "Incoming" }, { value: "out", label: "Outgoing" }]} />
-        <small>{MEANING[choice]}</small>
+      <p className="mg-hint">Blocking <code>{app.exe_path}</code>. Other copies of this app (such as separate installs) are separate, and
+        everything that this file runs is blocked too: blocking python3 blocks every Python script.</p>
+      <div className="mg-field">
+        <div className="mg-between"><span>Direction: <strong>{WAYS[choice]}</strong></span>
+          <button type="button" className="mg-link" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>{advanced ? "Hide advanced" : "Advanced"}</button></div>
+        {advanced && <div className="mg-wide"><Segments value={choice} onChange={setChoice} label="Direction"
+          options={[{ value: "both", label: "Both" }, { value: "out", label: "Outbound" }, { value: "in", label: "Inbound" }]} /></div>}
+        {blocked.length > 0 && <small>This replaces the block it has now, also its duration.</small>}
       </div>
-      <div className="mg-field"><span>For how long</span>
-        <Segments value={time} onChange={setTime} label="For how long"
-          options={[{ value: "always", label: "Until unblocked" }, { value: "30m", label: "30 minutes" }, { value: "1h", label: "1 hour" }, { value: "tomorrow", label: "Until tomorrow" }]} />
+      <div className="mg-field"><span>Duration</span>
+        <div className="mg-wide"><Segments value={time} onChange={setTime} label="Duration"
+          options={[{ value: "always", label: "Until I unblock" }, { value: "30m", label: "30 min" }, { value: "1h", label: "1 hour" }, { value: "tomorrow", label: "Until tomorrow" }]} /></div>
       </div>
-      <p className="mg-hint">
-        A rule applies to the program file: blocking python3 blocks every Python script.
-        Traffic inside this computer is never blocked.
-      </p>
       <Failure error={error} />
       <div className="mg-actions">
         <button type="button" className="mg-button" onClick={onClose}>Cancel</button>
-        <button type="submit" className="mg-button mg-danger" disabled={busy !== null}>{busy ? "Blocking..." : blocked.length ? "Save" : "Block"}</button>
+        <button type="submit" className="mg-button mg-danger" disabled={busy !== null}>{busy ? "Applying..." : blocked.length ? "Save" : "Block"}</button>
       </div>
     </form>
   </Modal>;

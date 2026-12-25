@@ -41,6 +41,9 @@ wait_for() {
 }
 window_open() { wmctrl -l | grep -q ' Nettle$'; }
 app_ended() { ! kill -0 "$app" 2> /dev/null; }
+listens() { ss -Huln "sport = :$port" | grep -q .; }
+listens_no_more() { ! listens; }
+mode() { stat -c %a "$1"; }
 was_asked() { grep -qx "$1" "$asked"; }
 start_service() {
     python3 "$here/fake_service.py" "$NETTLE_SOCKET" "$asked" "$1" &
@@ -53,6 +56,15 @@ openbox &
 stdbuf -oL dbus-monitor "interface='org.freedesktop.Notifications'" > "$notified" &
 touch "$asked"
 start_service 1
+
+# One saved server, and remote control of this computer turned on, as if from an earlier start.
+port=24680
+remote=$XDG_CONFIG_HOME/io.github.hasi98.Nettle/remote.json
+mkdir -p "$(dirname "$remote")"
+(umask 077 && cat > "$remote") << END
+{"host_enabled": true, "port": $port, "controllers": [], "devices": [{"id": "1", "kind": "server", "name": "web-1", "added_at": 1766600000,
+ "server": {"name": "web-1", "host": "web-1.invalid", "user": "demo", "port": null, "identity_file": null, "view_only": true}}]}
+END
 nettle-gui > "$work/app.txt" 2>&1 &
 app=$!
 
@@ -60,9 +72,26 @@ wait_for 60 "the window opens" window_open
 wait_for 60 "asks for the status" was_asked status
 wait_for 60 "asks for live speeds" was_asked live
 wait_for 30 "asks for alerts" was_asked alerts
+wait_for 30 "asks for the last minutes" was_asked recent
+wait_for 30 "listens for paired computers" listens
+grep -q '"secret_key": "' "$remote" || fail "saves the key of this computer"
+[ "$(mode "$remote") $(mode "$(dirname "$remote")")" = "600 700" ] || fail "nobody else can read the key"
 sleep 5
 import -window root "$shots/window.png"
 [ "$(identify -format %k "$shots/window.png")" -gt 200 ] || fail "the window shows something"
+
+echo "The Remote page"
+wmctrl -a Nettle
+sleep 1
+# Only shows that the keys arrive. The Remote page itself asks the service nothing.
+xdotool key ctrl+4
+wait_for 20 "opens the Ports page with the keyboard" was_asked ports
+xdotool key ctrl+6
+sleep 4
+import -window root "$shots/remote.png"
+[ "$(identify -format %k "$shots/remote.png")" -gt 200 ] || fail "the Remote page shows something"
+xdotool key ctrl+1
+sleep 1
 
 echo "The service goes away"
 kill "$service"
@@ -85,5 +114,6 @@ timeout 10 nettle-gui || fail "a second start ends by itself"
 # There is no tray on this display, so closing must quit.
 wmctrl -c Nettle
 wait_for 20 "closing the window quits without a tray" app_ended
+listens_no_more || fail "the port closes with the app"
 if grep -i "panicked" "$work/app.txt"; then fail "no panic"; fi
 echo "All good"

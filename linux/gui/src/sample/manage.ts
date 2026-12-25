@@ -91,7 +91,7 @@ let muted: Alerts["muted"] = [{ name: "steam", exe_path: "/usr/lib/steam/steam" 
 const sampleAlert = (id: number, kind: AlertKind, severity: Alert["severity"], path: string | null, title: string, body: string, ago: number): Alert =>
   ({ id, kind, severity, app: path && nameOf(path), exe_path: path, title, body, created_at: start - ago, read: id < 39, notify: severity !== "info" });
 let alerts: Alert[] = [
-  sampleAlert(41, "spike", "high", "/usr/bin/rclone", "rclone sent much more than usual", "It uploaded 12.40 GB in the last hour. On other days it sends about 310.00 MB per hour.", 4 * MINUTE),
+  sampleAlert(41, "spike", "high", "/usr/bin/node", "node sent much more than usual", "It uploaded 12.40 GB in the last hour. On other days it sends about 310.00 MB per hour.", 4 * MINUTE),
   sampleAlert(40, "new-app", "info", "/usr/bin/python3.12", "python3.12 used the network for the first time", "It connected to pypi.org.", 22 * MINUTE),
   sampleAlert(39, "new-device", "warning", null, "New device on your network", "Espressif Inc. at 192.168.1.87 (a0:b7:65:12:4e:9c)", 2 * HOUR),
   sampleAlert(38, "new-hosts", "warning", FIREFOX, "firefox contacted many new addresses", "148 addresses in 5 minutes that it did not use before.", 7 * HOUR),

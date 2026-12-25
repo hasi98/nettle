@@ -2,14 +2,22 @@
 // Numbers and times as people read them. Same units and rounding as the `nettle` command.
 
 const UNITS = ["KB", "MB", "GB", "TB"];
+const BINARY_UNITS = ["KiB", "MiB", "GiB", "TiB"];
+
+let binary = false;
+
+/** Steps of 1024 instead of 1000, a choice in the settings. */
+export function setUseBinaryUnits(on: boolean): void { binary = on; }
+export const getUseBinaryUnits = (): boolean => binary;
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1000) return `${Math.round(bytes)} B`;
-  let value = bytes / 1000;
+  const base = binary ? 1024 : 1000;
+  if (bytes < base) return `${Math.round(bytes)} B`;
+  let value = bytes / base;
   let unit = 0;
-  while (value >= 1000 && unit < UNITS.length - 1) { value /= 1000; unit += 1; }
-  return `${value.toFixed(unit === 0 ? 1 : 2)} ${UNITS[unit]}`;
+  while (value >= base && unit < UNITS.length - 1) { value /= base; unit += 1; }
+  return `${value.toFixed(unit === 0 ? 1 : 2)} ${(binary ? BINARY_UNITS : UNITS)[unit]}`;
 }
 
 /** Bytes per second. */

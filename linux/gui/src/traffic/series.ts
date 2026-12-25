@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Turns answers and recorded speeds into points for the charts.
 
-import { appColor, formatDate } from "../format";
+import { formatDate } from "../format";
 import { GAP_SECS, type LivePoint } from "../live";
 import type { Breakdown } from "../types";
 
@@ -11,67 +11,27 @@ export interface Band { name: string; color: string; points: Point[] }
 
 export const DOWN = "var(--accent)";
 export const UP = "#fa995d";
-const OTHER = "#7A869A";
-const BANDS = 5;
 
-/** Averages over steps that start at fixed times, so that finished points do not change. */
-function buckets(trail: readonly LivePoint[], secs: number): LivePoint[][] {
+/** The points of the last seconds, with a gap after every longer silence. */
+function points(trail: readonly LivePoint[], secs: number, value: (p: LivePoint) => number): Point[] {
   const end = trail[trail.length - 1]?.ts ?? 0;
-  const step = secs > 900 ? 5 : 1;
-  const out: LivePoint[][] = [];
-  let slot = NaN;
-  for (const point of trail) {
-    if (point.ts <= end - secs) continue;
-    const at = Math.floor(point.ts / step);
-    if (at === slot) out[out.length - 1].push(point);
-    else { out.push([point]); slot = at; }
-  }
-  return out;
-}
-
-function points(groups: LivePoint[][], value: (p: LivePoint) => number): Point[] {
   const out: Point[] = [];
   let before = 0;
-  for (const group of groups) {
-    const ts = group[group.length - 1].ts;
-    if (before && group[0].ts - before > GAP_SECS) out.push([before * 1000 + 1, null]);
-    out.push([ts * 1000, group.reduce((sum, p) => sum + value(p), 0) / group.length]);
-    before = ts;
+  for (const p of trail) {
+    if (p.ts <= end - secs) continue;
+    if (before && p.ts - before > GAP_SECS) out.push([before * 1000 + 1, null]);
+    out.push([p.ts * 1000, value(p)]);
+    before = p.ts;
   }
   return out;
 }
 
 export function totalBands(trail: readonly LivePoint[], secs: number, app?: string): Band[] {
-  const groups = buckets(trail, secs);
   const speed = (p: LivePoint, way: "down" | "up") => (app ? p.apps.get(app)?.[way] ?? 0 : p[way]);
   return [
-    { name: "Download", color: DOWN, points: points(groups, (p) => speed(p, "down")) },
-    { name: "Upload", color: UP, points: points(groups, (p) => speed(p, "up")) },
+    { name: "Download", color: DOWN, points: points(trail, secs, (p) => speed(p, "down")) },
+    { name: "Upload", color: UP, points: points(trail, secs, (p) => speed(p, "up")) },
   ];
-}
-
-const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1) || path;
-
-/** The busiest programs of the period, and the rest together. */
-export function appBands(trail: readonly LivePoint[], secs: number, way: "down" | "up"): Band[] {
-  const groups = buckets(trail, secs);
-  const totals = new Map<string, number>();
-  for (const p of groups.flat()) for (const [path, speed] of p.apps) totals.set(path, (totals.get(path) ?? 0) + speed[way]);
-  const top = [...totals].filter(([, total]) => total > 0).sort((a, b) => b[1] - a[1]).map(([path]) => path);
-  const named = top.slice(0, BANDS);
-  const used = new Set<string>();
-  const bands = named.map((path): Band => {
-    const name = fileName(path);
-    // Two programs can share a file name or a colour.
-    const label = named.some((other) => other !== path && fileName(other) === name) ? path : name;
-    const color = [name, ...Array.from({ length: 20 }, (_, i) => `${name}${i}`)].map(appColor).find((c) => !used.has(c)) ?? OTHER;
-    used.add(color);
-    return { name: label, color, points: points(groups, (p) => p.apps.get(path)?.[way] ?? 0) };
-  });
-  if (top.length > BANDS) {
-    bands.push({ name: "Others", color: OTHER, points: points(groups, (p) => Math.max(0, p[way] - named.reduce((sum, path) => sum + (p.apps.get(path)?.[way] ?? 0), 0))) });
-  }
-  return bands;
 }
 
 export interface Bar { label: string; down: number; up: number }

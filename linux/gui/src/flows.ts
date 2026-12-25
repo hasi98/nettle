@@ -188,3 +188,33 @@ export function mergePorts(ports: readonly OpenPort[]): PortRow[] {
 }
 
 export const portKey = (p: OpenPort): string => `${p.proto}|${p.port}|${p.reach}|${p.pid}|${p.exe_path}`;
+
+export const CONNECTION_GROUPS = ["host", "country", "network", "port", "protocol"] as const;
+export type ConnectionGroup = (typeof CONNECTION_GROUPS)[number];
+
+export interface GroupOfConnections {
+  key: string; rows: Connection[]; bytes: number;
+  /** The search that finds these connections, or null when there is none for it. */
+  search: string | null;
+}
+
+const groupKey: Record<ConnectionGroup, (c: Connection) => string> = {
+  host: hostOf, country: (c) => c.country ?? "", network: (c) => c.organization ?? "", port: (c) => String(c.remote_port), protocol: (c) => c.proto,
+};
+const groupSearch: Record<ConnectionGroup, (key: string) => string | null> = {
+  host: (key) => term("host", key), country: (key) => term("country", key || countryName(null)),
+  network: (key) => (key ? `"${key.replace(/"/g, "")}"` : null), port: (key) => term("port", key), protocol: (key) => term("proto", key),
+};
+
+/** The biggest group first. */
+export function groupConnections(rows: readonly Connection[], by: ConnectionGroup): GroupOfConnections[] {
+  const groups = new Map<string, GroupOfConnections>();
+  for (const row of rows) {
+    const key = groupKey[by](row);
+    let group = groups.get(key);
+    if (!group) groups.set(key, group = { key, rows: [], bytes: 0, search: groupSearch[by](key) });
+    group.rows.push(row);
+    group.bytes += row.bytes_down + row.bytes_up;
+  }
+  return [...groups.values()].sort((a, b) => b.bytes - a.bytes);
+}

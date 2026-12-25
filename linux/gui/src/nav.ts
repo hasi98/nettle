@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export const VIEWS = ["traffic", "connections", "ports", "firewall", "devices", "alerts", "settings"] as const;
+export const VIEWS = ["traffic", "firewall", "connections", "ports", "devices", "remote", "alerts", "settings"] as const;
 export type View = (typeof VIEWS)[number];
 
 /** What a link asks the next view to show. */
@@ -15,6 +15,10 @@ export interface Opening {
   /** Firewall: path of a program, and what the user wants to do with it. */
   app?: string;
   action?: "block" | "limit";
+  /** Alerts: the alert to open. */
+  alert?: number;
+  /** Settings: the section to start with. */
+  section?: "plan" | "alerts";
 }
 
 const KEY = "nettle:view";

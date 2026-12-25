@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { addFeed, connectionFields, flowFields, flowKey, groupFlows, matches, mergePorts, parseSearch, sentence, settle, term } from "./flows";
+import { addFeed, connectionFields, flowFields, flowKey, groupConnections, groupFlows, matches, mergePorts, parseSearch, sentence, settle, term } from "./flows";
 import type { Connection, FeedItem, LiveFlow, OpenPort } from "./types";
 
 const flow = (over: Partial<LiveFlow> = {}): LiveFlow => ({
@@ -77,4 +77,24 @@ it("joins the addresses of a port that is open twice", () => {
 it("says who contacted whom", () => {
   expect(sentence({ app: "nginx", incoming: true, host: "192.0.2.1", port: "443", proto: "tcp" })).toBe("192.0.2.1 connected to nginx on this computer, TCP port 443.");
   expect(sentence({ app: "curl", incoming: false, host: "example.com", port: "443", proto: "tcp" })).toBe("curl on this computer connected to example.com, TCP port 443.");
+});
+
+describe("groups of today", () => {
+  const row = (over: Partial<Connection>): Connection => ({
+    app: "curl", proto: "tcp", incoming: false, remote_addr: "192.0.2.1", remote_port: 443, domain: null, domain_source: null, country: null,
+    organization: null, service: "https", first_seen: 1, last_seen: 2, bytes_down: 1, bytes_up: 1, ...over });
+  const rows = [row({ domain: "a.example" }), row({ domain: "a.example", remote_addr: "192.0.2.2", bytes_down: 9 }), row({ organization: "Example, Inc", country: "DE", remote_addr: "192.0.2.3", bytes_up: 99, remote_port: 80 })];
+
+  it("puts the biggest first and counts every connection once", () => {
+    expect(groupConnections(rows, "host").map((g) => [g.key, g.rows.length, g.bytes])).toEqual([["192.0.2.3", 1, 100], ["a.example", 2, 12]]);
+  });
+
+  it("makes a search that finds the same connections", () => {
+    for (const by of ["host", "country", "network", "port", "protocol"] as const) {
+      for (const group of groupConnections(rows, by)) {
+        if (group.search === null) continue;
+        expect(rows.filter((r) => matches(connectionFields(r), parseSearch(group.search ?? "")))).toEqual(group.rows);
+      }
+    }
+  });
 });

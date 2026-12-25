@@ -3,9 +3,9 @@ import { useState } from "react";
 import { request, usePolled } from "../api";
 import { formatBytes, formatDate } from "../format";
 import type { Plan } from "../types";
-import { Notice, Segments } from "../ui";
+import { Notice } from "../ui";
 import { parseSize, planState, sizeField, WEEKDAYS, type SizeUnit } from "./logic";
-import { Failure, Switch, useAction, useAnswer } from "./parts";
+import { Check, Failure, useAction, useAnswer } from "./parts";
 
 function Size({ label, text, unit, placeholder, onText, onUnit }: {
   label: string; text: string; unit: SizeUnit; placeholder?: string; onText: (text: string) => void; onUnit: (unit: SizeUnit) => void;
@@ -22,18 +22,15 @@ function Usage({ plan }: { plan: Plan }) {
   const state = planState(plan);
   const percent = Math.round(plan.used_pct);
   return <div className="mg-usage" data-state={state}>
-    <div className="mg-usagehead"><strong>{formatBytes(plan.used_bytes)}</strong><span>of {formatBytes(plan.limit_bytes)} used</span><b>{percent}%</b></div>
+    <div className="mg-between"><strong>{formatBytes(plan.used_bytes)} / {formatBytes(plan.limit_bytes)}</strong>
+      <b>{plan.overage_bytes > 0 ? `Over by ${formatBytes(plan.overage_bytes)}` : `${formatBytes(plan.remaining_bytes)} left (${percent}% used)`}</b></div>
     <div className="mg-bar" role="meter" aria-label="Data plan" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)}
       aria-valuetext={`${percent}% used`}><i style={{ width: `${Math.min(100, plan.used_pct)}%` }} /></div>
-    <dl className="mg-facts">
-      <dt>{state === "over" ? "Over the limit" : "Left"}</dt><dd>{formatBytes(state === "over" ? plan.overage_bytes : plan.remaining_bytes)}</dd>
-      <dt>Counted by Nettle</dt><dd>↓ {formatBytes(plan.bytes_down)}, ↑ {formatBytes(plan.bytes_up)}</dd>
-      <dt>Period</dt><dd>{formatDate(plan.cycle_start)}{plan.cycle_end ? `, starts again ${formatDate(plan.cycle_end)}` : " until now"}</dd>
-    </dl>
+    <small>Since {formatDate(plan.cycle_start)}{plan.cycle_end ? ` · Resets ${formatDate(plan.cycle_end)}` : ""} · Counted here ↓ {formatBytes(plan.bytes_down)}, ↑ {formatBytes(plan.bytes_up)}</small>
   </div>;
 }
 
-function PlanForm({ plan, onSaved, onCancel }: { plan: Plan; onSaved: (plan: Plan) => void; onCancel?: () => void }) {
+function PlanForm({ plan, onSaved, onCancel }: { plan: Plan; onSaved: (plan: Plan) => void; onCancel: () => void }) {
   const [limit, setLimit] = useState(() => sizeField(plan.limit_bytes));
   const [cycle, setCycle] = useState(plan.cycle === "custom" ? "monthly" : plan.cycle);
   const [monthDay, setMonthDay] = useState(plan.cycle === "monthly" && plan.reset_day >= 1 ? plan.reset_day : 1);
@@ -54,33 +51,37 @@ function PlanForm({ plan, onSaved, onCancel }: { plan: Plan; onSaved: (plan: Pla
   };
 
   return <form className="mg-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-    <div className="mg-field"><span>Limit</span>
-      <Size label="Data limit" text={limit.text} unit={limit.unit} onText={(text) => setLimit({ ...limit, text })} onUnit={(unit) => setLimit({ ...limit, unit })} />
+    <div className="st-grid">
+      <div className="mg-field"><span>Data limit</span>
+        <Size label="Data limit" text={limit.text} unit={limit.unit} onText={(text) => setLimit({ ...limit, text })} onUnit={(unit) => setLimit({ ...limit, unit })} />
+      </div>
+      <label className="mg-field"><span>Billing cycle</span>
+        <select className="mg-input" value={cycle} onChange={(e) => setCycle(e.target.value as typeof cycle)}>
+          <option value="monthly">Monthly</option><option value="weekly">Weekly</option><option value="daily">Daily</option>
+        </select>
+      </label>
+      {cycle === "monthly" && <label className="mg-field"><span>Reset day of month (1-31)</span>
+        <select className="mg-input" value={monthDay} onChange={(e) => setMonthDay(Number(e.target.value))}>
+          {Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+        </select>
+        {monthDay > 28 && <small>In shorter months it resets on the last day.</small>}
+      </label>}
+      {cycle === "weekly" && <label className="mg-field"><span>Reset day of week</span>
+        <select className="mg-input" value={weekDay} onChange={(e) => setWeekDay(Number(e.target.value))}>
+          {WEEKDAYS.map((day, i) => <option key={day} value={i}>{day}</option>)}
+        </select>
+      </label>}
+      <div className="mg-field"><span>Already used in this cycle</span>
+        <Size label="Already used" placeholder="As counted" text={used.text} unit={used.unit} onText={(text) => setUsed({ ...used, text })} onUnit={(unit) => setUsed({ ...used, unit })} />
+        <small>Only if your provider shows another number.</small>
+      </div>
     </div>
-    <div className="mg-field"><span>Period</span>
-      <Segments value={cycle} onChange={setCycle} label="Period"
-        options={[{ value: "daily", label: "Day" }, { value: "weekly", label: "Week" }, { value: "monthly", label: "Month" }]} />
-    </div>
-    {cycle === "monthly" && <label className="mg-field"><span>Starts on day</span>
-      <select className="mg-input" value={monthDay} onChange={(e) => setMonthDay(Number(e.target.value))}>
-        {Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-      </select>
-      {monthDay > 28 && <small>In shorter months it starts on the last day.</small>}
-    </label>}
-    {cycle === "weekly" && <label className="mg-field"><span>Starts on</span>
-      <select className="mg-input" value={weekDay} onChange={(e) => setWeekDay(Number(e.target.value))}>
-        {WEEKDAYS.map((day, i) => <option key={day} value={i}>{day}</option>)}
-      </select>
-    </label>}
-    <div className="mg-field"><span>Used so far in this period</span>
-      <Size label="Used so far" placeholder="Keep what Nettle counted" text={used.text} unit={used.unit} onText={(text) => setUsed({ ...used, text })} onUnit={(unit) => setUsed({ ...used, unit })} />
-      <small>Enter what your provider shows, if it differs.</small>
-    </div>
-    <Switch on={lan} onChange={setLan}><strong>Count local traffic</strong><small>Traffic to devices on your own network. Providers do not count it.</small></Switch>
+    <Check on={!lan} onChange={(on) => setLan(!on)} title="Exclude local network (LAN) traffic"
+      text="Transfers to devices on your own network do not count towards the data limit. Traffic still shows them." />
     <Failure error={error} />
-    <div className="mg-actions">
-      {onCancel && <button type="button" className="mg-button" onClick={onCancel}>Cancel</button>}
+    <div className="mg-actions mg-left">
       <button type="submit" className="mg-button mg-primary" disabled={busy !== null}>{busy ? "Saving..." : "Save plan"}</button>
+      {!plan.enabled && <button type="button" className="mg-button" onClick={onCancel}>Cancel</button>}
     </div>
   </form>;
 }
@@ -88,24 +89,25 @@ function PlanForm({ plan, onSaved, onCancel }: { plan: Plan; onSaved: (plan: Pla
 export function PlanSection() {
   const polled = usePolled<Plan>("plan", {}, 5000);
   const [plan, setAnswer] = useAnswer(polled);
-  const [editing, setEditing] = useState(false);
+  const [starting, setStarting] = useState(false);
   const { busy, error, run } = useAction();
-  const saved = (answer: Plan) => { setAnswer(answer); setEditing(false); };
-  const off = () => run("off", async () => saved(await request<Plan>("plan_off")));
+  const saved = (answer: Plan) => { setAnswer(answer); setStarting(false); };
+  const turn = (on: boolean) => {
+    if (on) setStarting(true);
+    else if (plan?.enabled) void run("off", async () => saved(await request<Plan>("plan_off")));
+    else setStarting(false);
+  };
 
-  return <section className="mg-section"><h2>Data plan</h2>
+  return <>
+    <h2>Data Plan &amp; ISP Limit</h2>
     <Failure error={polled.error} />
-    {!plan ? !polled.error && <p className="mg-hint" role="status">Loading the data plan...</p>
-      : editing ? <PlanForm plan={plan} onSaved={saved} onCancel={() => setEditing(false)} />
-        : <>
-          {plan.enabled ? <Usage plan={plan} />
-            : <p className="mg-hint">If your connection has a data limit, Nettle can count towards it and warn you before it is used up.</p>}
-          {plan.enabled && planState(plan) === "over" && <Notice kind="warning">The data plan is used up. Nettle does not stop any traffic because of this.</Notice>}
-          <Failure error={error} />
-          <div className="mg-actions">
-            {plan.enabled && <button type="button" className="mg-button" disabled={busy !== null} onClick={() => void off()}>{busy ? "Turning off..." : "Turn off"}</button>}
-            <button type="button" className="mg-button" onClick={() => setEditing(true)}>{plan.enabled ? "Change plan" : "Set up a data plan"}</button>
-          </div>
-        </>}
-  </section>;
+    {!plan ? !polled.error && <p className="mg-hint" role="status">Loading data plan settings...</p> : <>
+      <Check on={plan.enabled || starting} disabled={busy !== null} onChange={turn} title="Enable data plan tracking"
+        text="Tracks total download + upload in your billing cycle and notifies you as you approach the limit." />
+      <Failure error={error} />
+      {plan.enabled && <Usage plan={plan} />}
+      {plan.enabled && planState(plan) === "over" && <Notice kind="warning">The data plan is used up. Nettle does not stop any traffic because of this.</Notice>}
+      {(plan.enabled || starting) && <PlanForm key={`${plan.enabled} ${plan.limit_bytes} ${plan.cycle} ${plan.reset_day} ${plan.include_lan}`} plan={plan} onSaved={saved} onCancel={() => setStarting(false)} />}
+    </>}
+  </>;
 }

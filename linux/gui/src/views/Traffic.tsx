@@ -1,197 +1,212 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePolled } from "../api";
-import { flowKey, groupFlows, settle, term, type Group, type LiveBy } from "../flows";
-import { formatBytes, formatRate, formatTime } from "../format";
+import { ExportButton, type Cell } from "../csv";
+import { formatBytes, formatDate, formatDateTime, formatRate } from "../format";
 import { useLive } from "../live";
-import { openView, type Opening } from "../nav";
+import { fullName, nameHints } from "../names";
+import { openView } from "../nav";
 import { AppPanel } from "../traffic/AppPanel";
-import { AmountChart, Legend, SpeedChart } from "../traffic/Charts";
-import { GroupTable, type GroupRow } from "../traffic/GroupTable";
-import { appBands, dayBars, DOWN, hourBars, sumBars, totalBands, UP } from "../traffic/series";
-import type { AppRow, Breakdown, BreakdownBy, Flows, LiveApp, LiveFlow, Status, Usage } from "../types";
-import { countryName, Empty, Notice, Search, Segments } from "../ui";
+import { Breakdown } from "../traffic/Breakdown";
+import { LayerChart } from "../traffic/Charts";
+import { DetailTable, TABLE_DAYS } from "../traffic/DetailTable";
+import { alertMarks } from "../traffic/marks";
+import { appSums, layers, OTHER_PATH, type AppSum, type Track } from "../traffic/track";
+import { UsageView } from "../traffic/UsageView";
+import { RANGES, useTrack, type RangeId } from "../traffic/useTrack";
+import { WorldMap } from "../traffic/WorldMap";
+import type { Alerts, AppRow, Plan, Status, Usage } from "../types";
+import { Icon, LabelLine, Notice, Segments } from "../ui";
 
-type By = "app" | "network" | LiveBy;
-
-const BY: Record<By, string> = {
-  app: "App", service: "Service", user: "User", process: "Process", host: "Host", country: "Country", network: "Network", port: "Port",
-};
-const options = (list: readonly By[]) => list.map((value) => ({ value, label: BY[value] }));
-const LIVE_BY = options(["app", "service", "user", "process", "host", "country", "port"]);
-const HISTORY_BY = options(["app", "service", "user", "host", "country", "network", "port"]);
-
-/** Seconds for the ranges that come from the speeds in memory, days for the others. */
-const RANGES = [
-  { value: "5m", label: "5 min", secs: 300 },
-  { value: "1h", label: "1 hour", secs: 3600 },
-  { value: "24h", label: "24 hours", days: 1 },
-  { value: "7d", label: "7 days", days: 7 },
-  { value: "30d", label: "30 days", days: 30 },
+const MODES = [
+  { value: "graph", label: "Graph", title: "Speed of each program", icon: "M2 16l5-7 4 4 5-8 6 11" },
+  { value: "breakdown", label: "Breakdown", title: "Apps, hosts, traffic types and countries", icon: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 4v16M15 4v16" },
+  { value: "map", label: "Map", title: "Traffic by country", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 3c-5.3 5-5.3 13 0 18M12 3c5.3 5 5.3 13 0 18M3 12h18" },
+  { value: "usage", label: "Usage", title: "Traffic per day", icon: "M6 20v-8M12 20V6M18 20V9" },
+  { value: "live", label: "Live", title: "Everything that moves now, by app, service, user, process, host, country or port", icon: "M3 6h18M3 12h12M3 18h7M19 13v6M16 16h6" },
 ] as const;
-type RangeId = (typeof RANGES)[number]["value"];
+type Mode = (typeof MODES)[number]["value"];
 
-const LINES = [{ value: "total", label: "Total" }, { value: "down", label: "Apps down" }, { value: "up", label: "Apps up" }] as const;
-type Lines = (typeof LINES)[number]["value"];
+const USAGE_DAYS = [{ value: 7, label: "7d" }, { value: 30, label: "30d" }, { value: 90, label: "90d" }] as const;
+const WAYS = [{ value: "down", label: "↓ Down" }, { value: "up", label: "↑ Up" }] as const;
 
-const KEYS = [{ name: "Download", color: DOWN }, { name: "Upload", color: UP }];
+interface App { path: string; name: string }
 
-function Readings() {
-  const { now } = useLive();
-  const { data: status } = usePolled<Status>("status", {}, 3000);
-  const active = now?.apps.filter((a) => a.down_bps + a.up_bps > 0).length;
+function Filter({ apps, app, onApp }: { apps: readonly AppRow[]; app: App | null; onApp: (app: App | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const hints = useMemo(() => nameHints(apps), [apps]);
+  const listed = useMemo(() => [...apps].sort((a, b) => a.name.localeCompare(b.name)), [apps]);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+  const choose = (path: string) => {
+    const found = apps.find((a) => a.exe_path === path);
+    onApp(found ? { path, name: fullName(found, hints) } : null);
+    setOpen(false);
+  };
+  return (
+    <div ref={box} className="tr-filter" onKeyDown={(e) => {
+      if (e.key !== "Escape" || !open) return;
+      setOpen(false);
+      box.current?.querySelector("button")?.focus();
+    }}>
+      <button type="button" className="nt-btn" aria-expanded={open} data-on={app ? "" : undefined} onClick={() => setOpen(!open)}>
+        <Icon path="M3 6h18M3 12h12M9 18h6" size={12} /><span>{app?.name ?? "Filter"}</span>
+      </button>
+      {open && (
+        <div className="nt-popover">
+          <label>Application filter
+            <select autoFocus aria-label="Filter traffic by application" value={app?.path ?? ""} onChange={(e) => choose(e.target.value)}>
+              <option value="">All applications</option>
+              {app && !apps.some((a) => a.exe_path === app.path) && <option value={app.path}>{app.name}</option>}
+              {listed.map((a) => <option key={a.exe_path} value={a.exe_path}>{fullName(a, hints)}</option>)}
+            </select>
+          </label>
+          {app && <button type="button" className="tr-more" onClick={() => choose("")}>Clear filter</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Readings({ sum, period }: { sum: { down: number; up: number } | null; period: string }) {
+  const { now, error } = useLive();
+  const live = error ? null : now;
+  const active = live?.apps.filter((a) => a.down_bps + a.up_bps > 0).length;
   return (
     <div className="readings">
-      <div className="rate"><span aria-hidden="true">↓</span><div><small>Download</small><strong>{now ? formatRate(now.total_down_bps) : "-"}</strong></div></div>
-      <div className="rate"><span aria-hidden="true">↑</span><div><small>Upload</small><strong>{now ? formatRate(now.total_up_bps) : "-"}</strong></div></div>
+      <div className="rate"><span aria-hidden="true">↓</span><div><small>Download</small><strong>{live ? formatRate(live.total_down_bps) : "-"}</strong></div></div>
+      <div className="rate"><span aria-hidden="true">↑</span><div><small>Upload</small><strong>{live ? formatRate(live.total_up_bps) : "-"}</strong></div></div>
       <div><small>Active apps</small><strong>{active ?? "-"}</strong></div>
-      <div>
-        <small>Today{status && `: ${formatBytes(status.today_bytes_down)} down, ${formatBytes(status.today_bytes_up)} up`}</small>
-        <strong>{status ? formatBytes(status.today_bytes_down + status.today_bytes_up) : "-"}</strong>
-      </div>
+      <div><small>Total traffic · {period}</small><strong>{sum ? formatBytes(sum.down + sum.up) : "-"}</strong></div>
     </div>
   );
 }
 
-function LiveGraph({ secs, lines }: { secs: number; lines: Lines }) {
-  const { trail, now } = useLive();
-  const bands = useMemo(() => (lines === "total" ? totalBands(trail, secs) : appBands(trail, secs, lines)), [trail, secs, lines]);
-  const started = trail[0]?.ts;
-  const partly = now && started !== undefined && started > now.ts - secs + 5;
-  const what = lines === "total" ? "Download and upload speed" : `${lines === "down" ? "Download" : "Upload"} speed per app`;
+function PlanLine() {
+  const { data } = usePolled<Plan>("plan", {}, 10_000);
+  if (!data?.enabled) return null;
+  const level = data.used_pct >= 100 ? "over" : data.used_pct >= 80 ? "near" : undefined;
   return (
-    <div className="nt-graph">
-      <SpeedChart bands={bands} secs={secs} end={now?.ts ?? Date.now() / 1000} stacked={lines !== "total"} label={what} />
-      <Legend items={bands}>{partly && `Recorded since ${formatTime(started)}, while this app is open`}</Legend>
-    </div>
+    <button type="button" className="tr-plan" title="Open the data plan in the settings" onClick={() => openView("settings", { section: "plan" })}>
+      <span className="plan-used">Plan: {formatBytes(data.used_bytes)} / {formatBytes(data.limit_bytes)}</span>
+      <b data-level={level}>{data.overage_bytes > 0 ? `Over ${formatBytes(data.overage_bytes)}` : `${formatBytes(data.remaining_bytes)} left`}</b>
+    </button>
   );
 }
 
-function HistoryGraph({ days }: { days: number }) {
-  const hourly = days === 1;
-  const { data, error } = usePolled<Breakdown>("breakdown", { by: hourly ? "hour" : "day", app: null, days: hourly ? 2 : days }, 30_000);
-  const bars = useMemo(() => {
-    const now = Date.now() / 1000;
-    return data ? (hourly ? hourBars(data, now) : dayBars(data, days, now)) : null;
-  }, [data, hourly, days]);
-  const sum = sumBars(bars ?? []);
-  return (
-    <div className="nt-graph">
-      {error && !data ? <Notice kind="warning">{error}</Notice> : !bars ? <p className="nt-loading">Loading</p>
-        : <AmountChart bars={bars} label={`Traffic per ${hourly ? "hour" : "day"}`} />}
-      <Legend items={KEYS}>
-        {bars && `${hourly ? "Last 24 hours" : `Last ${days} days`}: ${formatBytes(sum.down)} down, ${formatBytes(sum.up)} up`}
-      </Legend>
-    </div>
-  );
+function trackRows(track: Track): Cell[][] {
+  const time = track.step >= 86_400 ? formatDate : formatDateTime;
+  return [
+    [track.step >= 86_400 ? "Day" : "Start (local time)", "Application", "Program file", "Downloaded (bytes)", "Uploaded (bytes)"],
+    ...track.apps.flatMap((a) => track.starts.map((ts, i): Cell[] => [time(ts), a.name, a.path, Math.round(a.down[i]), Math.round(a.up[i])])
+      .filter((row) => row[3] || row[4])),
+  ];
 }
 
-const appKey = (a: LiveApp) => a.exe_path;
-
-interface TableProps { by: By; search: string; selected: string | null; onApp: (path: string, name: string) => void }
-
-function LiveTable({ by, search, selected, onApp }: TableProps) {
-  const live = useLive();
-  const flows = usePolled<Flows>("flows", {}, 1000);
-  const apps = usePolled<{ apps: AppRow[] }>("apps", {}, 5000);
-  const seenApps = useRef(new Map<string, { row: LiveApp; ts: number }>());
-  const seenFlows = useRef(new Map<string, { row: LiveFlow; ts: number }>());
-
-  const appRows = useMemo((): GroupRow[] => {
-    const rows = new Map((apps.data?.apps ?? []).filter((a) => a.today_bytes_down + a.today_bytes_up > 0).map((a): [string, GroupRow] => (
-      [a.exe_path, { key: a.exe_path, label: a.name, detail: a.exe_path, app: true, down: 0, up: 0, today: a.today_bytes_down + a.today_bytes_up }])));
-    if (live.now) for (const a of settle(seenApps.current, live.now.apps, live.now.ts, appKey)) {
-      const today = rows.get(a.exe_path)?.today ?? 0;
-      rows.set(a.exe_path, { key: a.exe_path, label: a.name, detail: a.exe_path, app: true, down: a.down_bps, up: a.up_bps, today });
-    }
-    return [...rows.values()].sort((a, b) => (b.today ?? 0) - (a.today ?? 0));
-  }, [live.now, apps.data]);
-  const settled = useMemo(() => (flows.data ? settle(seenFlows.current, flows.data.flows, flows.data.ts, flowKey) : []), [flows.data]);
-  const groups = useMemo((): Group[] => (by === "app" || by === "network" ? [] : groupFlows(settled, by)), [settled, by]);
-
-  const open = (row: GroupRow) => {
-    if (by === "app") return onApp(row.key, row.label);
-    const group = groups.find((g) => g.key === row.key);
-    if (group) openView("connections", { list: "live", search: group.search, way: group.way });
-  };
-  const waiting = by === "app" ? !live.now : !flows.data;
-  const lost = live.now?.dropped_events ?? 0;
-  return (
-    <GroupTable title={BY[by]} name={by} live rows={by === "app" ? appRows : groups} selected={by === "app" ? selected : null} onOpen={open} search={search}
-      empty={flows.error && by !== "app" ? <Notice kind="error">{flows.error}</Notice>
-        : <Empty title={waiting ? "Loading" : "Nothing is moving right now"}>{!waiting && "Rows appear as soon as a program sends or receives data."}</Empty>}
-      note={lost > 0 ? `${lost} packets were not counted because too many connections were active.`
-        : flows.data?.truncated && by !== "app" ? "Only the 2000 busiest connections are counted here." : "Speeds of the last second"} />
-  );
-}
-
-function target(by: BreakdownBy, key: string, label: string): Opening {
-  if (by === "port") {
-    const incoming = key.startsWith("in:");
-    return { search: term("port", incoming ? key.slice(3) : key), way: incoming ? "in" : "out" };
-  }
-  if (by === "country") return { search: term("country", key === "unknown" ? countryName(null) : key) };
-  return { search: by === "host" ? term("host", label) : `"${label.replace(/"/g, "")}"` };
-}
-
-function HistoryTable({ by, days, search, selected, onApp }: TableProps & { by: Exclude<By, "process">; days: number }) {
-  const isApp = by === "app";
-  const { data, error } = usePolled<Usage | Breakdown>(isApp ? "usage" : "breakdown", isApp ? { app: null, days } : { by, app: null, days }, 15_000);
-  const rows = useMemo((): GroupRow[] | null => {
-    if (!data) return null;
-    if ("apps" in data) return data.apps.map((a) => (
-      { key: a.exe_path, label: a.name, detail: a.exe_path, app: true, down: a.bytes_down, up: a.bytes_up }));
-    const country = data.by === "country";
-    return data.rows.map((r) => ({
-      key: String(r.key), label: country ? countryName(r.label) : r.label === "unknown" ? "Unknown or local" : r.label,
-      country: country ? r.label : undefined, down: r.bytes_down, up: r.bytes_up,
-    }));
-  }, [data]);
-  // The connections of today do not know the user or the unit, the live ones do.
-  const open = (row: GroupRow) => {
-    if (isApp) onApp(row.key, row.label);
-    else if (by === "service" || by === "user") openView("connections", { list: "live", search: term(by, row.label) });
-    else openView("connections", { list: "today", ...target(by, row.key, row.label) });
-  };
-  return (
-    <GroupTable title={BY[by]} name={`${by}-${days}d`} live={false} rows={rows ?? []} selected={isApp ? selected : null} onOpen={open} search={search}
-      empty={error ? <Notice kind="error">{error}</Notice> : <Empty title={rows ? "No traffic in this period" : "Loading"} />}
-      note={`${days === 1 ? "Today, since midnight" : `Last ${days} days, today included`}${(rows?.length ?? 0) === 200 && !isApp ? ". The 200 largest are shown" : ""}`} />
-  );
-}
+const addUp = (apps: readonly { down: number; up: number }[]) => apps.reduce((all, a) => ({ down: all.down + a.down, up: all.up + a.up }), { down: 0, up: 0 });
+const bytesOf = (a: { bytes_down: number; bytes_up: number }) => ({ down: a.bytes_down, up: a.bytes_up });
 
 export default function Traffic() {
-  const [rangeId, setRange] = useState<RangeId>("5m");
-  const [lines, setLines] = useState<Lines>("total");
-  const [by, setBy] = useState<By>("app");
-  const [search, setSearch] = useState("");
-  const [app, setApp] = useState<{ path: string; name: string } | null>(null);
-  const range = RANGES.find((r) => r.value === rangeId) ?? RANGES[0];
-  const days = "days" in range ? range.days : null;
-  // Only one of the two knows processes and networks.
-  const liveBy = by === "network" ? "app" : by;
-  const historyBy = by === "process" ? "app" : by;
-  const table = { search, selected: app?.path ?? null, onApp: (path: string, name: string) => setApp((old) => (old?.path === path ? null : { path, name })) };
+  const [mode, setMode] = useState<Mode>("graph");
+  const [rangeId, setRange] = useState<RangeId>("1h");
+  const [way, setWay] = useState<"down" | "up">("down");
+  const [usageDays, setUsageDays] = useState<number>(30);
+  const [tableDays, setTableDays] = useState<number>(0);
+  const [filter, setFilter] = useState<App | null>(null);
+  const [app, setApp] = useState<App | null>(null);
+  const range = RANGES.find((r) => r.value === rangeId) ?? RANGES[1];
+  const path = filter?.path ?? null;
+
+  const apps = usePolled<{ apps: AppRow[] }>("apps", {}, 5000).data?.apps ?? [];
+  const status = usePolled<Status>("status", {}, 3000).data;
+  const { track, old, note, error } = useTrack(rangeId, filter);
+  const inTable = mode === "live";
+  const days = mode === "usage" ? usageDays : inTable ? Math.max(1, tableDays) : range.days;
+  // An older service has no programs in its history, but it knows the sums of whole days.
+  const usage = usePolled<Usage>(mode === "usage" || inTable || old ? "usage" : null, { app: path, days }, 10_000);
+  const alerts = usePolled<Alerts>(mode === "graph" ? "alerts" : null, { after: null, unread: false, limit: 100 }, 10_000).data;
+
+  const stack = useMemo(() => (track && mode === "graph" ? layers(track, way) : []), [track, way, mode]);
+  const marks = useMemo(() => (track && alerts
+    ? alertMarks(alerts.alerts.filter((a) => !path || a.exe_path === path), track.from, track.to) : []), [alerts, track, path]);
+  const sums = useMemo((): AppSum[] | null => (track && appSums(track)), [track]);
+  const daySums = usage.data && usage.data.apps.map((a) => ({ name: a.name, path: a.exe_path, ...bytesOf(a) }));
+  const byDay = mode === "usage" || inTable;
+  const sum = byDay ? usage.data && addUp(usage.data.by_day.map(bytesOf)) : sums && addUp(sums);
+  const total = sum ? sum.down + sum.up : 0;
+  const share = total > 0 && sum ? Math.round((sum.down / total) * 100) : 0;
+  const period = mode === "usage" ? `${usageDays}d` : inTable ? (tableDays <= 1 ? "today" : `${tableDays}d`) : rangeId;
+  const hints = nameHints([...apps, ...stack.map((l) => ({ name: l.name, exe_path: l.path }))]);
+  const open = (next: string, name: string) => setApp((before) => (before?.path === next ? null : { path: next, name }));
+
+  const exported = (): Cell[][] => (byDay
+    ? [["Application", "Program file", "Downloaded (bytes)", "Uploaded (bytes)"], ...(daySums ?? []).map((a) => [a.name, a.path, a.down, a.up])]
+    : track ? trackRows(track) : []);
 
   return (
     <div className="traffic nt-traffic">
-      <Readings />
-      <div className="nt-split nt-card">
-        <div className="nt-column">
-          <div className="nt-tools">
-            <Segments label="Period" value={rangeId} options={RANGES} onChange={setRange} />
-            {days === null && <Segments label="Lines in the graph" value={lines} options={LINES} onChange={setLines} />}
-          </div>
-          {"secs" in range ? <LiveGraph secs={range.secs} lines={lines} /> : <HistoryGraph days={range.days} />}
-          <div className="nt-tools nt-line">
-            <Segments label="Group by" value={days === null ? liveBy : historyBy} options={days === null ? LIVE_BY : HISTORY_BY} onChange={setBy} />
-            <Search label="Search in the table" placeholder="Search" value={search} onChange={setSearch} />
-          </div>
-          {days === null ? <LiveTable key={liveBy} by={liveBy} {...table} /> : <HistoryTable key={historyBy} by={historyBy} days={days} {...table} />}
+      <h1 className="sr-only">Traffic</h1>
+      <Readings sum={sum} period={period} />
+      <div className="view-tools">
+        <div>
+          <Filter apps={apps} app={filter} onApp={setFilter} />
+          {mode === "graph" && <Segments label="Direction" value={way} options={WAYS} onChange={setWay} />}
         </div>
-        {app && <AppPanel key={app.path} {...app} days={days ?? 1} onClose={() => setApp(null)} />}
+        <Segments label="Traffic view" value={mode} onChange={setMode} options={MODES.map((m) => (
+          { value: m.value, title: m.title, label: <><Icon path={m.icon} size={14} />{m.label}</> }))} />
+        <div>
+          {mode === "usage" ? <Segments label="Days" value={usageDays} options={USAGE_DAYS} onChange={setUsageDays} />
+            : inTable ? <select aria-label="Period of the table" value={tableDays} onChange={(e) => setTableDays(Number(e.target.value))}>
+              {TABLE_DAYS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+            </select>
+              : <select aria-label="Time window" value={rangeId} onChange={(e) => setRange(e.target.value as RangeId)}>
+                {RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>}
+          {!inTable && <ExportButton name={`usage-${period}`} disabled={total === 0} rows={exported} />}
+        </div>
       </div>
+      <div className="traffic-canvas nt-split">
+        <div className="nt-column">
+          {!byDay && note && <p className="tr-note">{note}</p>}
+          {mode === "graph" && (
+            <div className="tr-graph">
+              {error ? <Notice kind="warning">{error}</Notice> : track && total === 0 && (
+                <div className="empty-graph"><strong>No traffic in this window</strong><span>Try a longer time range or another application.</span></div>
+              )}
+              {track ? <LayerChart key={`${rangeId} ${path}`} layers={stack} from={track.from} to={track.to} step={track.step} marks={marks}
+                onMark={(id) => openView("alerts", { alert: id })} label={`${way === "down" ? "Download" : "Upload"} speed of each program, ${range.label}`} />
+                : !error && <p className="nt-loading">Loading</p>}
+            </div>
+          )}
+          {mode === "breakdown" && <Breakdown apps={old ? daySums : sums} app={path} days={range.days} onApp={open} />}
+          {mode === "map" && <WorldMap app={path} days={range.days} period={range.days === 1 ? "today" : range.label} />}
+          {mode === "usage" && <UsageView usage={usage.data} error={usage.error} days={usageDays} app={path} onApp={open} />}
+          {inTable && <DetailTable days={tableDays} app={path} selected={app?.path ?? null} onApp={open} />}
+        </div>
+        {app && <AppPanel key={app.path} {...app} days={days} onClose={() => setApp(null)} />}
+      </div>
+      <footer className="traffic-key">
+        <div className="legend">
+          {mode === "graph" ? stack.map((layer) => {
+            const text = <><i style={{ background: layer.color }} /><LabelLine text={layer.name} second={hints.get(layer.path)} /></>;
+            return layer.path === OTHER_PATH || !layer.path ? <span key={layer.path}>{text}</span>
+              : <button key={layer.path} type="button" title={`${layer.name}\n${layer.path}`} onClick={() => open(layer.path, layer.name)}>{text}</button>;
+          }) : <span>{apps.length} apps today{status && status.uncounted_packets > 0 ? `, ${status.uncounted_packets} packets not counted` : ""}</span>}
+        </div>
+        {total > 0 && sum && (
+          <div className="distribution">
+            <span>↓ {formatBytes(sum.down)} · {share}%</span><span>↑ {formatBytes(sum.up)} · {100 - share}%</span>
+            <div><div style={{ width: `${share}%` }} /></div>
+          </div>
+        )}
+        <PlanLine />
+      </footer>
     </div>
   );
 }

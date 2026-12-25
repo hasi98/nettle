@@ -48,23 +48,24 @@ export function Failure({ error, onClose }: { error: string | null; onClose?: ()
   </Notice>;
 }
 
-export function Switch({ on, onChange, disabled, children }: {
-  on: boolean; onChange: (on: boolean) => void; disabled?: boolean; children: ReactNode;
+/** A setting with its explanation. */
+export function Check({ on, onChange, disabled, title, text }: {
+  on: boolean; onChange: (on: boolean) => void; disabled?: boolean; title: string; text?: ReactNode;
 }) {
-  return <label className="mg-switch">
-    <input type="checkbox" role="switch" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-    <span>{children}</span>
+  return <label className="mg-check">
+    <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+    <span><strong>{title}</strong>{text && <small>{text}</small>}</span>
   </label>;
 }
 
 export interface Sort<K extends string> { by: K; down: boolean }
 
-export function SortHeader<K extends string>({ by, sort, onSort, children, numeric = false }: {
-  by: K; sort: Sort<K>; onSort: (sort: Sort<K>) => void; children: ReactNode; numeric?: boolean;
+export function SortHeader<K extends string>({ by, sort, onSort, children, first = "up", numeric = false }: {
+  by: K; sort: Sort<K>; onSort: (sort: Sort<K>) => void; children: ReactNode; first?: "up" | "down"; /** At the right. */ numeric?: boolean;
 }) {
   const current = sort.by === by;
   return <th aria-sort={current ? (sort.down ? "descending" : "ascending") : "none"} className={numeric ? "mg-num" : undefined}>
-    <button type="button" onClick={() => onSort({ by, down: current ? !sort.down : numeric })}>
+    <button type="button" onClick={() => onSort({ by, down: current ? !sort.down : first === "down" })}>
       {children}<span aria-hidden="true">{current ? (sort.down ? " ↓" : " ↑") : ""}</span>
     </button>
   </th>;

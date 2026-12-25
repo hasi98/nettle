@@ -41,6 +41,27 @@ def alert(number):
     }
 
 
+STEPS = {"1m": 60, "1h": 3600, "1d": 86_400}
+
+
+def history(ask):
+    """The three apps with a wave that differs for each, like nettled answers it."""
+    start, end = ask["from"], ask["to"]
+    wanted = ask["resolution"]
+    if wanted == "auto":
+        wanted = "1m" if end - start <= 6 * 3600 else "1h" if end - start <= 14 * 86_400 else "1d"
+    step = STEPS[wanted]
+    start -= start % step
+    series = [{
+        "name": name, "exe_path": path,
+        "points": [
+            [ts, int(down * step * (0.3 + (ts // step * (i + 2)) % 7 / 10)), int(up * step * (0.3 + (ts // step * (i + 3)) % 5 / 8))]
+            for ts in range(start, end, step)
+        ],
+    } for i, (name, path, down, up) in enumerate(APPS) if ask.get("app") in (None, path)]
+    return {"from": start, "to": end, "resolution": wanted, "bucket_secs": step, "series": series}
+
+
 def answer(ask):
     cmd, now = ask.get("cmd"), int(time.time())
     names = [{"name": n, "exe_path": p} for n, p, _, _ in APPS]
@@ -58,6 +79,18 @@ def answer(ask):
     if cmd == "live":
         apps = [{**n, "down_bps": f["down_bps"], "up_bps": f["up_bps"]} for n, f in zip(names, flows)]
         return {**total, "dropped_events": 0, "apps": apps}
+    if cmd == "recent":
+        apps = lambda ts: [
+            {**n, "down_bps": f["down_bps"] * (3 + (ts // (5 + i)) % 5) // 8, "up_bps": f["up_bps"] * (3 + (ts // (4 + i)) % 5) // 8}
+            for i, (n, f) in enumerate(zip(names, flows))
+        ]
+        ticks = [{"ts": ts, "dropped_events": 0, "apps": apps(ts)} for ts in range(now - 300, now)]
+        for tick in ticks:
+            tick["total_down_bps"] = sum(a["down_bps"] for a in tick["apps"])
+            tick["total_up_bps"] = sum(a["up_bps"] for a in tick["apps"])
+        return {"ticks": ticks}
+    if cmd == "history":
+        return history(ask)
     if cmd == "flows":
         return {**total, "truncated": False, "flows": flows}
     if cmd == "feed":

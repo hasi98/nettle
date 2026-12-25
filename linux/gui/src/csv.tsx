@@ -28,7 +28,9 @@ async function save(name: string, text: string): Promise<boolean> {
 }
 
 /** Copy and save buttons for the rows that are on screen. */
-export function CsvButtons({ name, rows, disabled }: { name: string; rows: () => Cell[][]; disabled: boolean }) {
+export function CsvButtons({ name, rows, disabled, copyOnly = false }: {
+  name: string; rows: () => Cell[][]; disabled: boolean; /** For pages that have an Export button too. */ copyOnly?: boolean;
+}) {
   const [said, setSaid] = useState("");
   useEffect(() => {
     if (!said) return;
@@ -42,7 +44,39 @@ export function CsvButtons({ name, rows, disabled }: { name: string; rows: () =>
     <span className="nt-csv">
       <span role="status">{said}</span>
       <button type="button" className="nt-btn" disabled={disabled} onClick={() => void copy()}>Copy CSV</button>
-      <button type="button" className="nt-btn" disabled={disabled} onClick={() => void file()}>Save CSV</button>
+      {!copyOnly && <button type="button" className="nt-btn" disabled={disabled} onClick={() => void file()}>Save CSV</button>}
+    </span>
+  );
+}
+
+/** The button at the right of a page, as in the app for Windows. */
+export function ExportButton({ name, rows, disabled }: { name: string; rows: () => Cell[][]; disabled: boolean }) {
+  const [said, setSaid] = useState<{ text: string; failed: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!said || said.failed) return;
+    const timer = setTimeout(() => setSaid(null), 6000);
+    return () => clearTimeout(timer);
+  }, [said]);
+  const file = async () => {
+    setBusy(true);
+    setSaid(null);
+    try {
+      if (await save(`nettle-${name}.csv`, toCsv(rows()))) setSaid({ text: "Saved", failed: false });
+    } catch (error) {
+      setSaid({ text: typeof error === "string" ? error : "That did not work.", failed: true });
+    }
+    setBusy(false);
+  };
+  return (
+    <span className="nt-export">
+      <button type="button" className="nt-btn" disabled={disabled || busy} title={disabled ? "Nothing to export" : "Save as a CSV file for spreadsheets"}
+        onClick={() => void file()}>Export</button>
+      {said && (
+        <span className="nt-popover" role={said.failed ? "alert" : "status"} data-failed={said.failed || undefined}>
+          {said.text}<button type="button" aria-label="Dismiss" onClick={() => setSaid(null)}>✕</button>
+        </span>
+      )}
     </span>
   );
 }

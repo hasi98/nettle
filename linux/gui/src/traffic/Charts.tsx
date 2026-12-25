@@ -4,8 +4,9 @@ import { useEffect, useRef } from "react";
 import * as echarts from "../charts";
 import { formatBytes, formatRate } from "../format";
 import { DOWN, UP, type Band, type Bar } from "./series";
+import { OTHER_PATH, type Layer } from "./track";
 
-type Option = Parameters<echarts.ECharts["setOption"]>[0];
+export type Option = Parameters<echarts.ECharts["setOption"]>[0];
 
 function colors() {
   const styles = getComputedStyle(document.documentElement);
@@ -13,16 +14,20 @@ function colors() {
   return { axis: read("--axis-color"), grid: read("--grid-color"), accent: read("--accent"), surface: read("--chart-surface"), text: read("--text-primary") };
 }
 
-type Colors = ReturnType<typeof colors>;
+export type Colors = ReturnType<typeof colors>;
 
-function Chart({ option, label }: { option: (c: Colors) => Option; label: string }) {
+/** `onPick` gets the data of a mark or a shape that someone clicks. */
+export function Chart({ option, label, onPick }: { option: (c: Colors) => Option; label: string; onPick?: (data: unknown) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const draw = useRef(() => {});
   const latest = useRef(option);
   latest.current = option;
+  const pick = useRef(onPick);
+  pick.current = onPick;
   useEffect(() => {
     if (!box.current) return;
     const chart = echarts.init(box.current);
+    chart.on("click", (event) => pick.current?.(event.data));
     draw.current = () => {
       const c = colors();
       const tooltip = { trigger: "axis", confine: true, backgroundColor: c.surface, borderColor: c.grid, textStyle: { fontSize: 11, color: c.text } };
@@ -32,7 +37,7 @@ function Chart({ option, label }: { option: (c: Colors) => Option; label: string
     const size = new ResizeObserver(() => chart.resize());
     size.observe(box.current);
     const theme = new MutationObserver(() => draw.current());
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-accent"] });
     return () => { size.disconnect(); theme.disconnect(); draw.current = () => {}; chart.dispose(); };
   }, []);
   useEffect(() => draw.current(), [option]);
@@ -69,8 +74,56 @@ export function SpeedChart({ bands, secs, end, stacked, small = false, label }: 
   })} />;
 }
 
+export interface Mark { ms: number; text: string; title: string; color: string; id: number }
+
+/** 14:05, or 24 Dec when the points are days apart. */
+function axisTime(ms: number, daily: boolean): string {
+  const date = new Date(ms);
+  return daily ? date.toLocaleDateString("en", { day: "numeric", month: "short" })
+    : `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The large graph: programs on top of each other, with a slider to look closer. */
+export function LayerChart({ layers, from, to, step, marks, onMark, label }: {
+  layers: readonly Layer[]; from: number; to: number; step: number; marks: readonly Mark[]; onMark: (id: number) => void; label: string;
+}) {
+  const daily = step >= 86_400;
+  const secs = to - from;
+  return <Chart label={label} onPick={(data) => { const id = (data as { mark?: number } | null)?.mark; if (id !== undefined) onMark(id); }} option={(c) => ({
+    tooltip: { valueFormatter: (v: unknown) => (v == null ? "No data" : formatRate(Number(v))) },
+    grid: { left: 8, right: 14, top: 12, bottom: 24, containLabel: true },
+    xAxis: {
+      type: "time", min: from * 1000, max: to * 1000, minInterval: daily ? 86_400_000 : secs > 7200 ? 3 * 3_600_000 : 60_000,
+      axisLabel: { color: c.axis, fontSize: 11, hideOverlap: true, formatter: (ms: number) => axisTime(ms, daily) },
+      axisLine: { lineStyle: { color: c.grid } },
+    },
+    yAxis: {
+      type: "value", min: 0, max: (v: { max: number }) => (v.max < 1000 ? 1000 : null),
+      axisLabel: { color: c.axis, fontSize: 11, formatter: (v: number) => formatRate(v) }, splitLine: { lineStyle: { color: c.grid } },
+    },
+    dataZoom: [{
+      id: "slider", type: "slider", height: 12, bottom: 2, borderColor: c.grid, fillerColor: `${c.accent}2b`, handleStyle: { color: c.accent },
+      textStyle: { color: c.axis, fontSize: 11 }, labelFormatter: (ms: number) => axisTime(ms, daily),
+    }],
+    series: layers.map((layer, i) => ({
+      id: String(i), name: layer.name, type: "line", smooth: 0.35, smoothMonotone: "x", stack: "total", showSymbol: false,
+      lineStyle: { width: 1.8, color: layer.color }, itemStyle: { color: layer.color },
+      areaStyle: { opacity: 0.64, color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: layer.color }, { offset: 1, color: `${layer.color}40` }]) },
+      emphasis: { focus: "series" }, data: layer.points, z: layer.path === OTHER_PATH ? 1 : 2,
+      markPoint: i > 0 ? undefined : {
+        symbol: "circle", symbolSize: 18, symbolOffset: [0, -10], label: { fontSize: 9, fontWeight: 700, color: "#fff" },
+        data: marks.map((m) => ({ name: m.title, value: m.text, mark: m.id, coord: [m.ms, 0], itemStyle: { color: m.color } })),
+      },
+    })),
+  })} />;
+}
+
+const BLUE = "#2F80ED";
+
 /** Amounts per hour or day. */
-export function AmountChart({ bars, small = false, label }: { bars: readonly Bar[]; small?: boolean; label: string }) {
+export function AmountChart({ bars, small = false, plain = false, label }: {
+  bars: readonly Bar[]; small?: boolean; /** The colours of the page Usage. */ plain?: boolean; label: string;
+}) {
   return <Chart label={label} option={(c) => {
     const series = (name: string, color: string, data: number[]) => (
       { id: name, name, type: "bar", stack: "all", barMaxWidth: 26, itemStyle: { color: real(color, c) }, data });
@@ -85,7 +138,7 @@ export function AmountChart({ bars, small = false, label }: { bars: readonly Bar
         type: "value", min: 0, max: (v: { max: number }) => (v.max < 1000 ? 1000 : null), splitNumber: small ? 2 : 3,
         axisLabel: { color: c.axis, fontSize: 11, formatter: (v: number) => formatBytes(v) }, splitLine: { lineStyle: { color: c.grid } },
       },
-      series: [series("Download", DOWN, bars.map((b) => b.down)), series("Upload", UP, bars.map((b) => b.up))],
+      series: [series("Download", plain ? BLUE : DOWN, bars.map((b) => b.down)), series("Upload", plain ? DOWN : UP, bars.map((b) => b.up))],
     };
   }} />;
 }

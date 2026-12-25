@@ -9,6 +9,12 @@ export interface Status {
 }
 export interface LiveApp { exe_path: string; name: string; down_bps: number; up_bps: number }
 export interface Live { ts: number; total_down_bps: number; total_up_bps: number; dropped_events: number; apps: LiveApp[] }
+/** One tick per second for the last minutes, oldest first. Older services do not know it. */
+export interface Recent { ticks: Live[] }
+export type Resolution = "1m" | "1h" | "1d";
+export interface HistorySeries { name: string; exe_path: string; points: Array<[ts: number, down: number, up: number]> }
+/** Traffic per program over time, biggest first. Empty buckets are left out. Older services do not know it. */
+export interface History { from: number; to: number; resolution: Resolution; bucket_secs: number; series: HistorySeries[] }
 export interface Flow {
   app: string; exe_path: string; pid: number; user: string; service: string; proto: string;
   /** The other computer opened the connection; `port` is then on this computer. */

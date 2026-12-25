@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { useTheme } from "../theme";
+import { ACCENTS, useLook } from "../theme";
 import { Segments } from "../ui";
-import { Failure, messageOf, Switch, useAction } from "./parts";
+import { Check, Failure, messageOf, useAction } from "./parts";
 
 interface DesktopSettings { autostart: boolean; notifications: boolean; close_to_tray: boolean }
+/** Shown in the preview, where nothing can be saved. */
+const SAMPLE: DesktopSettings = { autostart: true, notifications: true, close_to_tray: true };
 
-export function DesktopSection() {
-  const [theme, setTheme] = useTheme();
-  const [settings, setSettings] = useState<DesktopSettings | null>(null);
+/** What the app does on this desktop. The app keeps it, not the service. */
+export function useDesktop() {
+  const [settings, setSettings] = useState<DesktopSettings | null>(isTauri() ? null : SAMPLE);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { busy, error, run } = useAction();
   useEffect(() => {
@@ -19,26 +21,47 @@ export function DesktopSection() {
       .then((found) => { if (!gone) setSettings(found); }, (e) => { if (!gone) setLoadError(messageOf(e)); });
     return () => { gone = true; };
   }, []);
-  const set = (change: Partial<DesktopSettings>) => run("desktop", async () => {
-    const next = { ...settings!, ...change };
-    await invoke("set_desktop_settings", { settings: next });
+  const set = (change: Partial<DesktopSettings>) => void run("desktop", async () => {
+    if (!settings) return;
+    const next = { ...settings, ...change };
+    if (isTauri()) await invoke("set_desktop_settings", { settings: next });
     setSettings(next);
   });
+  return { settings, set, busy: busy !== null, error: loadError ?? error };
+}
 
-  return <section className="mg-section"><h2>This app</h2>
-    <div className="mg-field"><span>Theme</span>
-      <Segments value={theme} onChange={setTheme} label="Theme"
-        options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
-    </div>
-    {!isTauri() && <p className="mg-hint">Start with the desktop and notifications can be set in the installed app, not in this preview.</p>}
+export function GeneralSection() {
+  const { settings, set, busy, error } = useDesktop();
+  const [{ binaryUnits }, setLook] = useLook();
+  return <>
+    <h2>General</h2>
     {settings && <>
-      <Switch on={settings.autostart} disabled={busy !== null} onChange={(autostart) => void set({ autostart })}>
-        <strong>Start with the desktop</strong><small>The Nettle service counts traffic also without this app.</small></Switch>
-      <Switch on={settings.notifications} disabled={busy !== null} onChange={(notifications) => void set({ notifications })}>
-        <strong>Desktop notifications</strong><small>For alerts that matter, while this app runs.</small></Switch>
-      <Switch on={settings.close_to_tray} disabled={busy !== null} onChange={(close_to_tray) => void set({ close_to_tray })}>
-        <strong>Keep running when the window is closed</strong><small>The app stays in the system tray.</small></Switch>
+      <Check on={settings.autostart} disabled={busy} onChange={(autostart) => set({ autostart })} title="Run Nettle when you sign in (hidden in tray)"
+        text="Delivers alert notifications even when the main window is closed. The service counts traffic also without this app." />
+      <Check on={settings.close_to_tray} disabled={busy} onChange={(close_to_tray) => set({ close_to_tray })} title="Keep running when the window is closed"
+        text="The app stays in the system tray." />
     </>}
-    <Failure error={loadError ?? error} />
-  </section>;
+    <Failure error={error} />
+    <Check on={binaryUnits} onChange={(on) => setLook({ binaryUnits: on })} title="Binary units (MiB/KiB)"
+      text="Use 1024-based units (KiB, MiB, GiB) instead of decimal SI units (KB, MB, GB) used by ISPs." />
+  </>;
+}
+
+export function AppearanceSection() {
+  const [{ theme, accent, solid }, setLook] = useLook();
+  return <>
+    <h2>Appearance</h2>
+    <div className="mg-field"><small>Theme</small>
+      <Segments value={theme} onChange={(next) => setLook({ theme: next })} label="Theme"
+        options={[{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }, { value: "system", label: "System" }]} />
+    </div>
+    <div className="mg-field"><small>Accent Color</small>
+      <div className="st-accents" role="group" aria-label="Accent color">
+        {ACCENTS.map((a) => <button key={a.id} type="button" className="mg-button" aria-pressed={accent === a.id}
+          style={accent === a.id ? { borderColor: a.color, boxShadow: `0 0 0 1px ${a.color}` } : undefined} onClick={() => setLook({ accent: a.id })}>
+          <i style={{ background: a.color }} />{a.label}</button>)}
+      </div>
+    </div>
+    <Check on={solid} onChange={(on) => setLook({ solid: on })} title="Reduce transparency" text="Swap frosted glass surfaces for solid backgrounds." />
+  </>;
 }

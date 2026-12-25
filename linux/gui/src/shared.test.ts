@@ -2,10 +2,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { toCsv } from "./csv";
 import { formatAgo, formatBytes, formatRate } from "./format";
-import { addPoint, type LivePoint } from "./live";
+import { addPoint, fillTrail, type LivePoint } from "./live";
 import { answer } from "./sample/monitor";
 import { keepOrder, sortRows, type Column } from "./table";
-import { appBands, dayBars, hourBars, totalBands } from "./traffic/series";
+import { dayBars, hourBars, totalBands } from "./traffic/series";
 import type { Breakdown, Live } from "./types";
 
 vi.hoisted(() => { globalThis.location ??= { search: "" } as Location; });
@@ -49,12 +49,10 @@ describe("speeds in memory", () => {
     const [down] = totalBands(record([tick(100), tick(101), tick(200)]), 300);
     expect(down.points.map((p) => p[1])).toEqual([10, 10, null, 10]);
   });
-  it("adds the bands of apps up to the total", () => {
-    const apps = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`/bin/app${i}`, i + 1]));
-    const bands = appBands(record([tick(100, apps), tick(101, apps)]), 300, "down");
-    expect(bands.map((b) => b.name)).toEqual(["app7", "app6", "app5", "app4", "app3", "Others"]);
-    expect(bands.reduce((sum, b) => sum + (b.points[0][1] ?? 0), 0)).toBe(36);
-    expect(new Set(bands.map((b) => b.color)).size).toBe(6);
+  it("adds the seconds that only the service remembers", () => {
+    const trail = fillTrail(record([tick(104), tick(105)]), [101, 102, 103, 104, 106].map((ts) => tick(ts)));
+    expect(trail.map((p) => p.ts)).toEqual([101, 102, 103, 104, 105]);
+    expect(fillTrail(trail, [])).toBe(trail);
   });
 });
 
@@ -70,7 +68,7 @@ it("fills hours and days without traffic", () => {
 });
 
 it("has sample data for every request of these views", () => {
-  for (const cmd of ["status", "live", "flows", "ports", "apps", "metrics"]) expect(answer(cmd, {}), cmd).toBeDefined();
+  for (const cmd of ["status", "live", "flows", "ports", "apps", "metrics", "recent", "history"]) expect(answer(cmd, {}), cmd).toBeDefined();
   for (const by of ["hour", "day", "host", "country", "network", "port", "service", "user"]) {
     expect((answer("breakdown", { by, app: null, days: 7 }) as Breakdown).rows.length, by).toBeGreaterThan(0);
   }

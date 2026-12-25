@@ -130,7 +130,7 @@ jobs:
           deb=$(ls src-tauri/target/release/bundle/deb/*.deb)
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
-          for line in "Package: nettle-monitor-gui" "Recommends: nettle-monitor" "Architecture: ${{ matrix.arch }}"; do
+          for line in "Package: nettle-monitor-gui" "Recommends: nettle-monitor, openssh-client" "Architecture: ${{ matrix.arch }}"; do
             dpkg-deb --field "$deb" | grep -qx "$line" || { echo "::error::The .deb has no line \"$line\""; exit 1; }
           done
           for library in libwebkit2gtk-4.1-0 libgtk-3-0 appindicator3-1; do
@@ -166,7 +166,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        include:
+          - { os: ubuntu-22.04, arch: amd64 }
+          - { os: ubuntu-24.04, arch: amd64 }
+          - { os: ubuntu-22.04-arm, arch: arm64 }
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -174,14 +177,14 @@ jobs:
       - name: Download the .deb
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: nettle-gui-deb-amd64
+          name: nettle-gui-deb-${{ matrix.arch }}
           path: ${{ runner.temp }}/deb
 
       - name: Install the .deb
         run: |
           sudo apt-get update -q
           bash src-tauri/ci/step.sh "sudo apt-get install -y -q --no-install-recommends '$RUNNER_TEMP'/deb/*.deb"
-          sudo apt-get install -y -q --no-install-recommends xvfb xauth openbox wmctrl imagemagick dbus dbus-x11 python3 desktop-file-utils appstream fonts-dejavu-core
+          sudo apt-get install -y -q --no-install-recommends xvfb xauth openbox wmctrl xdotool iproute2 imagemagick dbus dbus-x11 python3 desktop-file-utils appstream fonts-dejavu-core
 
       - name: Desktop file and metadata
         run: |

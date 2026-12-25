@@ -3,8 +3,9 @@
 import { useMemo, type ReactNode } from "react";
 import { CsvButtons } from "../csv";
 import { formatBytes, formatRate } from "../format";
+import { nameHints } from "../names";
 import { Table, type Column } from "../table";
-import { AppMark, Empty, Flag } from "../ui";
+import { AppMark, Empty, Flag, LabelLine } from "../ui";
 
 export interface GroupRow {
   key: string; label: string; detail?: string; country?: string | null; app?: boolean;
@@ -25,6 +26,7 @@ export function GroupTable({ title, name, rows, live, selected, onOpen, search, 
   const shown = useMemo(() => (wanted
     ? rows.filter((r) => `${r.label}\n${r.detail ?? ""}\n${r.key}`.toLowerCase().includes(wanted)) : rows), [rows, wanted]);
   const most = useMemo(() => rows.reduce((max, r) => Math.max(max, total(r)), 1), [rows]);
+  const hints = useMemo(() => nameHints(rows.filter((r) => r.app).map((r) => ({ name: r.label, exe_path: r.key }))), [rows]);
   const hasCount = rows.some((r) => r.count !== undefined);
   const hasToday = rows.some((r) => r.today !== undefined);
 
@@ -33,7 +35,7 @@ export function GroupTable({ title, name, rows, live, selected, onOpen, search, 
     const all: Array<Column<GroupRow> | false> = [
       { id: "label", label: title, sort: (r) => r.label, title: (r) => (r.detail ? `${r.label}\n${r.detail}` : r.label), cell: (r) => (
         <span className="nt-name">
-          {r.app && <AppMark name={r.label} />}<Flag code={r.country} /><span>{r.label}</span>{r.detail && !r.app && <small>{r.detail}</small>}
+          {r.app && <AppMark name={r.label} exePath={r.key} />}<Flag code={r.country} /><LabelLine text={r.label} second={r.app ? hints.get(r.key) : r.detail} />
         </span>) },
       hasCount && { id: "count", label: "Connections", width: "104px", right: true, from: 560, sort: (r) => r.count ?? 0, cell: (r) => r.count ?? "" },
       { id: "down", label: "Down", width: "92px", right: true, sort: (r) => r.down, cell: (r) => show(r.down) },
@@ -46,7 +48,7 @@ export function GroupTable({ title, name, rows, live, selected, onOpen, search, 
       hasToday && { id: "today", label: "Today", width: "92px", right: true, from: 640, sort: (r) => r.today ?? 0, cell: (r) => formatBytes(r.today ?? 0) },
     ];
     return all.filter((c) => c !== false);
-  }, [title, live, most, hasCount, hasToday]);
+  }, [title, live, most, hints, hasCount, hasToday]);
 
   const unit = live ? "bytes per second" : "bytes";
   return (
