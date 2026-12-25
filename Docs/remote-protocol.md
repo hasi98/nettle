@@ -1,8 +1,8 @@
 # Remote protocol 1
 
-The same requests work for a Linux server and a Windows PC. Only the transport differs.
+The same requests work for a Linux server and a desktop PC with Windows or Linux. Only the transport differs.
 
-| | Linux server | Windows PC |
+| | Linux server | Desktop PC |
 | --- | --- | --- |
 | Transport | `ssh host nettle bridge`, one JSON message per line | iroh QUIC, ALPN `nettle/remote/1`, one stream per request |
 | Who may connect | SSH login that is root or in the `nettle` group | Paired PCs only |
@@ -24,7 +24,7 @@ Then each line is a request with an `id`, answered with the same `id`:
 {"id":7,"error":"No app matches \"x\"."}
 ```
 
-A Windows PC gives the same greeting fields as the answer to `{"cmd":"hello"}`. Over QUIC a stream carries one request object and one reply (`{"ok":...}` or `{"error":"..."}`), both ended by closing that side of the stream. Messages are limited to 64 KiB for requests and 4 MiB for replies.
+A desktop PC gives the same greeting fields as the answer to `{"cmd":"hello"}`. `os` is `windows` or `linux`. Over QUIC a stream carries one request object and one reply (`{"ok":...}` or `{"error":"..."}`), both ended by closing that side of the stream. Messages are limited to 64 KiB for requests and 4 MiB for replies.
 
 ## Requests
 
@@ -39,8 +39,8 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"connections","app":null,"limit":200}` | `connections: [{app, proto, remote_addr, remote_port, domain, domain_source, country, organization, service, first_seen, last_seen, bytes_down, bytes_up}]` | |
 | `{"cmd":"rules"}` | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` | |
 | `{"cmd":"limits"}` | `limits: [{app, exe_path, download_bps, upload_bps}], error` | |
-| `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Windows only | |
-| `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. Windows only | |
+| `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Desktop PCs only | |
+| `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. Desktop PCs only. `available` is false on Linux | |
 | `{"cmd":"lock_challenge"}` | `service, nonce, key, signature`. Windows only | |
 | `{"cmd":"lock_request"}` | `{}`. Asks the user there to let this PC manage the lock. Windows only | yes |
 | `{"cmd":"signed","command":TEXT,"nonce":HEX,"signature":HEX}` | the answer of the command. Windows only | yes |
@@ -53,11 +53,13 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 
 ## A locked Windows PC
 
+Nettle for Linux cannot be locked. It answers `lock` with `"available":false` and refuses the other lock requests with an error.
+
 A locked PC answers changes with the error `Nettle is locked on this PC.` The PC that manages it then asks for a `lock_challenge`, checks it against the service key it saw first, and sends the change again as `signed`. `command` is the JSON text of the change. The Ed25519 signature uses the endpoint key of the managing PC and covers the service key, the nonce and the command. A nonce works once.
 
 Two commands only work signed: `{"cmd":"lock_passcode","sealed":{…}}`, where the passcode is encrypted for the service or `sealed` is null, and `{"cmd":"lock_off"}`.
 
-## Pairing two Windows PCs
+## Pairing two desktop PCs
 
 ALPN `nettle/pair/1`. The controlled PC shows an 8-digit code that works once, for 10 minutes, and stops after 5 wrong tries.
 

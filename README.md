@@ -54,7 +54,7 @@ Nettle runs on Windows 10 and 11 (64-bit, x64).
 
 ## New in 1.2
 
-- **Remote tab.** See your other computers in one window, and block apps or set speed limits there if you are allowed to. Linux servers connect over SSH with your own key. Windows PCs on the same network pair with an 8-digit code. Remote control of your PC is off until you turn it on. [How it works](Docs/remote.md)
+- **Remote tab.** See your other computers in one window, and block apps or set speed limits there if you are allowed to. Linux servers connect over SSH with your own key. Desktop PCs on the same network, with Windows or Linux, pair with an 8-digit code. Remote control of your PC is off until you turn it on. [How it works](Docs/remote.md)
 - **Lock.** Stop the person using a PC from changing its blocks, speed limits and settings. [More below](#lock)
 - **Firewall presets.** Block Windows tools that malware often misuses, with one click. You can also compare your Windows Firewall settings with the public DISA STIG. [More below](#firewall-presets-and-check)
 - **Connections in plain words.** Instead of bare numbers, you see "Amazon server" or "Local device discovery", and "Web (encrypted)" for port 443. The address and port stay visible next to them.
@@ -94,7 +94,7 @@ Before you rely on it:
 
 ## Nettle for Linux
 
-Nettle for Linux has a background service, the `nettle` command for the terminal, and a desktop app. It shows traffic by app, service, container and user, and can block and limit apps too. The service is also what the Remote tab connects to on a Linux server.
+Nettle for Linux has a background service, the `nettle` command for the terminal, and a desktop app. It shows traffic by app, service, container and user, and can block and limit apps too. The service is also what the Remote tab connects to on a Linux server. To pair a Linux PC with the 8-digit code, it needs version 0.2 with the desktop app.
 
 **Version 0.2.0 is in testing and not released yet.** You can follow the work, read the guide and build it yourself in the [`linux-cli` branch](https://github.com/hasi98/nettle/tree/linux-cli/linux).
 

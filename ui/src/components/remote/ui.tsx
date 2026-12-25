@@ -15,7 +15,9 @@ export function Icon({ path, size = 15 }: { path: string; size?: number }) {
   );
 }
 
-export function OsMark({ os }: { os: RemoteHello["os"] }) {
+/** `os` is null while it is not known what the computer runs. */
+export function OsMark({ os }: { os: RemoteHello["os"] | null }) {
+  if (!os) return <i className="rm-os"><Icon path="M4 5h16v11H4zM9 20h6M12 16v4" /></i>;
   return (
     <i className="rm-os" title={os === "linux" ? "Linux" : "Windows"}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" role="img" aria-label={os === "linux" ? "Linux" : "Windows"}>

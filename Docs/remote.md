@@ -2,7 +2,7 @@
 
 The **Remote** tab shows other computers running Nettle: live speeds, apps, connections and history. If you are allowed to, you can also block apps and set speed limits there.
 
-There is no Nettle account and no Nettle server in between. Linux servers are reached through SSH. Windows PCs talk to each other directly on the same network. Controlling a home PC over the internet is planned.
+There is no Nettle account and no Nettle server in between. Linux servers are reached through SSH. Desktop PCs, with Windows or Linux, talk to each other directly on the same network. Controlling a home PC over the internet is planned.
 
 ## Linux server
 
@@ -25,17 +25,19 @@ The server needs no extra open port. Nettle runs `nettle bridge` through Windows
 
 To hand out a key that can only look, see [Use it from the Windows app](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md#use-it-from-the-windows-app).
 
-## Windows PC on the same network
+## Desktop PC on the same network
 
-Both PCs need Nettle 1.2 or newer.
+Windows and Linux PCs can pair with each other. A Windows PC needs Nettle 1.2 or newer. A Linux PC needs Nettle 0.2 or newer with its [desktop app](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md).
 
 1. On the PC you want to control, open **Remote**, then **This PC**. Turn on **Allow remote control of this PC** and choose **Show code**.
-2. On your own PC, choose **Add computer**, then **Windows PC**. Pick the other PC and type the code.
+2. On your own PC, choose **Add computer**, then **Desktop PC**. Pick the other PC and type the code.
 3. The other PC asks its user: **View only**, **Allow changes** or **Refuse**.
+
+If a firewall is on, on a Linux PC, **Remote > This PC** there shows the command that lets Nettle through. Nettle for Linux does not change the firewall itself.
 
 Remote control works while Nettle is open or in the tray on both PCs. You can change or remove a paired PC at any time under **This PC**; it takes effect at once.
 
-To stop the person at the other PC from undoing your changes, [lock it](lock.md).
+To stop the person at another Windows PC from undoing your changes, [lock it](lock.md). A Linux PC cannot be locked.
 
 ## What the other side can do
 
@@ -52,7 +54,7 @@ Only allow people you trust: the list of contacted sites is private information.
 
 | Problem | What to do |
 | --- | --- |
-| The other PC is not in the list | Both PCs must be on the same network, with Nettle running. Guest Wi-Fi often separates devices. |
+| The other PC is not in the list | Both PCs must be on the same network, with Nettle running. Guest Wi-Fi often separates devices. On a Linux PC, its firewall (ufw, for example) can be in the way: **Remote > This PC** there shows what to run. |
 | "Windows treats this network as public" | If it is your own network, set it to **Private** in Windows network settings. Nettle does not open itself on public networks. |
 | The server does not accept your key | Try `ssh USER@ADDRESS` in PowerShell first. If that asks for a password, set up an SSH key. |
 | Windows lets other users read the key file | SSH ignores such keys. Run the `icacls` command that Nettle shows. |
@@ -61,8 +63,8 @@ Only allow people you trust: the list of contacted sites is private information.
 
 ## Technical details
 
-- **Encryption:** SSH for Linux servers. Between Windows PCs, [iroh](https://github.com/n0-computer/iroh) (QUIC with TLS 1.3), with a key pair for each PC. Relays and iroh's public servers are switched off.
+- **Encryption:** SSH for Linux servers. Between desktop PCs, [iroh](https://github.com/n0-computer/iroh) (QUIC with TLS 1.3), with a key pair for each PC. Relays and iroh's public servers are switched off.
 - **Pairing:** the code is checked with SPAKE2, so someone listening on the network cannot work it out. It works once, for 10 minutes, and stops after 5 wrong tries.
-- **Network:** when remote control of this PC is on, Nettle listens on one UDP port and announces the PC's name with multicast DNS. The Nettle service adds one Windows Firewall rule, `Nettle remote control`: only for Nettle, only from the local subnet, only on private and work networks. It is removed when you turn remote control off or uninstall Nettle.
-- **Files:** `%APPDATA%\Nettle\remote.json` holds saved computers, paired PCs and this PC's key, which Windows encrypts for your user account. `%APPDATA%\Nettle\known_hosts` holds the servers you trusted. `%APPDATA%\Nettle\remote-icons` keeps app icons of paired PCs until you remove the PC. They come from that PC, never from the internet.
+- **Network on Windows:** when remote control of this PC is on, Nettle listens on one UDP port and announces the PC's name with multicast DNS. The Nettle service adds one Windows Firewall rule, `Nettle remote control`: only for Nettle, only from the local subnet, only on private and work networks. It is removed when you turn remote control off or uninstall Nettle.
+- **Files on Windows:** `%APPDATA%\Nettle\remote.json` holds saved computers, paired PCs and this PC's key, which Windows encrypts for your user account. `%APPDATA%\Nettle\known_hosts` holds the servers you trusted. `%APPDATA%\Nettle\remote-icons` keeps app icons of paired PCs until you remove the PC. They come from that PC, never from the internet.
 - **Messages:** see [the protocol](remote-protocol.md).

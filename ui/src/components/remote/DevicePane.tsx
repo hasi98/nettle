@@ -92,7 +92,9 @@ function Connected({ device, hello, live, trail, paused }: {
   const show = <T,>(set: (value: T) => void) => (value: T) => { set(value); setLoadError(""); };
 
   useTable({ name: `${id} status`, on: !paused, again: changes, load: () => remote.status(id), done: setTotals, failed });
-  // An older Nettle has no lock and answers with an error.
+  // A server sends no icons.
+  const iconsFrom = device.kind === "pc" ? id : null;
+  // Only a Windows PC can be locked. An older Nettle has no lock and answers with an error.
   const canLock = device.kind === "pc" && hello.os === "windows" && hello.can_control;
   useTable({ name: `${id} lock`, on: !paused && canLock, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
   useTable({ name: `${id} apps`, on: !paused && tab === "apps", again: changes, load: () => loadApps(id), done: show(setApps), failed });
@@ -159,10 +161,10 @@ function Connected({ device, hello, live, trail, paused }: {
         <button type="button" aria-label="Close message" onClick={() => setNotice(null)}>✕</button></p>}
     </div>
     <div role="tabpanel" aria-label={tab} className="rm-panel">
-      {tab === "apps" && <AppsPanel id={id} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy}
+      {tab === "apps" && <AppsPanel iconsFrom={iconsFrom} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy}
         onBlock={app => setOpen({ kind: "block", app })} onLimit={app => setOpen({ kind: "limit", app })} onUnblock={app => void unblock(app)} />}
       {tab === "connections" && <ConnectionsPanel rows={connections} search={search} />}
-      {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={hello.os === "windows" ? id : null} />}
+      {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={iconsFrom} />}
     </div>
     {tab === "apps" && canChange && (blocked + limited > 0 || canLock) && (
       <footer className="rm-foot">

@@ -5,7 +5,8 @@ import { remote } from "../../remoteApi";
 import type { HostStatus, RemoteAccess, RemoteController } from "../../remoteTypes";
 import { formatDateTime } from "../../utils/format";
 import { countdown, formatCode, plain, seenText, shortDate } from "./logic";
-import { Confirm, Icon, OsMark, Switch } from "./ui";
+import { knownOs } from "./systems";
+import { Confirm, OsMark, Switch } from "./ui";
 import { showHost, useHost } from "./useRemote";
 
 const nameOf = (controller: { name: string }) => plain(controller.name) || "Unnamed computer";
@@ -18,7 +19,7 @@ export function ThisPc() {
   return (
     <section className="rm-main" aria-label="This PC">
       <header className="rm-head">
-        <i className="rm-os"><Icon path="M4 5h16v11H4zM9 20h6M12 16v4" /></i>
+        <OsMark os={null} />
         <div className="rm-names"><h2>This PC</h2><small title={plain(host?.name ?? "")}>{host ? `Other PCs see it as ${plain(host.name)}` : "Loading…"}</small></div>
       </header>
       <div className="rm-scroll rm-this-page">
@@ -75,7 +76,7 @@ function Code({ host: { pairing, name }, busy, run }: { host: HostStatus; busy: 
           ? <button type="button" className="rm-btn rm-primary" disabled={busy} onClick={show}>Show new code</button>
           : <button type="button" className="rm-btn" disabled={busy} onClick={() => void run(remote.hostStopPairing)}>Stop</button>}
       </div>
-      <p>On the other PC, open <b>Nettle &gt; Remote &gt; Add computer &gt; Windows PC</b>, choose <b>{plain(name)}</b> and type this code. Then come back here to allow it.</p>
+      <p>On the other PC, open <b>Nettle &gt; Remote &gt; Add computer</b> and choose <b>Desktop PC</b> or <b>Windows PC</b>. Then choose <b>{plain(name)}</b> and type this code. Then come back here to allow it.</p>
     </div>
   );
 }
@@ -93,7 +94,7 @@ function Paired({ host, busy, run, onForget }: { host: HostStatus; busy: boolean
       <tbody>
         {host.controllers.map(c => (
           <tr key={c.id}>
-            <td><div className="rm-app"><OsMark os="windows" />
+            <td><div className="rm-app"><OsMark os={knownOs(c.id)} />
               <span className="rm-names"><strong title={nameOf(c)}>{nameOf(c)}</strong><small title={formatDateTime(c.paired_at)}>Added {shortDate(c.paired_at, now)}</small></span></div></td>
             <td title={c.last_seen ? formatDateTime(c.last_seen) : undefined}>
               {c.connected ? <span className="rm-state" data-state="connected">Connected now</span> : c.last_seen ? seenText(c.last_seen, now) : "Never"}

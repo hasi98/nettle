@@ -5,6 +5,7 @@ import { remote } from "../../remoteApi";
 import type { FoundPc, RemoteDevice, RemoteKind, ServerInput } from "../../remoteTypes";
 import { CODE_LENGTH, codeDigits, formatCode, plain, readServerFields, serverFields, toRemoteError, type ServerFields } from "./logic";
 import { startPoll } from "./poll";
+import { knownOs } from "./systems";
 import { Choice, Dialog, OsMark, Switch, useAction } from "./ui";
 
 const LOOK_MS = 3000;
@@ -22,7 +23,7 @@ export function AddComputer({ first, onClose, onAdded }: {
     <Dialog title="Add computer" onClose={onClose}>
       {!waiting && <Choice<RemoteKind> look="cards" label="What do you want to add?" value={kind} onChange={setKind} options={[
         { id: "server", label: <><OsMark os="linux" /><span className="rm-names"><strong>Linux server</strong><small>Uses your SSH key</small></span></> },
-        { id: "pc", label: <><OsMark os="windows" /><span className="rm-names"><strong>Windows PC</strong><small>On the same network</small></span></> },
+        { id: "pc", label: <><OsMark os={null} /><span className="rm-names"><strong>Desktop PC</strong><small>Windows or Linux, on the same network</small></span></> },
       ]} />}
       {kind === "server" && <ServerForm server={null} saveLabel="Add server" onClose={onClose}
         save={remote.addServer} onSaved={device => onAdded(device, true)} />}
@@ -141,14 +142,15 @@ function PairForm({ onWaiting, onClose, onAdded }: {
           <p>Choose that PC:</p>
           {pcs.length > 0 && <Choice look="list" label="PCs on this network" value={pc?.endpoint_id ?? null}
             onChange={id => { setPc(pcs.find(p => p.endpoint_id === id) ?? null); setError(""); }}
-            options={pcs.map(p => ({ id: p.endpoint_id, label: <><OsMark os="windows" /><span title={plain(p.name)}>{plain(p.name)}</span>{twin(p) && <small>{plain(p.endpoint_id).slice(0, 6)}</small>}</> }))} />}
+            options={pcs.map(p => ({ id: p.endpoint_id, label: <><OsMark os={knownOs(p.endpoint_id)} /><span title={plain(p.name)}>{plain(p.name)}</span>{twin(p) && <small>{plain(p.endpoint_id).slice(0, 6)}</small>}</> }))} />}
           {!pcs.length && <p className="rm-looking" role="status"><i className="rm-spinner" aria-hidden="true" />Looking for PCs on this network…</p>}
           {searchError && <p role="alert" className="rm-error">{searchError}</p>}
           {!pcs.length && slow && <div className="rm-hints"><b>Nothing found yet. Check that:</b><ul>
             <li>both PCs use the same Wi-Fi or network</li>
             <li>Nettle is open on both PCs</li>
-            <li>the network is set to Private in Windows Settings, on both PCs</li>
+            <li>on a Windows PC, also this one, the network is set to Private in Windows Settings</li>
             <li>you chose Allow if Windows Firewall asked about Nettle</li>
+            <li>on a Linux PC, its firewall (ufw, for example) lets Nettle through. <b>Remote &gt; This PC</b> there shows the command</li>
           </ul></div>}
         </li>
         <li><label htmlFor="rm-code">Type the code that PC shows:</label><CodeInput value={code} onChange={text => { setCode(text); setError(""); }} /></li>

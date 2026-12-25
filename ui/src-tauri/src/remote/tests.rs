@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::time::{sleep, timeout, Instant};
 
 use super::answers::{answer, Greeter, Service};
-use super::net::{PcLink, REMOTE_ALPN};
+use super::net::{bind, PcLink, REMOTE_ALPN};
 use super::store::Device;
 use super::*;
 use crate::service_client::{AppSummary, AppUsageSeries, ConnectionRow, FwRuleRow, ServiceStatus, SpeedLimit, SpeedLimitsResponse, UsagePoint, UsageResponse};
@@ -343,6 +343,59 @@ async fn pairs_with_the_right_code_and_obeys_the_access_at_once() {
     let states: Vec<_> = lock(&viewer.events).iter().filter(|e| e.0 == "nettle:remote-state").map(|e| e.1["status"]["state"].clone()).collect();
     assert_eq!(states, ["connecting", "connected", "error", "connecting", "error"]);
     assert!(lock(&host.events).iter().any(|e| e.0 == "nettle:remote-host" && e.1["request"]["name"] == "viewer"));
+}
+
+/// Nettle for Linux as a paired PC sees it: the same protocol, no lock, and not every app has an icon.
+#[tokio::test]
+async fn a_linux_pc_connects_reconnects_and_cannot_be_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let viewer = pc(dir.path(), "viewer", Duration::ZERO);
+    viewer.start().await;
+    let linux = bind(iroh::SecretKey::from_bytes(&[7; 32]), 0, true).await.unwrap();
+    let id = linux.id().to_string();
+    let device = Device {
+        id: id.clone(), kind: Kind::Pc, name: "Loft".into(), pc_name: String::new(), added_at: 0, server: None, addresses: linux.bound_sockets(), lock_service: None,
+    };
+    viewer.remote.store.update(|d| { d.devices.push(device); Ok(()) }).unwrap();
+    let connections = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Some(incoming) = linux.accept().await {
+            let conn = incoming.await.unwrap();
+            lock(&seen).push(conn.clone());
+            tokio::spawn(async move {
+                while let Ok((mut tx, mut rx)) = conn.accept_bi().await {
+                    let request: Value = serde_json::from_slice(&rx.read_to_end(MAX_REQUEST).await.unwrap()).unwrap();
+                    let reply = match request["cmd"].as_str().unwrap() {
+                        "hello" => json!({ "ok": { "nettle_bridge": 1, "version": "0.2.0", "os": "linux", "name": "loft-linux", "can_control": true } }),
+                        "icon" => json!({ "ok": { "png": null } }),
+                        "lock" => json!({ "ok": { "available": false, "locked": false, "owner": null } }),
+                        "block" => json!({ "ok": { "app": "curl" } }),
+                        _ => json!({ "error": "Nettle for Linux cannot be locked." }),
+                    };
+                    tx.write_all(reply.to_string().as_bytes()).await.unwrap();
+                    tx.finish().unwrap();
+                }
+            });
+        }
+    });
+
+    let is_connected = || matches!(viewer.state(&id), RemoteState::Connected { hello } if hello.os == Os::Linux && hello.version == "0.2.0");
+    viewer.remote.connect(&id).unwrap();
+    eventually("connecting", is_connected).await;
+    assert_eq!(viewer.remote.list()[0].address, "loft-linux");
+    assert_eq!(viewer.remote.icon(&id, "/usr/bin/curl").await.unwrap(), json!({ "png": null }));
+    assert_eq!(viewer.remote.request(&id, &json!({ "cmd": "block", "app": "/usr/bin/curl" })).await.unwrap()["app"], "curl");
+    let status = viewer.remote.lock_status(&id).await.unwrap();
+    assert!(status["available"] == false && status["mine"] == false);
+    for refused in [viewer.remote.lock_request(&id).await, viewer.remote.lock_passcode(&id, None).await, viewer.remote.lock_off(&id).await] {
+        assert_eq!(refused.unwrap_err(), other("Nettle for Linux cannot be locked."));
+    }
+    // The refusals leave the connection alone.
+    assert!(is_connected() && lock(&connections).len() == 1);
+
+    lock(&connections)[0].close(99u32.into(), b"");
+    eventually("connecting again", || lock(&connections).len() == 2 && is_connected()).await;
 }
 
 #[tokio::test]

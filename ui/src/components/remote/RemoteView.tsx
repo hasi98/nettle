@@ -82,12 +82,12 @@ function Welcome({ onAdd, onThisPc }: { onAdd: (kind: RemoteKind) => void; onThi
   return (
     <div className="rm-welcome">
       <h2>See your other computers here</h2>
-      <p>Watch the traffic of a Linux server or another Windows PC. If that computer allows it, you can also block its apps and limit their speed.</p>
+      <p>Watch the traffic of a Linux server or another desktop PC. If that computer allows it, you can also block its apps and limit their speed.</p>
       <div className="rm-cards">
         <button type="button" onClick={() => onAdd("server")}><OsMark os="linux" />
           <span className="rm-names"><strong>Add a Linux server</strong><small>Uses your SSH key</small></span></button>
-        <button type="button" onClick={() => onAdd("pc")}><OsMark os="windows" />
-          <span className="rm-names"><strong>Add a Windows PC</strong><small>On the same network</small></span></button>
+        <button type="button" onClick={() => onAdd("pc")}><OsMark os={null} />
+          <span className="rm-names"><strong>Add a desktop PC</strong><small>Windows or Linux, on the same network</small></span></button>
       </div>
       <p>Want to see this PC from another one? <button type="button" className="rm-link" onClick={onThisPc}>Open This PC</button></p>
     </div>

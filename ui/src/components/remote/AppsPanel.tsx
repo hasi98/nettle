@@ -21,8 +21,9 @@ export function loadApps(id: string): Promise<AppsData> {
     .then(([apps, rules, { limits, error }]) => ({ apps, rules, limits, limitsError: error }));
 }
 
-export function AppsPanel({ id, data, live, os, canChange, search, busy, onBlock, onUnblock, onLimit }: {
-  id: string;
+export function AppsPanel({ iconsFrom, data, live, os, canChange, search, busy, onBlock, onUnblock, onLimit }: {
+  /** The PC to ask for icons, or null. */
+  iconsFrom: string | null;
   data: AppsData | null;
   live: RemoteLive | undefined;
   os: RemoteHello["os"];
@@ -76,7 +77,7 @@ export function AppsPanel({ id, data, live, os, canChange, search, busy, onBlock
             return (
               <tr key={app.path}>
                 <td>
-                  <div className="rm-app"><AppMark name={app.name} path={app.path} from={os === "windows" ? id : null} />
+                  <div className="rm-app"><AppMark name={app.name} path={app.path} from={iconsFrom} />
                     <span className="rm-names"><strong title={app.name}>{app.name}</strong>{path !== app.name && <small title={path}>{path}</small>}</span>
                   </div>
                 </td>

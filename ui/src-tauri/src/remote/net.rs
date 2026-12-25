@@ -113,7 +113,7 @@ impl Net {
     }
 }
 
-async fn bind(key: SecretKey, port: u16, loopback: bool) -> Result<Endpoint, String> {
+pub(super) async fn bind(key: SecretKey, port: u16, loopback: bool) -> Result<Endpoint, String> {
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(PARALLEL_REQUESTS.into())
         .max_concurrent_uni_streams(0u32.into())
@@ -253,7 +253,7 @@ impl Remote {
         let target = EndpointAddr::from_parts(peer, addresses.into_iter().map(TransportAddr::Ip));
         let conn = match timeout(CONNECT_TIME, endpoint.connect(target, alpn)).await {
             Ok(Ok(conn)) => conn,
-            _ => return Err(error(Code::Unreachable, format!("{name} did not answer. Check that it is on the same network, and that Nettle is open there with remote control turned on."))),
+            _ => return Err(error(Code::Unreachable, format!("{name} did not answer. Check that it is on the same network, and that Nettle is open there with remote control turned on. A firewall on that PC can also keep this one out."))),
         };
         Ok(Dialed { addresses: Net::addresses(&conn), conn, _in_use: in_use })
     }

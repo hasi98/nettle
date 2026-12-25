@@ -5,6 +5,7 @@ import { remote } from "../../remoteApi";
 import type { HostStatus, RemoteDevice, RemoteError, RemoteLive, RemoteState } from "../../remoteTypes";
 import { addPoint, toRemoteError, type TrailPoint } from "./logic";
 import { startPoll } from "./poll";
+import { rememberSystems } from "./systems";
 
 const LIVE_MS = 2000;
 const TABLE_MS = 10_000;
@@ -89,6 +90,8 @@ export function useDevices(paused: boolean) {
     setStatus(id, status);
     if (known.current && !known.current.some(d => d.id === id)) void load();
   }, () => void load()), [load, setStatus]);
+
+  useEffect(() => { if (devices) rememberSystems(devices); }, [devices]);
 
   const loaded = devices !== null;
   useEffect(() => {

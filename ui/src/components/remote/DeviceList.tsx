@@ -3,10 +3,12 @@
 import type { HostStatus, RemoteDevice, RemoteLive } from "../../remoteTypes";
 import { formatRate } from "../../utils/format";
 import { plain } from "./logic";
+import { knownOs } from "./systems";
 import { Icon, OsMark, StateDot } from "./ui";
 
+/** A PC says what it runs when it connects. Before the first time it is not known. */
 export const osOf = (device: RemoteDevice) =>
-  device.status.state === "connected" ? device.status.hello.os : device.kind === "server" ? "linux" as const : "windows" as const;
+  device.status.state === "connected" ? device.status.hello.os : device.kind === "server" ? "linux" as const : knownOs(device.id);
 
 export const nameOf = (device: RemoteDevice) => plain(device.name) || plain(device.address) || "Unnamed computer";
 
@@ -65,7 +67,7 @@ export function DeviceList({ devices, loading, rates, host, selected, thisPc, on
         {!devices.length && <li className="rm-none">{loading ? "Loading…" : "No computers yet."}</li>}
       </ul>
       <button type="button" className="rm-device rm-this" aria-current={thisPc || undefined} onClick={onThisPc}>
-        <i className="rm-os"><Icon path="M4 5h16v11H4zM9 20h6M12 16v4" /></i>
+        <OsMark os={null} />
         <span className="rm-names"><strong>This PC</strong><small>{hostSummary(host)}</small></span>
       </button>
     </aside>

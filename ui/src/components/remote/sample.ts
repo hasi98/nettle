@@ -2,8 +2,8 @@
 
 // Sample computers for the browser preview (`?preview`). Not part of production builds.
 //   ?preview&empty     no computers yet
-//   ?preview&nobody    no Windows PC is found on the network
-//   ?preview&icons     every Windows app has a (plain blue) icon
+//   ?preview&nobody    no other PC is found on the network
+//   ?preview&icons     every app of a PC has a (plain blue) icon
 //   ?preview&locked    this PC is locked, with &passcode (it is "secret1") or &managed by another PC
 //   ?preview&control   the Windows PC allows changes, so it can be locked
 //   ?preview&lockme    another PC asks to manage this one after 2 seconds
@@ -73,6 +73,23 @@ const windows: Computer = {
     ["Host Process for Windows Services", "time.example.org", "203.0.113.123", "DE", 123, "ntp"],
   ],
 };
+const desktop: Computer = {
+  hello: { version: "0.2.0", os: "linux", name: "loft-linux", can_control: true },
+  apps: [
+    { name: "Firefox", path: "/usr/lib/firefox/firefox", down: 2.3 * MB, up: 74 * KB, today: 3.9 * GB },
+    { name: "Thunderbird", path: "/usr/lib/thunderbird/thunderbird", down: 9 * KB, up: 4 * KB, today: 118 * MB },
+    { name: "Nextcloud", path: "/usr/bin/nextcloud", down: 24 * KB, up: 610 * KB, today: 1.7 * GB },
+    { name: "Transmission", path: "/usr/bin/transmission-gtk", down: 880 * KB, up: 120 * KB, today: 6.4 * GB },
+    { name: "NetworkManager", path: "/usr/sbin/NetworkManager", down: 200, up: 100, today: 320 * KB },
+    { name: "kernel", path: "kernel", down: 100, up: 200, today: 1.4 * MB },
+  ],
+  rules: [{ app_name: "Telemetry helper", exe_path: "/opt/example/telemetry-helper", direction: "out", action: "block", expires_at: null, enabled: true }],
+  limits: [{ app: "Transmission", exe_path: "/usr/bin/transmission-gtk", download_bps: 1 * MB, upload_bps: null }],
+  hosts: [
+    ["Firefox", "news.example.org", "203.0.113.5", "GB", 443, "https"], ["Nextcloud", "cloud.example.net", "198.51.100.33", "DE", 443, "https"],
+    ["Thunderbird", "imap.example.com", "192.0.2.25", "US", 993, "imaps"], ["Transmission", null, "203.0.113.140", "SE", 51413, "", "Example Telecom (Pvt) Ltd."],
+  ],
+};
 const small = (hello: Partial<RemoteHello>): Computer => ({
   ...linux, hello: { ...linux.hello, name: "server", ...hello }, apps: linux.apps.slice(3, 5), rules: [], limits: [], hosts: linux.hosts.slice(5, 7),
 });
@@ -86,9 +103,10 @@ const fromServer = (id: string, s: ServerInput): RemoteDevice =>
 let devices: RemoteDevice[] = options.has("empty") ? [] : [
   fromServer("web", server("Web server", "atlas.example.com", "admin")),
   { id: "study", kind: "pc", name: "Study PC", address: "STUDY-PC", added_at: now() - 86_400 * 12, server: null, status: { state: "disconnected" } },
+  { id: "loft", kind: "pc", name: "Loft PC", address: "loft-linux", added_at: now() - 86_400 * 3, server: null, status: { state: "disconnected" } },
   fromServer("vault", server("Backup server", "vault-backup.example.net", "backup", { port: 2222 })),
 ];
-const computers = new Map<string, Computer>([["web", linux], ["study", windows]]);
+const computers = new Map<string, Computer>([["web", linux], ["study", windows], ["loft", desktop]]);
 const trusted = new Set(["web"]);
 let host: HostStatus = {
   enabled: options.has("asking"), name: "DESK-PC", error: null, pairing: null, request: null, lock_request: null,
@@ -151,7 +169,7 @@ async function connect(id: string) {
   if (device.kind === "server" && !trusted.has(id)) {
     return setStatus(id, { state: "error", error: { code: "host_key_unknown", message: "Host key verification failed." } });
   }
-  const computer = computers.get(id) ?? small({ name: device.name, os: device.kind === "pc" ? "windows" : "linux", can_control: !device.server?.view_only });
+  const computer = computers.get(id) ?? small({ name: device.name, os: device.name === "KITCHEN-LAPTOP" ? "windows" : "linux", can_control: !device.server?.view_only });
   computers.set(id, computer);
   setStatus(id, { state: "connected", hello: computer.hello });
 }
@@ -269,7 +287,7 @@ async function run(command: string, args: Args): Promise<unknown> {
       ];
     case "remote_trust_host": trusted.add(id); return null;
     case "remote_find_pcs":
-      return options.has("nobody") || ++searches < 2 ? [] : [{ endpoint_id: "k1f3a9c2", name: "KITCHEN-LAPTOP" }, { endpoint_id: "l8d7e6b5", name: "LIVING-ROOM-PC" }];
+      return options.has("nobody") || ++searches < 2 ? [] : [{ endpoint_id: "k1f3a9c2", name: "KITCHEN-LAPTOP" }, { endpoint_id: "l8d7e6b5", name: "living-room" }];
     case "remote_pair": {
       if (args.code !== "12345678") {
         await later(700);

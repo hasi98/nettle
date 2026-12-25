@@ -1,16 +1,16 @@
-# Lock Nettle on a PC
+# Lock Nettle on a Windows PC
 
 With the lock on, everyone who uses the PC can still look at everything in Nettle. Blocks, speed limits and settings of the monitoring service can only be changed with permission. This is useful for a child's PC, or a PC that several people share.
 
 ## Before you start
 
-- Install Nettle 1.2 or newer with the installer. The portable version cannot be locked.
+- Install Nettle 1.2 or newer with the installer. The portable version and Nettle for Linux cannot be locked.
 - Give the person a **standard Windows account**. An administrator can always remove the lock, and Nettle warns you if the account in use is one. In Windows: **Settings > Accounts > Family & other users**.
 - You need the password of a Windows administrator on that PC, once.
 
 ## Lock another PC from your own
 
-1. [Pair the two PCs](remote.md#windows-pc-on-the-same-network). On the PC you want to lock, choose **Allow changes**.
+1. [Pair the two PCs](remote.md#desktop-pc-on-the-same-network). On the PC you want to lock, choose **Allow changes**.
 2. On your own PC, open **Remote**, select the other PC and choose **Lock changes…**.
 3. Choose how the lock opens on the other PC itself:
    - **Windows administrator:** someone enters the password of an administrator account.

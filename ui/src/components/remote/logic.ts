@@ -95,6 +95,7 @@ export function problemHelp(code: RemoteErrorCode, device: Pick<RemoteDevice, "k
           "it is turned on and uses the same network as this PC",
           "Nettle is open there, or in the tray",
           "remote control is on there, under Remote > This PC",
+          "if it runs Linux, its firewall lets Nettle through. Remote > This PC there shows how",
         ],
       };
     case "not_installed":
@@ -117,7 +118,7 @@ export function problemHelp(code: RemoteErrorCode, device: Pick<RemoteDevice, "k
         after: "Your history and rules stay. Then try again.",
       } : {
         title: "Nettle on that PC is too old",
-        text: "Open Nettle on that PC, go to Settings > Updates and install the newest version. Then try again.",
+        text: "Install the newest Nettle on that PC. On Windows, open Settings > Updates there. Then try again.",
       };
     case "not_running":
       return server ? {
@@ -128,7 +129,7 @@ export function problemHelp(code: RemoteErrorCode, device: Pick<RemoteDevice, "k
         after: "Then try again.",
       } : {
         title: "Nettle is not monitoring on that PC",
-        text: "Open Nettle on that PC and press Start monitoring at the top. Then try again.",
+        text: "On Windows, open Nettle on that PC and press Start monitoring at the top. On Linux, start the nettled service there. Then try again.",
       };
     case "no_permission":
       return server ? {
@@ -344,7 +345,7 @@ export function keepOrder(rows: AppRow[], order: string[]): AppRow[] {
   return [...rows].sort((a, b) => (place.get(a.path) ?? order.length) - (place.get(b.path) ?? order.length));
 }
 
-// Programs `nettled` refuses to block or limit, because the server could become unreachable.
+// Programs `nettled` refuses to block or limit, because the computer could become unreachable.
 const LINUX_PROTECTED = new Set([
   "nettle", "nettled", "sshd", "sshd-session", "sshd-auth", "dropbear", "systemd", "systemd-networkd",
   "systemd-resolved", "NetworkManager", "wpa_supplicant", "iwd", "dhclient", "dhcpcd",
@@ -355,7 +356,7 @@ export function changeRefusal(path: string, os: RemoteHello["os"]): string | nul
   if (isUnidentifiedPath(path)) return "Nettle does not know which program this is.";
   if (os === "windows") return getBlockRefusal(path);
   if (path === "kernel") return "This is traffic of the system itself.";
-  return LINUX_PROTECTED.has(path.split("/").pop() ?? "") ? "Protected, so that the server stays reachable." : null;
+  return LINUX_PROTECTED.has(path.split("/").pop() ?? "") ? "Protected, so that the computer stays reachable." : null;
 }
 
 export function blockedDirections(block: BlockState): string {

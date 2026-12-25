@@ -199,6 +199,11 @@ describe("app list", () => {
     expect(changeRefusal("kernel", "linux")).toBeTruthy();
     expect(changeRefusal("/usr/bin/curl", "linux")).toBeNull();
     expect(changeRefusal("C:\\Apps\\tool.exe", "windows")).toBeNull();
+    // Each system by its own rules, also when both have a program of that name.
+    expect(changeRefusal("/opt/tools/services.exe", "linux")).toBeNull();
+    expect(changeRefusal("C:\\Windows\\System32\\services.exe", "windows")).toBeTruthy();
+    expect(changeRefusal("C:\\Windows\\System32\\OpenSSH\\sshd", "windows")).toBeNull();
+    for (const path of ["", "unknown:pid:1", "exited:pid:2"]) expect(changeRefusal(path, "linux")).toBeTruthy();
   });
 });
 
