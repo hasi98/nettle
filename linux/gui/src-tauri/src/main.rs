@@ -6,6 +6,7 @@
 mod alerts;
 mod client;
 mod icons;
+mod lock;
 mod remote;
 mod report;
 mod save;
@@ -26,12 +27,13 @@ use settings::Settings;
 use single::Start;
 
 #[tauri::command]
-async fn request(request: Value) -> Result<Value, String> {
-    // A thread for each request, so a slow history does not hold up the live speeds.
-    tauri::async_runtime::spawn_blocking(move || client::ask(&request))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+async fn request(app: AppHandle, request: Value) -> Result<Value, String> {
+    let answer = client::ask_aside(request).await;
+    if matches!(&answer, Err(client::Failure::Refused(why)) if why == remote::LOCKED) {
+        // The window whose button was refused asks for permission. There is only one here.
+        let _ = app.emit("nettle:locked", "main");
+    }
+    answer.map_err(|e| e.to_string())
 }
 
 /// Shows the window, on another view if one is given.
@@ -120,6 +122,13 @@ fn main() {
             remote::commands::remote_lock_request,
             remote::commands::remote_lock_passcode,
             remote::commands::remote_lock_off,
+            lock::lock_status,
+            lock::lock_open,
+            lock::lock_close,
+            lock::lock_remove,
+            lock::lock_set_passcode,
+            lock::lock_as_admin,
+            lock::lock_answer,
         ])
         .setup(move |app| {
             let app = app.handle();

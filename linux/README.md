@@ -32,7 +32,7 @@ sudo ./install.sh
 sudo usermod -aG nettle USER    # then log in again
 ```
 
-Members can see the traffic of every user, and can block any app. Do not add people who should not.
+Members can see the traffic of every user, and can block any app. Do not add people who should not. With the [lock](#lock), members can only look.
 
 ## What is using my network right now?
 
@@ -118,7 +118,7 @@ nettle usage firefox --by host --days 7
 | 7 days | Traffic per minute |
 | 30 days | Hosts, countries, networks and ports |
 | 90 days | Alerts |
-| 180 days | Changes to blocks and limits |
+| 180 days | Changes to blocks, limits and the lock |
 | 1 year | Traffic per hour, and per service and user |
 | Always | Daily totals per app |
 
@@ -137,6 +137,32 @@ nettle panic                            # remove every block and limit
 APP is a path, a name, or part of a name. If it fits several programs, nothing happens and Nettle lists their paths. This is normal for `apt`, which downloads with several small programs, and for a program that is installed twice. Blocks and limits return after a restart. They end when the service stops, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited. SSH, systemd and network managers are refused, so you cannot lock yourself out that way.
 
 A rule applies to a program file. Blocking `python3` blocks every Python script. Use a normal firewall for rules about ports and addresses; Nettle does not replace one.
+
+## Lock
+
+With the lock on, members of the `nettle` group can still look at everything, but blocks, limits and settings can only be changed with permission. This is useful for a child's computer, or one that several people share.
+
+```bash
+sudo nettle lock on --passcode          # asks for a passcode that opens the lock
+sudo nettle lock on                     # only sudo opens it
+nettle lock                             # is it on?
+nettle lock open                        # allow changes for 10 minutes; close ends it sooner
+nettle lock passcode                    # change the passcode
+sudo nettle lock off
+```
+
+**Give the person an account that cannot use sudo.** An administrator can always change everything and remove the lock. `nettle lock on` names members of the group who can use sudo.
+
+- `sudo nettle ...` always works, also while the lock is closed and when the passcode is forgotten.
+- After 5 wrong passcodes there is a wait of 1 minute, which doubles with each further one, up to an hour.
+- A restart of the service or the computer closes an open lock.
+- `nettle log` tells who opened or changed the lock.
+- The desktop app has the same under **Settings > Lock**. Another PC with Nettle can manage the lock from its **Remote** page. Its changes are signed, so the person at this computer cannot forge them.
+- If the lock can no longer be read, it counts as on. `sudo nettle lock off` removes it.
+
+What it does not do: a block applies to one program file, so another program, or a copy in another folder, is not blocked. The lock does not stop someone who knows an administrator's password or can start the computer from a USB stick. With a passcode, whoever watches it being typed knows it.
+
+In a script, the passcode is read from standard input, one per line. It is never an option, because other users could see it there. `--grant`, `--owner` and `--owner-name` of `nettle lock on`, and `nettle lock grant`, are only for the desktop app.
 
 ## Alerts
 
@@ -304,10 +330,11 @@ This folder is a Cargo workspace of its own, with its own copy of the shared cod
 | Folder | What it is |
 | --- | --- |
 | `crates/nettle-core` | Storage, alerts, data plan, DNS and GeoIP, app identity |
+| `crates/nettle-lock` | What a locked computer and the PC that manages it agree on |
 | `crates/nettled` | The service and its kernel programs |
 | `crates/nettle-cli` | The `nettle` command |
 | `gui` | The desktop app, a separate package |
-| `packaging` | systemd units and the `.deb` files |
+| `packaging` | systemd units, the polkit question for the lock, and the `.deb` files |
 | `scripts` | Packages, installer, and the tests on real traffic |
 
 ## License

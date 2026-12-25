@@ -552,9 +552,66 @@ pub fn log(v: &Value) -> String {
         })
         .collect();
     if list.is_empty() {
-        return "No blocks or limits were changed yet.\n".into();
+        return "Nothing was changed yet.\n".into();
     }
     table(&["TIME", "BY", "ACTION", "DETAIL"], &list)
+}
+
+pub fn lock(v: &Value) -> String {
+    lock_for(v, term::is_root())
+}
+
+fn lock_for(v: &Value, is_root: bool) -> String {
+    if v["locked"] != true {
+        return "The lock is off. Every member of the group nettle can change blocks, limits and settings.\n\
+                Turn it on with: sudo nettle lock on\n"
+            .into();
+    }
+    let mut out = if v["open_until"].is_i64() {
+        format!(
+            "The lock is open until {}. Every member of the group nettle can make changes.\n\
+             Close it sooner with: nettle lock close\n",
+            clock(&v["open_until"])
+        )
+    } else {
+        "Nettle is locked on this PC. Everyone in the group nettle can look, but changes need permission.\n".into()
+    };
+    if v["error"].is_string() {
+        out.push_str(&format!("{}\n", text(&v["error"])));
+        return out;
+    }
+    if v["owner"].is_object() {
+        out.push_str(&format!("Managed by  {}\n", text(&v["owner"]["name"])));
+    }
+    let opens = if v["has_passcode"] == true { "the passcode, or sudo" } else { "sudo" };
+    out.push_str(&format!("Opens with  {opens}\n"));
+    if v["wait_until"].is_i64() {
+        out.push_str(&format!("Too many wrong tries. The passcode works again at {}.\n", clock(&v["wait_until"])));
+    }
+    if v["admin_account"] == true && !is_root {
+        out.push_str("Your account can use sudo, so this lock does not stop you.\n");
+    }
+    out
+}
+
+pub fn passcode_saved(_: &Value) -> String {
+    "The new passcode is saved.\n".into()
+}
+
+pub fn passcode_removed(_: &Value) -> String {
+    "The passcode is removed. Only sudo opens the lock now.\n".into()
+}
+
+pub fn lock_granted(_: &Value) -> String {
+    "For 2 minutes, a new passcode can be chosen in the Nettle app without the old one.\n".into()
+}
+
+/// The lock does not stop somebody who can become root.
+pub fn admins_warning(admins: &[String]) -> Option<String> {
+    let names = admins.iter().map(|name| clean(name)).collect::<Vec<_>>().join(", ");
+    (!admins.is_empty()).then(|| {
+        format!("Members of the group nettle who can also use sudo can still change everything, and remove the lock: {names}")
+    })
 }
 
 pub fn metrics(v: &Value) -> String {
@@ -659,6 +716,9 @@ mod tests {
             log(&json!({ "log": list })),
             top(&json!({ "by": "connection", "rows": list })),
             breakdown(&json!({ "by": "host", "rows": list })),
+            lock_for(&json!({ "locked": true, "owner": { "name": bad } }), false),
+            lock_for(&json!({ "locked": true, "error": bad }), false),
+            admins_warning(&[bad.into()]).unwrap(),
         ] {
             assert!(!out.contains('\u{1b}'), "{out}");
         }
@@ -730,6 +790,25 @@ mod tests {
         let muted = [app("apt", "/m/http"), app("apt", "/m/https"), app("curl", "/usr/bin/curl")];
         assert!(alerts(&json!({ "muted": muted })).ends_with("Muted apps: /m/http, /m/https, curl\n"));
         assert_eq!(unblocked(&json!({ "app": "apt", "exe_path": "/m/http" })), "Unblocked apt (/m/http)\n");
+    }
+
+    #[test]
+    fn the_lock_says_what_works() {
+        let off = json!({ "available": true, "locked": false, "admin_account": true });
+        assert!(lock_for(&off, false).starts_with("The lock is off."));
+        let mut v = json!({
+            "locked": true, "open_until": null, "owner": { "id": "00", "name": "Main PC" }, "has_passcode": false,
+            "wait_until": null, "admin_account": false,
+        });
+        assert_eq!(lock_for(&v, false).lines().skip(1).collect::<Vec<_>>(), ["Managed by  Main PC", "Opens with  sudo"]);
+        (v["has_passcode"], v["wait_until"], v["admin_account"]) = (json!(true), json!(60), json!(true));
+        let out = lock_for(&v, false);
+        assert!(out.contains("the passcode, or sudo") && out.contains("works again at") && out.contains("Your account"), "{out}");
+        assert!(!lock_for(&v, true).contains("Your account"));
+        v["open_until"] = json!(60);
+        assert!(lock_for(&v, false).starts_with("The lock is open until"));
+        assert_eq!(admins_warning(&[]), None);
+        assert!(admins_warning(&["anna".into(), "ben".into()]).unwrap().ends_with(": anna, ben"));
     }
 
     #[test]

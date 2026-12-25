@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stands in for nettled in the smoke test: made-up answers, and a log of what was asked.
+"""Stands in for nettled in the smoke test: made-up answers, and a log of what was asked. It is locked with FAKE_LOCKED=1.
 
 fake_service.py SOCKET LOG [NEWEST_ALERT_ID]
 """
@@ -12,6 +12,7 @@ import time
 
 SOCKET, LOG = sys.argv[1:3]
 NEWEST = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+LOCKED = os.environ.get("FAKE_LOCKED") == "1"
 STARTED = time.time()
 MB = 1_000_000
 
@@ -64,6 +65,16 @@ def history(ask):
     return {"from": start, "to": end, "resolution": wanted, "bucket_secs": step, "series": series}
 
 
+CHANGES = {"block", "unblock", "limit", "panic", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
+
+
+def lock_state():
+    return {
+        "available": True, "locked": LOCKED, "open_until": None, "owner": {"id": "ab" * 32, "name": "Smoke PC"} if LOCKED else None,
+        "has_passcode": LOCKED, "wait_until": None, "admin_account": False,
+    }
+
+
 def answer(ask):
     cmd, now = ask.get("cmd"), int(time.time())
     names = [{"name": n, "exe_path": p} for n, p, _, _ in APPS]
@@ -78,6 +89,8 @@ def answer(ask):
             "geoip_auto_download": True, "geoip_date": now - 86_400, "unread_alerts": 12, "database_bytes": 5 * MB,
             "metrics_listen": None,
         }
+    if cmd == "lock":
+        return lock_state()
     if cmd == "live":
         apps = [{**n, "down_bps": f["down_bps"], "up_bps": f["up_bps"]} for n, f in zip(names, flows)]
         return {**total, "dropped_events": 0, "apps": apps}
@@ -145,7 +158,10 @@ class Handler(socketserver.StreamRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(f"{ask['cmd']}\n")
         ok = answer(ask)
-        reply = {"error": "Unknown request. Are `nettle` and `nettled` the same version?"} if ok is None else {"ok": ok}
+        if LOCKED and ask["cmd"] in CHANGES:
+            reply = {"error": "Nettle is locked on this PC."}
+        else:
+            reply = {"error": "Unknown request. Are `nettle` and `nettled` the same version?"} if ok is None else {"ok": ok}
         self.wfile.write(json.dumps(reply).encode() + b"\n")
 
 

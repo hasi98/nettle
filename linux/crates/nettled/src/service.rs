@@ -30,6 +30,8 @@ use crate::devices::Devices;
 use crate::enforce::Enforcer;
 use crate::history::Unsaved;
 use crate::live::Live;
+use crate::lock::Lock;
+use crate::lock_file::LockFile;
 use crate::now_utc_secs;
 use crate::recent::Recent;
 use crate::rules::Rules;
@@ -315,6 +317,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         db_path,
         settings,
         rules,
+        lock: Lock::new(Box::new(LockFile::new(nettle_core::paths::data_dir().join("lock.json")))),
     });
     api::serve(listener, Arc::clone(&state)).map_err(|e| format!("Cannot start the socket thread: {e}"))?;
 

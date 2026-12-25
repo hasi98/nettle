@@ -16,12 +16,15 @@ case $(dpkg-query -W -f='${db:Status-Status}' nettle-monitor 2> /dev/null || tru
 esac
 
 units=/usr/lib/systemd
+# What the desktop asks before the Nettle app may change the lock.
+actions=/usr/share/polkit-1/actions
+policy=io.github.hasi98.nettle.policy
 if [ "${1:-}" = uninstall ]; then
     systemctl disable --now nettled 2>/dev/null || true
     rm -f /usr/bin/nettled /usr/bin/nettle /etc/systemd/system/nettled.service \
-        $units/system/nettled.service $units/user/nettle-notify.service
+        $units/system/nettled.service $units/user/nettle-notify.service $actions/$policy
     systemctl daemon-reload
-    echo "Nettle is removed. Your history is still in /var/lib/nettle and your settings in /etc/nettle; delete those folders to erase them."
+    echo "Nettle is removed. Your history is still in /var/lib/nettle, with the lock if it is on, and your settings in /etc/nettle; delete those folders to erase them."
     exit 0
 fi
 
@@ -33,9 +36,10 @@ if [ -f /etc/systemd/system/nettled.service ]; then
     rm -f /etc/systemd/system/nettled.service
 fi
 install -m755 nettled nettle /usr/bin/
-mkdir -p $units/system $units/user
+mkdir -p $units/system $units/user $actions
 install -m644 nettled.service $units/system/nettled.service
 install -m644 nettle-notify.service $units/user/nettle-notify.service
+install -m644 $policy $actions/$policy
 # Members of this group can use Nettle without sudo, and from the Nettle app on another computer.
 getent group nettle > /dev/null || groupadd --system nettle
 systemctl daemon-reload

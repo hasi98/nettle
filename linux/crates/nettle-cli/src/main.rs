@@ -7,6 +7,7 @@ mod bridge;
 mod client;
 mod csv;
 mod follow;
+mod lock;
 mod notify;
 mod output;
 mod report;
@@ -121,6 +122,10 @@ fn run(cli: Cli) -> Result<(), String> {
             (ask(&requests::limit(&app, down, up, off))?, Views::message(output::limited))
         }
         Command::Limits => (simple("limits")?, Views::table(output::limits, csv::limits)),
+        Command::Lock { change } => {
+            let (answer, show) = lock::run(change)?;
+            (answer, Views::message(show))
+        }
         Command::Panic => (simple("panic")?, Views::message(output::panic)),
         Command::Log { limit } => (ask(&requests::log(limit))?, Views::table(output::log, csv::log)),
         Command::Metrics => (simple("metrics")?, Views::message(output::metrics)),
@@ -149,6 +154,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("nettle: {}", text::clean_lines(&error));
+            if error == nettle_lock::LOCKED {
+                eprintln!("Run nettle lock open, or use sudo.");
+            }
             ExitCode::FAILURE
         }
     }

@@ -96,6 +96,7 @@ export function speedField(speed: number | null | undefined): { text: string; un
   return speed >= 1e6 ? { text: String(+(speed / 1e6).toFixed(6)), unit: "MB" } : { text: String(+(speed / 1e3).toFixed(3)), unit: "KB" };
 }
 
+/** Without an app it is about Nettle itself, such as its lock. */
 export interface Change { text: string; app: string | null; path: string | null }
 
 /**
@@ -103,7 +104,7 @@ export interface Change { text: string; app: string | null; path: string | null 
  * Speed limit: NAME (PATH) down 1.00 MB/s, up no limit, and Speed limit removed: NAME (PATH).
  */
 export function describeChange(entry: LogEntry, time: (seconds: number) => string): Change {
-  if (entry.action === "panic") return { text: "All blocks and limits removed", app: null, path: null };
+  if (entry.action === "panic") return { text: "All blocks and limits removed", app: "All apps", path: null };
   const limit = /^Speed limit: (.*?) \((\/.*)\) down (no limit|[\d.]+ \w+\/s), up (no limit|[\d.]+ \w+\/s)$/.exec(entry.detail);
   if (limit) return { text: `Speed limit set: download ${limit[3]}, upload ${limit[4]}`, app: limit[1], path: limit[2] };
   const unlimited = /^Speed limit removed: (.*?) \((\/.*)\)$/.exec(entry.detail);

@@ -41,11 +41,11 @@ FLOW is `{app, exe_path, pid, user, service, proto, incoming, remote_addr, domai
 | `alerts`, `after` (id or null), `unread` (bool), `limit` | `unread` (count)`, last_id, kinds: {new-app, new-hosts, spike, data-plan, new-device: bool}, muted: [{name, exe_path}], alerts: [{id, kind, severity, app, exe_path, title, body, created_at, read, notify}]`, newest first. `severity` is `info`, `warning` or `high`. `notify` says whether it is worth a desktop notification |
 | `plan` | `enabled, limit_bytes, cycle, reset_day, include_lan, cycle_start, cycle_end` (or null)`, bytes_down, bytes_up, used_bytes, remaining_bytes, overage_bytes, used_pct` |
 | `devices` | `network: {id, interface, range}` (null before the first scan)`, auto_scan, every_minutes, last_scan, scanning, progress` (0 to 100)`, error, devices: [{name, address, mac, manufacturer, router, online, first_seen, last_seen}]`. `name`, `mac` and `manufacturer` can be null |
-| `log`, `limit` | `log: [{ts, action, detail, actor}]`, newest first |
+| `log`, `limit` | `log: [{ts, action, detail, actor}]`, newest first. `detail` says what changed; for the lock also who did it |
 
 ## Changes
 
-View-only connections refuse these.
+View-only connections refuse these. While Nettle is [locked](#lock), they need root, except `alerts_read` and `device_scan`.
 
 | Request | Answer |
 | --- | --- |
@@ -68,3 +68,32 @@ View-only connections refuse these.
 | `device_scan`, `interface` or null | the `devices` answer, with `scanning: true`. The scan usually takes 15 seconds, and at most 25; ask `devices` for the result |
 | `device_rename`, `device` (address, MAC or name), `name` (empty removes it) | `name, address, mac` |
 | `device_watch`, `on`, `every_minutes` or null | the `devices` answer. Watches the last scanned network |
+
+## Lock
+
+With the lock on, members of the group `nettle` can look at everything, but changes are refused with exactly `Nettle is locked on this PC.` The service asks the kernel which user is at the other end of the socket. Root, also through `sudo` or `pkexec`, may always make changes. The messages for the managing PC are those of the Windows app, described in `Docs/remote-protocol.md` of the repository.
+
+| Request | Who | Answer |
+| --- | --- | --- |
+| `lock` | everyone, also view only | LOCK |
+| `lock_challenge` | everyone | `service, nonce, key, signature`, for the managing PC to sign. Works once, for a minute |
+| `signed`, `command`, `nonce`, `signature` | everyone | the answer of the command. `command` is JSON text |
+| `lock_open`, `passcode` | everyone | LOCK. Open for 10 minutes, for everyone in the group |
+| `lock_close` | everyone | LOCK |
+| `lock_remove`, `passcode` | everyone | LOCK. Turns the lock off |
+| `lock_set_passcode`, `new` or null, `old` or null | everyone | LOCK. `new: null` removes the passcode |
+| `lock_on`, `owner` ({id, name} or null), `grant` (default false) | root | LOCK. Turns the lock on, or replaces the one that is on. `grant: true` also does what `lock_grant` does, in the same step |
+| `lock_grant` | root | LOCK. Allows one `lock_set_passcode` without the old passcode, for 2 minutes |
+
+LOCK is `{available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account, error}`.
+
+- `available` is always true. `open_until` is set while the lock is on but open, `wait_until` while no passcode is accepted after too many wrong ones. Otherwise they are null, like `owner` when no other PC manages the lock.
+- `admin_account` tells whether the user who asks is root or in the group `sudo`, `wheel` or `admin`. The lock does not stop such a user.
+- `error` is there only when the lock cannot be read. It then counts as on, and root can remove or replace it.
+- Root needs no passcode for `lock_open`, `lock_remove` and `lock_set_passcode`: send null. Others need the passcode, and being open is not enough to change it or to remove the lock.
+- A passcode has 6 to 128 characters. After 5 wrong tries there is a wait of 1 minute, which doubles with each further one, up to an hour. A restart does not shorten it.
+- A new lock starts closed and without a passcode. Only root can set one, unless `grant` was true. A grant lets any member of the group set the passcode, whoever is first, so ask for it only when a `lock_set_passcode` follows at once. `grant` together with an owner is refused: that PC sends the passcode itself.
+- `owner.id` is the Ed25519 key of the managing PC, 64 hex digits. `owner.name` is one line of 1 to 40 characters: letters and digits of any language, single spaces inside, and `- _ . , ' ( ) + & #`. It cannot start with `-`. Anything else is refused.
+- `signed` accepts the commands `block`, `unblock`, `limit`, `panic`, `lock_passcode` with `sealed` (or null), and `lock_off`. `app` must be the full path of a program that Nettle knows. The last two answer `{}` and cannot be sent without a signature.
+- A restart of the service closes an open lock and ends a grant.
+- Older services answer all of these with an error.

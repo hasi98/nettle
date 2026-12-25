@@ -107,13 +107,16 @@ sleep 5
 app_ended && fail "survives a stopped service"
 import -window root "$shots/no-service.png"
 
-echo "The service is back, with one new alert"
+echo "The service is back, locked, and with one new alert"
 : > "$asked"
-start_service 16
+FAKE_LOCKED=1 start_service 16
 wait_for 30 "asks again after the service is back" was_asked live
 wait_for 30 "shows a notification for the new alert" grep -q "Smoke alert 16" "$notified"
 sleep 11
 [ "$(grep -c "Smoke alert" "$notified")" = 1 ] || fail "one notification for one alert, none for old alerts"
+
+wait_for 40 "asks whether this computer is locked" was_asked lock
+page locked ctrl+2
 
 timeout 10 nettle-gui || fail "a second start ends by itself"
 [ "$(wmctrl -l | grep -c ' Nettle$')" = 1 ] || fail "a second start opens no second window"

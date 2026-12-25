@@ -13,7 +13,7 @@ use crate::client::Failure;
 
 const MAX_CONNECTIONS: usize = 5000;
 const UNKNOWN: &str = "Unknown request. Is Nettle up to date on both PCs?";
-const NO_LOCK: &str = "Nettle for Linux cannot be locked.";
+const NO_LOCK: &str = "The Nettle service on that PC cannot be locked. Is it up to date?";
 
 /// The local service. Tests use a fake one.
 pub trait Service: Send + Sync {
@@ -61,12 +61,13 @@ enum Request {
     Rules,
     Limits,
     Icon { app: String },
-    /// Only Windows PCs can be locked. An older Nettle on the other PC may still ask.
     Lock,
     LockChallenge,
+    /// Asks the user of this PC to let the other PC manage it.
     #[serde(rename = "lock_request")]
     AskForLock,
-    Signed {},
+    /// Any changing command, signed by the PC that manages this one. The service checks it.
+    Signed { command: String, nonce: String, signature: String },
     Block { app: String, directions: Vec<String>, seconds: Option<i64>, #[serde(default)] replace: bool },
     Unblock { app: String },
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool, #[serde(default)] replace: bool },
@@ -89,10 +90,25 @@ fn read(request: &[u8]) -> Option<Request> {
     serde_json::from_slice::<Value>(request).and_then(serde_json::from_value).ok()
 }
 
-/// Whether blocks or speed limits may be different after this request.
-pub fn may_change(request: &[u8]) -> bool {
+/// What else this PC has to do after a request was answered.
+#[derive(Debug, PartialEq)]
+pub enum After {
+    Nothing,
+    /// Blocks or speed limits may have changed.
+    Refresh,
+    /// Also the lock.
+    RefreshLock,
+    AskForLock,
+}
+
+pub fn after(request: &[u8]) -> After {
     use Request::*;
-    matches!(read(request), Some(Block { .. } | Unblock { .. } | Limit { .. } | Panic))
+    match read(request) {
+        Some(Block { .. } | Unblock { .. } | Limit { .. } | Panic) => After::Refresh,
+        Some(Signed { .. }) => After::RefreshLock,
+        Some(AskForLock) => After::AskForLock,
+        _ => After::Nothing,
+    }
 }
 
 /// Who is asked, as told in the greeting.
@@ -162,10 +178,19 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             Ok(json!({ "limits": rows(&limits["limits"], &["app", "exe_path", "download_bps", "upload_bps"]), "error": limits["error"] }))
         }
         Request::Icon { app } => icon(find_app(service, &app).await?).await,
-        Request::Lock => Ok(json!({
-            "available": false, "locked": false, "open_until": null, "owner": null, "has_passcode": false, "wait_until": null, "admin_account": false,
-        })),
-        Request::LockChallenge | Request::AskForLock | Request::Signed {} => Err(NO_LOCK.into()),
+        Request::Lock => {
+            let lock = ask(json!({ "cmd": "lock" })).await?;
+            Ok(keep(&lock, &["available", "locked", "open_until", "owner", "has_passcode", "wait_until", "admin_account"]))
+        }
+        Request::LockChallenge => Ok(keep(&ask(json!({ "cmd": "lock_challenge" })).await?, &["service", "nonce", "key", "signature"])),
+        Request::AskForLock => {
+            let lock = ask(json!({ "cmd": "lock" })).await?;
+            if lock["available"] == true { Ok(json!({})) } else { Err(NO_LOCK.into()) }
+        }
+        // As it came: the signature covers every byte of the command.
+        Request::Signed { command, nonce, signature } => {
+            ask(json!({ "cmd": "signed", "command": command, "nonce": nonce, "signature": signature })).await
+        }
         Request::Block { app, directions, seconds, replace } => {
             let app = find_app(service, &app).await?;
             ask(json!({ "cmd": "block", "app": app, "directions": directions, "seconds": seconds, "replace": replace })).await

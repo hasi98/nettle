@@ -2,7 +2,7 @@
 
 //! Everything that talks to the terminal or the C library directly.
 
-use std::io::{IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -44,8 +44,17 @@ pub fn stderr_is_terminal() -> bool {
     std::io::stderr().is_terminal()
 }
 
+pub fn stdin_is_terminal() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+pub fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
 pub fn is_interactive() -> bool {
-    std::io::stdin().is_terminal() && stdout_is_terminal()
+    stdin_is_terminal() && stdout_is_terminal()
 }
 
 /// Terminal size as (columns, rows).
@@ -86,6 +95,107 @@ extern "C" fn on_stop(_: libc::c_int) {
 /// Only here to end the wait for a key, so that a resized window is drawn again at once.
 extern "C" fn on_resize(_: libc::c_int) {}
 
+/// With `on_stop`, a flag is set instead of ending the program.
+fn on_stop_signals(handler: libc::sighandler_t) {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: the handler is the default one, or `on_stop`, which does nothing but set a flag.
+        unsafe { libc::signal(signal, handler) };
+    }
+}
+
+fn catch_stop_signals() {
+    on_stop_signals(on_stop as extern "C" fn(libc::c_int) as *const () as libc::sighandler_t);
+}
+
+/// Reads keys without showing them, and puts the terminal back when dropped.
+struct Hidden(libc::termios);
+
+impl Hidden {
+    fn start() -> Result<Self, String> {
+        // SAFETY: `saved` is a valid termios for both calls, and stdin is a terminal.
+        unsafe {
+            let mut saved: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut saved) != 0 {
+                return Err("Cannot read the terminal settings".into());
+            }
+            catch_stop_signals();
+            let mut raw = saved;
+            // Ctrl+C then arrives as a key, so the terminal is always put back.
+            raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ECHONL | libc::ISIG);
+            raw.c_cc[libc::VMIN] = 1;
+            raw.c_cc[libc::VTIME] = 0;
+            if libc::tcsetattr(0, libc::TCSAFLUSH, &raw) != 0 {
+                return Err("Cannot hide what you type".into());
+            }
+            Ok(Self(saved))
+        }
+    }
+
+    /// One byte. `None` when the terminal is gone or the program was asked to stop.
+    fn key(&self) -> Option<u8> {
+        let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        let mut key = 0u8;
+        loop {
+            // SAFETY: one valid pollfd, and a buffer of one byte.
+            let ready = unsafe { libc::poll(&mut fd, 1, 1000) };
+            if STOP.load(Ordering::Relaxed) {
+                return None;
+            }
+            if ready > 0 {
+                // SAFETY: as above.
+                return (unsafe { libc::read(0, std::ptr::from_mut(&mut key).cast(), 1) } == 1).then_some(key);
+            }
+        }
+    }
+}
+
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        // SAFETY: restores the settings read in `start`.
+        unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &self.0) };
+        on_stop_signals(libc::SIG_DFL);
+        eprintln!();
+    }
+}
+
+const NOTHING_ENTERED: &str = "No passcode was entered. Nothing was changed.";
+const MAX_LINE: usize = 4096;
+
+/// Asks for a passcode without showing it. When standard input is no terminal, reads one line from it.
+pub fn read_secret(prompt: &str) -> Result<String, String> {
+    let bytes = if stdin_is_terminal() {
+        let hidden = Hidden::start()?;
+        eprint!("{prompt}");
+        type_line(|| hidden.key())
+    } else {
+        // The same buffer every time, so that a second passcode finds the second line.
+        let mut line = Vec::new();
+        let read = std::io::stdin().lock().take(MAX_LINE as u64).read_until(b'\n', &mut line);
+        read.map_err(|e| format!("Cannot read the passcode: {e}"))?;
+        let line = line.strip_suffix(b"\n").unwrap_or(&line);
+        Some(line.strip_suffix(b"\r").unwrap_or(line).to_vec())
+    };
+    let text = String::from_utf8(bytes.unwrap_or_default()).map_err(|_| "The passcode is not valid text.")?;
+    if text.is_empty() { Err(NOTHING_ENTERED.into()) } else { Ok(text) }
+}
+
+/// Collects keys until Enter. `None` when the person gives up with Ctrl+C or Ctrl+D.
+fn type_line(mut key: impl FnMut() -> Option<u8>) -> Option<Vec<u8>> {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        match key()? {
+            b'\r' | b'\n' => return Some(line),
+            0x03 | 0x04 => return None,
+            // Backspace takes a whole character, which can be several bytes.
+            0x08 | 0x7f => while line.pop().is_some_and(|byte| byte & 0xc0 == 0x80) {},
+            // Ctrl+U
+            0x15 => line.clear(),
+            byte if line.len() < MAX_LINE => line.push(byte),
+            _ => {}
+        }
+    }
+}
+
 /// Switches to a separate screen without key echo, and puts everything back when dropped.
 pub struct Screen(libc::termios);
 
@@ -98,7 +208,6 @@ pub enum Input {
 
 impl Screen {
     pub fn open() -> Result<Self, String> {
-        let stop = on_stop as extern "C" fn(libc::c_int) as *const () as libc::sighandler_t;
         let resize = on_resize as extern "C" fn(libc::c_int) as *const () as libc::sighandler_t;
         // SAFETY: `saved` is a valid termios for both calls, and stdin is a terminal. The signal
         // handlers do nothing but set a flag.
@@ -107,9 +216,7 @@ impl Screen {
             if libc::tcgetattr(0, &mut saved) != 0 {
                 return Err("Cannot read the terminal settings".into());
             }
-            for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
-                libc::signal(signal, stop);
-            }
+            catch_stop_signals();
             libc::signal(libc::SIGWINCH, resize);
             let mut raw = saved;
             // Ctrl+C then arrives as a key, so the screen is always restored.
@@ -158,5 +265,22 @@ impl Drop for Screen {
             libc::tcflush(0, libc::TCIFLUSH);
             libc::tcsetattr(0, libc::TCSANOW, &self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_passcode_can_be_corrected_or_given_up() {
+        let line = |keys: &[u8]| {
+            let mut keys = keys.iter().copied();
+            type_line(move || keys.next()).map(|l| String::from_utf8(l).unwrap())
+        };
+        assert_eq!(line(b"secret1\nmore").as_deref(), Some("secret1"));
+        assert_eq!(line("grüü\u{7f}n\r".as_bytes()).as_deref(), Some("grün"));
+        assert_eq!(line(b"\x7f\x08wrong\x15right\n").as_deref(), Some("right"));
+        assert_eq!((line(b"secret\x03"), line(b"secret\x04"), line(b"secret")), (None, None, None));
     }
 }

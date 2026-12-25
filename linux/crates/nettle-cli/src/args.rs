@@ -272,7 +272,23 @@ Examples:
     Limits,
     /// Remove every Nettle firewall rule and speed limit
     Panic,
-    /// Show what changed blocks and limits, newest first
+    /// Show the lock, or let only people with permission change anything
+    #[command(after_help = "\
+With the lock on, members of the group nettle can still look at everything. Changes need the
+passcode or sudo. Opening it lasts 10 minutes, for everyone in the group.
+
+Examples:
+  sudo nettle lock on --passcode    Asks for a passcode, which opens the lock
+  sudo nettle lock on               Only sudo opens it
+  nettle lock open                  Allow changes for 10 minutes
+  sudo nettle lock off              Also when the passcode is forgotten
+
+In a script, a passcode is read from standard input, one per line. It is never an option.")]
+    Lock {
+        #[command(subcommand)]
+        change: Option<LockChange>,
+    },
+    /// Show what changed blocks, limits and the lock, newest first
     Log {
         /// How many to show
         #[arg(long, value_name = "N", default_value_t = 50)]
@@ -375,6 +391,53 @@ pub enum DeviceChange {
         #[arg(long, value_name = "TIME", value_parser = minutes)]
         every: Option<u32>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum LockChange {
+    /// Turn the lock on. Needs sudo
+    #[command(after_help = "--grant, --owner and --owner-name are only for the Nettle app.")]
+    On {
+        /// Ask for a passcode that opens the lock. Without it, only sudo does
+        #[arg(long, conflicts_with_all = ["owner", "grant"])]
+        passcode: bool,
+        /// For the Nettle app: anyone in the group nettle can choose the passcode, once, for 2 minutes
+        #[arg(long, conflicts_with = "owner")]
+        grant: bool,
+        /// For the Nettle app: the key of the PC that manages this one
+        #[arg(long, value_name = "ID", requires = "owner_name", value_parser = owner_id)]
+        owner: Option<String>,
+        /// For the Nettle app: the name of that PC
+        #[arg(long, value_name = "NAME", requires = "owner", value_parser = owner_name)]
+        owner_name: Option<String>,
+    },
+    /// Remove the lock, with the passcode or sudo
+    Off,
+    /// Allow changes for 10 minutes, with the passcode or sudo
+    Open,
+    /// Close the lock again before the 10 minutes are over
+    Close,
+    /// Change the passcode, with the old one or sudo
+    Passcode {
+        /// Remove the passcode, so that only sudo opens the lock
+        #[arg(long)]
+        remove: bool,
+    },
+    /// For the Nettle app: allow a new passcode without the old one, for 2 minutes. Needs sudo
+    Grant,
+}
+
+fn owner_id(text: &str) -> Result<String, String> {
+    let id = nettle_lock::from_hex::<32>(text).ok_or("this must be 64 hexadecimal digits")?;
+    Ok(nettle_lock::to_hex(&id))
+}
+
+fn owner_name(text: &str) -> Result<String, String> {
+    if nettle_lock::is_owner_name(text) {
+        Ok(text.into())
+    } else {
+        Err(format!("use one line of at most {} ordinary characters", nettle_lock::MAX_NAME))
+    }
 }
 
 /// Reads times such as 90s, 30m, 2h or 1d.
@@ -571,6 +634,10 @@ mod tests {
             "nettle devices --json rename tv",
             "nettle devices watch on --every 10m",
             "nettle log --limit 5 --csv",
+            "nettle lock --json",
+            "nettle lock on --passcode",
+            "nettle lock on --grant",
+            "nettle lock passcode --remove",
         ] {
             assert!(parses(right), "{right}");
         }
@@ -592,8 +659,37 @@ mod tests {
             "nettle devices --interface eth0",
             "nettle devices --scan rename tv",
             "nettle devices watch off --every 10m",
+            "nettle lock --csv",
+            "nettle lock on secret1",
+            "nettle lock open secret1",
+            "nettle lock on --passcode secret1",
+            "nettle lock on --owner-name PC",
+            "nettle lock on --grant --passcode",
         ] {
             assert!(!parses(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_app_names_the_pc_that_manages_the_lock() {
+        let key = "AB".repeat(32);
+        let on = |args: &[&str]| parse_from(["nettle", "lock", "on"].iter().chain(args)).map(|cli| cli.command);
+        let Ok(Command::Lock { change: Some(LockChange::On { owner, owner_name, .. }) }) =
+            on(&["--owner", &key, "--owner-name", "Büro PC (2)"])
+        else {
+            panic!("not accepted")
+        };
+        assert_eq!((owner, owner_name.as_deref()), (Some("ab".repeat(32)), Some("Büro PC (2)")));
+        for wrong in [
+            &["--owner", &key][..],
+            &["--owner", "ab", "--owner-name", "PC"],
+            &["--owner", &key, "--owner-name", "a\nb"],
+            &["--owner", &key, "--owner-name", ""],
+            &["--owner", &key, "--owner-name=--json"],
+            &["--owner", &key, "--owner-name", "PC", "--passcode"],
+            &["--owner", &key, "--owner-name", "PC", "--grant"],
+        ] {
+            assert!(on(wrong).is_err(), "{wrong:?}");
         }
     }
 

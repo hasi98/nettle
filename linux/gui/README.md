@@ -21,6 +21,17 @@ Members of the `nettle` group can see every user's traffic and block any app.
 - Settings of the app are in `~/.config/io.github.hasi98.Nettle/settings.json`. Settings of the service are in `/etc/nettle/config.json`.
 - `NETTLE_SOCKET` sets another socket path, as for the `nettle` command.
 
+## Lock
+
+With the lock on, everyone in the `nettle` group can still look at everything, but blocks, speed limits and settings of the service can only be changed with permission. Useful for a child's PC, or one that several people share.
+
+- **Turn it on:** **Settings > Lock**, or from another PC: **Remote > the paired PC > Lock changes…**. Either way an administrator has to agree once, in the password window of the desktop.
+- **Open it for 10 minutes:** choose **Unlock** above the Firewall page, or just make a change. It takes the passcode, or an administrator.
+- **Use an account without `sudo`** for the other person. Whoever can use `sudo` can remove the lock, and Nettle warns about that.
+- **Turn it off in a terminal**, also without the passcode: `sudo nettle lock off`.
+
+The service checks all of this, not this app. It needs the service from the same version or newer; with an older one, nothing about the lock is shown. The password window comes from `pkexec` and the desktop. Without them, Nettle shows the `sudo` command to run instead. The AppImage needs the package `nettle-monitor` for this, as for everything else.
+
 ## Remote
 
 The **Remote** page shows other computers with Nettle and, if you are allowed to, blocks apps and sets speed limits there. There is no account and no server of ours in between.
@@ -71,6 +82,7 @@ npm run tauri build -- --bundles deb       # src-tauri/target/release/bundle/deb
 | `src` | The pages (React). `src/api.ts` asks the service, `src/types.ts` describes the answers |
 | `src-tauri/src` | Window, tray, notifications, settings, and the connection to the service |
 | `src-tauri/src/remote` | Remote: SSH, pairing, and what other PCs may ask. Speaks the same protocol as the Windows app |
+| `src-tauri/src/lock.rs` | The lock of this PC, and asking for an administrator with `pkexec` |
 | `src-tauri/src/icons` | Icons of programs, from the menu entries and icon themes on this computer |
 | `src-tauri/packaging` | Desktop file and AppStream metadata |
 | `src-tauri/ci` | Smoke test: the installed app against a made-up service |
@@ -86,7 +98,8 @@ npm run tauri build -- --bundles deb       # src-tauri/target/release/bundle/deb
 | `set_desktop_settings({ settings })` | The same, after the change. Fields that are left out stay as they are |
 | `save_csv({ name, text })` | `true` when saved, `false` when cancelled |
 | `app_icons({ paths })` | `{ [path]: data URL or null }`, PNG or SVG, at most 500 paths at once |
+| `lock_...` | The lock of this PC: the same commands and events as in the Windows app, listed in `src/remoteTypes.ts` |
 | `remote_...` | The same commands and events as in the Windows app, listed in `src/remoteTypes.ts` |
 | `problem_report()` | Text without app names, paths or addresses |
 
-The event `nettle:open` carries the name of the view to open.
+The event `nettle:locked` says that a change was refused because of the lock. The event `nettle:open` carries the name of the view to open.

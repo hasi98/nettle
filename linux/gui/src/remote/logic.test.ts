@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { RemoteErrorCode, RemoteRule, ServerInput } from "../remoteTypes";
 import {
   addPoint, calendarDay, changeRefusal, codeDigits, countdown, countryCode, fillTrail, formatCode, hostKeyCommand, keepOrder, limitRequests,
-  mergeApps, newPasscodeProblem, parseSpeed, plain, problemHelp, readServerFields, serverFields, sortApps, speedField, splitCommand, timeLeft, toRemoteError, usageDays, type AppRow,
+  mergeApps, parseSpeed, plain, problemHelp, readServerFields, serverFields, sortApps, speedField, splitCommand, timeLeft, toRemoteError, usageDays, type AppRow,
 } from "./logic";
 
 const input: ServerInput = { name: "Web", host: "web.example.com", user: "admin", port: null, identity_file: null, view_only: false };
@@ -119,17 +119,6 @@ describe("server form", () => {
   it("survives an edit without changes", () => {
     const saved = { ...input, port: 2222, identity_file: "/home/me/keys/web", view_only: true };
     expect(readServerFields(serverFields(saved))).toEqual({ input: saved });
-  });
-});
-
-describe("lock of a Windows PC", () => {
-  it("checks a new passcode", () => {
-    expect(newPasscodeProblem("12345", "12345")).toContain("at least 6");
-    // Three characters, although JavaScript counts six.
-    expect(newPasscodeProblem("🔒🔒🔒", "🔒🔒🔒")).toContain("at least 6");
-    expect(newPasscodeProblem("a".repeat(129), "a".repeat(129))).toContain("at most 128");
-    expect(newPasscodeProblem("secret1", "secret2")).toContain("not the same");
-    expect(newPasscodeProblem("secret1", "secret1")).toBeNull();
   });
 });
 

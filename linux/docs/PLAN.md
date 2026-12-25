@@ -16,6 +16,7 @@ The service does all the work. The CLI only asks it questions and sends commands
 
 - **Separate copy of the code.** Bug fixes in shared files must be copied by hand between `crates/nettle-core` and `linux/crates/nettle-core`. Before the first public Linux release, the nearly identical files (storage, alerts, data plan, GeoIP) move to one folder that both apps use.
 - **Unix socket instead of a local web port.** The kernel tells the service which user is calling, so no token file is needed. Reading is allowed for permitted users; blocking and limiting need root or membership of a `nettle` group.
+- **The lock is checked in the service.** Root may always change things; members of the group need the lock to be open. The desktop app asks for an administrator with `pkexec nettle lock ...`, so there is one way in for people and for the app. `scripts/e2e.sh lock` checks it.
 - **eBPF for monitoring, blocking and limiting.** The standard Linux firewall cannot match a program's path.
 - **No pretend firewall.** If rules cannot be enforced, commands fail with an error. The in-memory backend exists only in tests.
 
@@ -63,6 +64,8 @@ Still to solve:
 | `nettle-core/firewall` | same name | Unused, except for the check of protected programs |
 | `nettle-core/capture` | same name | Types only |
 | `nettled/speed_limits`, `speed_primitives` | same names | Validation and saving kept |
+| `nettle-lock` | same name | The messages are unchanged; `name.rs` is new |
+| `nettled/lock` | same name | Logic kept, with a file instead of the registry and times that ignore the clock |
 | `nettled/speed_engine` | `speed_engine`, `divert`, `speed_snapshot` | Written for Linux; the kernel program does the work |
 | `nettled/devices`, `device_mdns` | same names | Logic kept |
 | `nettled/lan` | `lan_windows` | Written for Linux, with the same range checks |

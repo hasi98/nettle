@@ -69,7 +69,9 @@ describe("firewall", () => {
     expect(say("create", "Speed limit: a (b) (/opt/a (b)/x) down 1.50 MB/s, up no limit"))
       .toEqual({ text: "Speed limit set: download 1.50 MB/s, upload no limit", app: "a (b)", path: "/opt/a (b)/x" });
     expect(say("delete", "Speed limit removed: curl (/usr/bin/curl)")).toEqual({ text: "Speed limit removed", app: "curl", path: "/usr/bin/curl" });
-    expect(say("reconcile", "something new").text).toBe("something new");
+    expect(say("panic", "").app).toBe("All apps");
+    expect(say("enable", "Lock turned on by an administrator, managed by Main PC"))
+      .toEqual({ text: "Lock turned on by an administrator, managed by Main PC", app: null, path: null });
   });
 });
 

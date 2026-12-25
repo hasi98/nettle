@@ -24,6 +24,11 @@ const PAGES: Record<View, ReturnType<typeof lazy>> = {
 /** Other computers that ask to connect. On every page, also without the local service. */
 const Requests = lazy(() => import("./remote/Requests"));
 
+/** Asks for permission when a change is refused, and shows which PC wants to manage this one. */
+const LockRequest = lazy(() => import("./lock/LockRequest").then((m) => ({ default: m.LockRequest })));
+const UnlockPrompt = lazy(() => import("./lock/LockDialog").then((m) => ({ default: m.UnlockPrompt })));
+const LockStrip = lazy(() => import("./lock/LockStrip").then((m) => ({ default: m.LockStrip })));
+
 const TABS: ReadonlyArray<{ view: View; label: string; icon: string }> = [
   { view: "traffic", label: "Traffic", icon: "M3 17l5-7 4 4 4-8 5 11H3z" },
   { view: "firewall", label: "Firewall", icon: "M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" },
@@ -129,12 +134,13 @@ export default function App() {
       {live.error && !unreachable && view !== "remote" && (
         <div role="status" className="nt-strip"><strong>Monitoring offline.</strong> <span title={live.error}>{live.error}</span></div>
       )}
+      {(view === "firewall" || view === "remote") && !unreachable && <Suspense fallback={null}><LockStrip /></Suspense>}
       <main data-view={view}>
         {view !== "traffic" && <div className="section-heading"><h1>{HEADINGS[view][0]}</h1><span>{HEADINGS[view][1]}</span></div>}
         {unreachable ? <Offline error={live.error ?? ""} />
           : <Suspense fallback={<p className="nt-loading" role="status">Loading</p>}><Page key={view} /></Suspense>}
       </main>
-      <Suspense fallback={null}><Requests /></Suspense>
+      <Suspense fallback={null}><Requests /><LockRequest /><UnlockPrompt /></Suspense>
     </div>
   );
 }

@@ -13,6 +13,7 @@ export type Params = Record<string, unknown>;
 export async function request<T>(cmd: string, params: Params = {}): Promise<T> {
   if (import.meta.env.DEV && preview) {
     const [monitor, manage] = await Promise.all([import("./sample/monitor"), import("./sample/manage")]);
+    if (cmd !== "lock") (await import("./remote/sample")).refuseIfLocked(cmd);
     const answer = monitor.answer(cmd, params) ?? manage.answer(cmd, params);
     if (answer === undefined) throw new Error(`No sample data for ${cmd}`);
     return answer as T;

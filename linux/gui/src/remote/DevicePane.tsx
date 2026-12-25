@@ -94,8 +94,8 @@ function Connected({ device, hello, live, trail, paused }: {
 
   useTable({ name: `${id} status`, on: !paused, again: changes, load: () => remote.status(id), done: setTotals, failed });
   // An older Nettle has no lock and answers with an error.
-  const canLock = device.kind === "pc" && hello.os === "windows" && hello.can_control;
-  useTable({ name: `${id} lock`, on: !paused && canLock, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
+  const canLock = device.kind === "pc" && hello.can_control && lock?.available === true;
+  useTable({ name: `${id} lock`, on: !paused && device.kind === "pc" && hello.can_control, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
   useTable({ name: `${id} apps`, on: !paused && tab === "apps", again: changes, load: () => loadApps(id), done: show(setApps), failed });
   useTable({
     name: `${id} connections`, on: !paused && tab === "connections", again: 0,
@@ -171,7 +171,7 @@ function Connected({ device, hello, live, trail, paused }: {
         {blocked + limited > 0 && <button type="button" className="rm-btn rm-red" onClick={() => setOpen({ kind: "panic" })}>Remove all blocks and limits</button>}
       </footer>
     )}
-    {open?.kind === "lock" && <RemoteLock id={id} computer={computer} onClose={() => { setOpen(null); setChanges(n => n + 1); }} onDone={changed} />}
+    {open?.kind === "lock" && <RemoteLock id={id} os={hello.os} computer={computer} onClose={() => { setOpen(null); setChanges(n => n + 1); }} onDone={changed} />}
     {open?.kind === "block" && <BlockDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "limit" && <LimitDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "panic" && (

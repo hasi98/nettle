@@ -17,6 +17,7 @@
 - `--csv` for every command that prints a table.
 - A `.deb` package, `nettle-monitor`, for Intel/AMD and ARM.
 - Multipath TCP connections are counted, blocked and limited on kernels that allow it.
+- `nettle lock`: members of the `nettle` group can look at everything, but change blocks, limits and settings only with a passcode or sudo. Another PC with Nettle can manage the lock.
 - The service answers `recent`, the speeds of the last 5 minutes, and `history`, traffic per app by minute, hour or day. Graphs use them. View-only connections may ask both.
 - Desktop app: the same pages, layout and wording as Nettle for Windows.
 - Desktop app: **Remote**, for Linux servers over SSH, and for Windows PCs and other Linux computers on the same network.

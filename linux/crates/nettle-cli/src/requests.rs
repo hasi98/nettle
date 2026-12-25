@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::args::{name, By, Direction, Every, Kind, Lan, StartDay};
 
 /// Requests without fields: `status`, `live`, `flows`, `ports`, `apps`, `metrics`, `plan`,
-/// `devices`, `rules`, `limits`, `panic` and `plan_off`.
+/// `devices`, `rules`, `limits`, `panic`, `plan_off`, `lock`, `lock_close` and `lock_grant`.
 pub fn simple(cmd: &str) -> Value {
     json!({ "cmd": cmd })
 }
@@ -101,6 +101,25 @@ pub fn device_watch(on: bool, every_minutes: Option<u32>) -> Value {
     json!({ "cmd": "device_watch", "on": on, "every_minutes": every_minutes })
 }
 
+/// `owner` is the key and the name of the PC that manages the lock. `grant` allows a passcode without the old
+/// one for a short time.
+pub fn lock_on(owner: Option<(&str, &str)>, grant: bool) -> Value {
+    json!({ "cmd": "lock_on", "owner": owner.map(|(id, name)| json!({ "id": id, "name": name })), "grant": grant })
+}
+
+pub fn lock_open(passcode: Option<&str>) -> Value {
+    json!({ "cmd": "lock_open", "passcode": passcode })
+}
+
+pub fn lock_remove(passcode: Option<&str>) -> Value {
+    json!({ "cmd": "lock_remove", "passcode": passcode })
+}
+
+/// `new: None` removes the passcode.
+pub fn lock_set_passcode(new: Option<&str>, old: Option<&str>) -> Value {
+    json!({ "cmd": "lock_set_passcode", "new": new, "old": old })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,7 +143,7 @@ mod tests {
         let documented = documented();
         let mut requests: Vec<Value> = [
             "status", "live", "flows", "ports", "apps", "metrics", "plan", "devices", "rules", "limits", "panic",
-            "plan_off",
+            "plan_off", "lock", "lock_close", "lock_grant",
         ]
         .map(simple)
         .into();
@@ -145,8 +164,14 @@ mod tests {
             device_scan(None),
             device_rename("tv", ""),
             device_watch(true, None),
+            lock_on(None, false),
+            lock_open(None),
+            lock_remove(None),
+            lock_set_passcode(None, None),
             // Only the desktop app uses these.
             simple("recent"),
+            simple("lock_challenge"),
+            json!({ "cmd": "signed", "command": "{}", "nonce": "", "signature": "" }),
             json!({ "cmd": "history", "from": 1, "to": 2, "resolution": "auto", "app": null }),
         ]);
         let mut sent = BTreeSet::new();

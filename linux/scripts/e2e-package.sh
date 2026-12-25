@@ -39,6 +39,9 @@ has_history; check "History is kept" $? "$(ask "len(v['apps'])" apps) apps"
 check "The group exists" "$(getent group nettle > /dev/null; echo $?)" "$(getent group nettle)"
 out=$(systemd-analyze verify --man=no /usr/lib/systemd/system/nettled.service 2>&1 | grep -i nettle; systemd-analyze verify --user --man=no /usr/lib/systemd/user/nettle-notify.service 2>&1 | grep -i nettle)
 check "systemd accepts both units" "$([ -z "$out" ]; echo $?)" "${out:-no complaints}"
+policy=/usr/share/polkit-1/actions/io.github.hasi98.nettle.policy
+check "The question for the lock is installed" "$(cmp -s packaging/io.github.hasi98.nettle.policy $policy; echo $?)" "$(ls $policy)"
+wrong=$(dpkg-deb -c "$deb" | grep -E 'manager|example'); check "Nothing for tests is in the package" "$([ -z "$wrong" ]; echo $?)" "${wrong:-nothing}"
 out=$(ls /usr/share/doc/nettle-monitor | xargs)
 check "Documentation" "$([ "$out" = "README.md changelog.gz copyright" ] && grep -q "CC BY 4.0" /usr/share/doc/nettle-monitor/copyright; echo $?)" "$out"
 out=$(dpkg -V nettle-monitor); check "Installed files are complete" "$([ -z "$out" ]; echo $?)" "${out:-all}"
@@ -65,11 +68,11 @@ check "Remove stops the service and keeps the history" "$([ $code = 0 ] && [ ! -
 install_deb "$work/nettle.deb"; code=$?; wait_ready; has_history; found=$?
 check "Install again finds the history" "$([ $code = 0 ] && [ $found = 0 ] && [ "$(state)" = "enabled active" ]; echo $?)" "$(state)"
 apt-get purge -y -q nettle-monitor > "$work/apt" 2>&1; code=$?
-left=$(ls -d /usr/bin/nettle* /var/lib/nettle /etc/nettle /run/nettle /etc/systemd/system/multi-user.target.wants/nettled.service /usr/share/doc/nettle-monitor 2> /dev/null | xargs)
+left=$(ls -d /usr/bin/nettle* /var/lib/nettle /etc/nettle /run/nettle $policy /etc/systemd/system/multi-user.target.wants/nettled.service /usr/share/doc/nettle-monitor 2> /dev/null | xargs)
 check "Purge leaves nothing" "$([ $code = 0 ] && [ -z "$left" ]; echo $?)" "left: ${left:-nothing}"
 
 "$unpacked/install.sh" > /dev/null 2>&1; first=$(state); out=$("$unpacked/install.sh" uninstall 2>&1)
-left=$(ls /usr/bin/nettle* /usr/lib/systemd/system/nettled.service /usr/lib/systemd/user/nettle-notify.service 2> /dev/null | xargs)
+left=$(ls /usr/bin/nettle* /usr/lib/systemd/system/nettled.service /usr/lib/systemd/user/nettle-notify.service $policy 2> /dev/null | xargs)
 check "tar.gz installs and uninstalls" "$([ "$first" = "enabled active" ] && [ -z "$left" ] && [[ $out == *"Nettle is removed"* ]]; echo $?)" "$first, left: ${left:-nothing}"
 
 # --- Other releases, in containers without systemd: the libraries must exist under their names there ---

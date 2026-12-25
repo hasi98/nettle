@@ -39,10 +39,11 @@ done
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 chmod 755 "$root"
 doc=$root/usr/share/doc/nettle-monitor
-mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/lib/systemd/system" "$root/usr/lib/systemd/user" "$doc"
+mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/lib/systemd/system" "$root/usr/lib/systemd/user" "$root/usr/share/polkit-1/actions" "$doc"
 install -m755 "${programs[@]}" "$root/usr/bin/"
 install -m644 packaging/nettled.service "$root/usr/lib/systemd/system/"
 install -m644 packaging/nettle-notify.service "$root/usr/lib/systemd/user/"
+install -m644 packaging/io.github.hasi98.nettle.policy "$root/usr/share/polkit-1/actions/"
 install -m644 README.md packaging/deb/copyright "$doc/"
 gzip -9n < CHANGELOG.md > "$doc/changelog.gz"
 

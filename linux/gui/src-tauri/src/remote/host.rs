@@ -12,12 +12,13 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, sleep_until, timeout, Instant};
 
-use super::answers::{answer, may_change, Greeter};
+use super::answers::{after, answer, After, Greeter};
 use super::net::{close, Close, PAIR_ALPN, PARALLEL_REQUESTS, REMOTE_ALPN};
 use super::pairing::{new_code, Broken, Shown, DECISION_TIME, STEP_TIME};
 use super::store::Controller;
 use super::{
-    firewall, local_net, lock, now, other, random_id, Access, HostStatus, PairingCode, PairingRequest, Remote, RemoteController, Result, MAX_REPLY, MAX_REQUEST,
+    firewall, local_net, lock, now, other, random_id, Access, HostStatus, LockRequest, PairingCode, PairingRequest, Remote, RemoteController,
+    Result, LOCKED, MAX_REPLY, MAX_REQUEST,
 };
 
 const MAX_TRIES: u8 = 5;
@@ -33,6 +34,8 @@ pub struct Host {
     error: Option<String>,
     code: Option<ShownCode>,
     request: Option<Waiting>,
+    /// The paired PC that asked to manage this one, until the user answers.
+    lock_request: Option<LockRequest>,
     /// Open connections by endpoint id.
     live: HashMap<String, Connection>,
     limits: HashMap<String, Arc<Limits>>,
@@ -107,7 +110,7 @@ impl Remote {
             error: host.error.clone().or_else(|| self.store.problem()).or_else(blocked),
             pairing: host.code.as_ref().filter(|c| c.expires > Instant::now()).map(|c| PairingCode { code: c.code.clone(), expires_at: c.expires_at }),
             request: host.request.as_ref().map(|r| PairingRequest { id: r.id.clone(), name: r.name.clone() }),
-            lock_request: None,
+            lock_request: host.lock_request.clone(),
             controllers,
         }
     }
@@ -198,6 +201,31 @@ impl Remote {
         Ok(self.host_changed())
     }
 
+    fn ask_for_lock(&self, id: &str) {
+        let name = self.store.read(|d| d.controllers.iter().find(|c| c.id == id).map(|c| c.name.clone()));
+        lock(&self.host).lock_request = name.map(|name| LockRequest { id: id.into(), name });
+        self.host_changed();
+    }
+
+    /// The PC to lock this one for, if the user agreed to the request that is shown.
+    pub fn host_take_lock_request(&self, id: &str) -> Option<LockRequest> {
+        let request = lock(&self.host).lock_request.take_if(|r| r.id == id);
+        self.host_changed();
+        request
+    }
+
+    /// Refuses to let go of the managing PC while Nettle is locked. The files of this app belong to the
+    /// user, so this only stops the buttons. What must hold is in the service.
+    pub async fn host_check_lock(&self, of: Option<&str>) -> Result<()> {
+        let Ok(state) = self.service.ask(json!({ "cmd": "lock" })).await else { return Ok(()) };
+        let is_closed = state["locked"] == true && state["open_until"].is_null();
+        if !is_closed || state["owner"].is_null() || of.is_some_and(|id| state["owner"]["id"] != id) {
+            return Ok(());
+        }
+        self.emit("nettle:locked", &"main");
+        Err(other(LOCKED))
+    }
+
     pub fn host_set_access(&self, id: &str, access: Access) -> Result<HostStatus> {
         self.store.update(|d| {
             let controller = d.controllers.iter_mut().find(|c| c.id == id).ok_or_else(|| other("This PC is no longer paired."))?;
@@ -211,6 +239,7 @@ impl Remote {
         self.store.update(|d| { d.controllers.retain(|c| c.id != id); Ok(()) })?;
         let mut host = lock(&self.host);
         host.limits.remove(id);
+        host.lock_request.take_if(|r| r.id == id);
         if let Some(conn) = host.live.remove(id) {
             close(&conn, Close::NotPaired);
         }
@@ -363,8 +392,14 @@ impl Remote {
                 let can_control = us.can_control;
                 let answer = answer(&*self.service, &request, us).await;
                 // The Firewall page of this PC may be open. Also after an error: a part may be done.
-                if can_control && may_change(&request) {
-                    self.emit("nettle:firewall-changed", &());
+                match after(&request) {
+                    After::Refresh if can_control => self.emit("nettle:firewall-changed", &()),
+                    After::RefreshLock if can_control => {
+                        self.emit("nettle:firewall-changed", &());
+                        self.emit("nettle:lock-changed", &());
+                    }
+                    After::AskForLock if answer.is_ok() => self.ask_for_lock(&conn.remote_id().to_string()),
+                    _ => {}
                 }
                 answer
             }

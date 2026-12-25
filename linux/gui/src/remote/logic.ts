@@ -231,19 +231,6 @@ export function countdown(expiresAt: number, now: number): string {
   return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
 }
 
-// --- Lock ---
-
-export const MIN_PASSCODE = 6;
-export const MAX_PASSCODE = 128;
-
-/** Why a new passcode cannot be used yet, or null. Counts like the service does. */
-export function newPasscodeProblem(passcode: string, again: string): string | null {
-  const length = [...passcode].length;
-  if (length < MIN_PASSCODE) return `Use at least ${MIN_PASSCODE} characters.`;
-  if (length > MAX_PASSCODE) return `Use at most ${MAX_PASSCODE} characters.`;
-  return passcode === again ? null : "The two passcodes are not the same.";
-}
-
 // --- Speed limits ---
 
 export type SpeedUnit = "K" | "M";

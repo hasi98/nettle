@@ -27,7 +27,7 @@ jobs:
           - name: Core tests
             run: cargo test -p nettle-core
           - name: Service and CLI tests
-            run: cargo test -p nettled -p nettle-cli
+            run: cargo test -p nettle-lock -p nettled -p nettle-cli
           - name: Clippy
             run: cargo clippy --workspace --all-targets --keep-going --message-format short -- -D warnings
           - name: Kernel feature check
@@ -42,6 +42,8 @@ jobs:
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 360 bash scripts/e2e.sh alerts
           - name: Blocking and limits (Intel and AMD)
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
+          - name: Lock
+            run: cargo build --release -p nettled -p nettle-cli && cargo build --release -p nettle-lock --example manager && sudo CI=true timeout 360 bash scripts/e2e.sh lock
           - name: Remote control over SSH
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 120 ./scripts/e2e.sh remote
           - name: Monitoring (ARM)

@@ -156,7 +156,7 @@ function ChangeLog() {
     <ul className="mg-log">{data?.log.slice(0, most).map((entry, index) => {
       const change = describeChange(entry, formatDateTime);
       return <li key={`${entry.ts} ${index}`}>
-        <span title={change.path ?? undefined}><b>{change.app ?? "All apps"}</b> {change.text}</span>
+        <span title={change.path ?? undefined}><b>{change.app ?? "Nettle"}</b> {change.text}</span>
         <small>{entry.actor === "service" ? "Automatic" : "A user"} · {formatDateTime(entry.ts)}</small>
       </li>;
     })}</ul>

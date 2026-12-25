@@ -12,8 +12,8 @@ use iroh::{Endpoint, RelayMode};
 use serde_json::{json, Value};
 use tokio::time::{sleep, Instant};
 
-use super::answers::{answer, Greeter, Service};
-use super::lock_messages::{open, verify_command, Challenge, LOCKED};
+use super::answers::{after, answer, After, Greeter, Service};
+use super::lock_messages::{open, verify_command, Challenge, EphemeralPrivateKey};
 use super::net::{PcLink, REMOTE_ALPN};
 use super::store::Device;
 use super::*;
@@ -22,11 +22,56 @@ const FIREFOX: &str = "/usr/lib/firefox/firefox";
 const STEAM: &str = "/home/anna/.steam/steam";
 const MIB: u64 = 1 << 20;
 
+/// The service of a PC, as far as the lock matters.
+#[derive(Default)]
+struct Locking {
+    /// The key of the PC that manages this one. Some means locked.
+    owner: Option<String>,
+    seed: [u8; 32],
+    challenge: Option<(Challenge, EphemeralPrivateKey)>,
+    passcode: Option<String>,
+}
+
+impl Locking {
+    fn status(&self) -> Value {
+        let owner = self.owner.as_ref().map(|id| json!({ "id": id, "name": "Desk" }));
+        json!({
+            "available": true, "locked": self.owner.is_some(), "open_until": null, "owner": owner, "has_passcode": self.passcode.is_some(),
+            "wait_until": null, "admin_account": false, "uid": 1000,
+        })
+    }
+
+    fn challenge(&mut self) -> Value {
+        let (challenge, private) = Challenge::new(&self.seed).unwrap();
+        self.challenge = Some((challenge.clone(), private));
+        json!(challenge)
+    }
+
+    /// Checks a signed request and gives back its command.
+    fn check(&mut self, request: &Value) -> Result<Value, String> {
+        let owner = self.owner.clone().ok_or("No other PC manages this one.")?;
+        let (challenge, private) = self.challenge.take().ok_or("This took too long. Try again.")?;
+        let text = |field: &str| request[field].as_str().unwrap();
+        verify_command(&owner, &challenge.service, text("nonce"), text("command"), text("signature")).map_err(|_| format!("{LOCKED} Only Desk can change it."))?;
+        let command: Value = serde_json::from_str(text("command")).unwrap();
+        match command["cmd"].as_str().unwrap() {
+            "lock_passcode" => {
+                let sealed = serde_json::from_value::<Option<_>>(command["sealed"].clone()).unwrap();
+                self.passcode = sealed.map(|sealed| open(private, text("nonce"), &sealed).unwrap());
+            }
+            "lock_off" => self.owner = None,
+            _ => {}
+        }
+        Ok(command)
+    }
+}
+
 /// Answers like `nettled`, with more fields than another PC may see.
 #[derive(Default)]
 struct Fake {
     asked: Mutex<Vec<Value>>,
     stopped: Mutex<bool>,
+    locking: Mutex<Locking>,
 }
 
 impl Fake {
@@ -35,6 +80,7 @@ impl Fake {
             return Err("The Nettle service is not running on that PC.".into());
         }
         lock(&self.asked).push(request.clone());
+        let mut locking = lock(&self.locking);
         let tick = json!({
             "ts": 100, "total_down_bps": 1000, "total_up_bps": 100, "dropped_events": 3,
             "apps": [{ "exe_path": FIREFOX, "name": "firefox", "down_bps": 1000, "up_bps": 100, "pid": 4 }],
@@ -59,6 +105,17 @@ impl Fake {
             "connections" => json!({ "connections": [{ "app": "firefox", "proto": "tcp", "incoming": false, "remote_addr": "203.0.113.1", "user": "anna" }] }),
             "rules" => json!({ "rules": [{ "app_name": "steam", "exe_path": STEAM, "direction": "in", "action": "block", "expires_at": null, "enabled": true, "id": 1 }] }),
             "limits" => json!({ "limits": [{ "app": "steam", "exe_path": STEAM, "download_bps": MIB, "upload_bps": null, "id": 1 }], "error": null }),
+            "lock" => locking.status(),
+            "lock_challenge" => locking.challenge(),
+            "signed" => {
+                let command = locking.check(request)?;
+                lock(&self.asked).push(command);
+                json!({ "app": "firefox" })
+            }
+            "block" | "unblock" | "limit" | "panic" if locking.owner.is_some() => {
+                lock(&self.asked).pop();
+                return Err(LOCKED.into());
+            }
             "block" | "unblock" | "limit" => json!({ "app": "firefox", "exe_path": request["app"] }),
             "panic" => json!({ "blocks": 1, "limits": 0 }),
             other => panic!("{other} must never reach the service"),
@@ -68,6 +125,10 @@ impl Fake {
     fn changes(&self) -> Vec<Value> {
         let is_change = |r: &&Value| ["block", "unblock", "limit", "panic"].contains(&r["cmd"].as_str().unwrap());
         lock(&self.asked).iter().filter(is_change).cloned().collect()
+    }
+
+    fn set_owner(&self, id: Option<&str>) {
+        lock(&self.locking).owner = id.map(String::from);
     }
 }
 
@@ -131,7 +192,8 @@ async fn other_requests_of_the_service_stay_here() {
     let fake = Fake::default();
     for cmd in [
         "flows", "feed", "ports", "breakdown", "alerts", "plan", "devices", "log", "metrics", "alerts_read", "alerts_mute", "alerts_kind",
-        "plan_set", "plan_off", "device_scan", "device_rename", "device_watch", "format", "",
+        "plan_set", "plan_off", "device_scan", "device_rename", "device_watch", "format", "", "lock_open", "lock_close", "lock_remove", "lock_off",
+        "lock_set_passcode", "lock_passcode", "lock_on", "lock_grant",
     ] {
         let request = json!({ "cmd": cmd, "app": null, "days": 1, "by": "user", "limit": 1, "after": null, "on": true, "device": "x", "name": "x", "kind": "x" });
         assert!(ask(&fake, true, request).await.unwrap_err().contains("Unknown request"), "{cmd}");
@@ -162,7 +224,7 @@ async fn only_whole_paths_of_known_apps_count() {
 #[tokio::test]
 async fn view_only_changes_nothing() {
     let fake = Fake::default();
-    let lock_requests = ["lock_request", "lock_challenge", "signed"].map(|cmd| json!({ "cmd": cmd }));
+    let lock_requests = ["lock_request", "lock_challenge", "signed"].map(|cmd| json!({ "cmd": cmd, "command": "", "nonce": "", "signature": "" }));
     for request in changing_requests().into_iter().chain(lock_requests) {
         assert_eq!(ask(&fake, false, request).await.unwrap_err(), VIEW_ONLY);
     }
@@ -184,15 +246,35 @@ async fn passes_changes_on_as_they_came() {
 }
 
 #[tokio::test]
-async fn a_linux_pc_says_that_it_has_no_lock() {
+async fn everyone_sees_the_lock_and_no_one_changes_a_locked_pc() {
     let fake = Fake::default();
+    fake.set_owner(Some("ab"));
     let status = ask(&fake, false, json!({ "cmd": "lock" })).await.unwrap();
-    assert!(status["available"] == false && status["locked"] == false && status["owner"].is_null());
-    for cmd in ["lock_request", "lock_challenge", "signed"] {
-        let signed = json!({ "cmd": cmd, "command": "{\"cmd\":\"panic\"}", "nonce": "", "signature": "" });
-        assert!(ask(&fake, true, signed).await.unwrap_err().contains("cannot be locked"));
+    assert_eq!(status, json!({
+        "available": true, "locked": true, "open_until": null, "owner": { "id": "ab", "name": "Desk" }, "has_passcode": false, "wait_until": null,
+        "admin_account": false,
+    }));
+    for request in changing_requests() {
+        // The other side signs the command when it reads exactly this.
+        assert_eq!(ask(&fake, true, request).await.unwrap_err(), "Nettle is locked on this PC.");
     }
-    assert!(lock(&fake.asked).is_empty());
+    let signed = json!({ "cmd": "signed", "command": "{\"cmd\":\"panic\"}", "nonce": "x", "signature": "y" });
+    assert!(ask(&fake, true, signed.clone()).await.is_err());
+    // The text of a command goes to the service as it came, with nothing added to the request.
+    let mut more = signed.clone();
+    more["passcode"] = "secret1".into();
+    assert!(ask(&fake, true, more).await.is_err());
+    assert_eq!(*lock(&fake.asked).last().unwrap(), signed);
+    assert!(fake.changes().is_empty());
+}
+
+#[test]
+fn knows_what_follows_a_request() {
+    let after = |request: Value| after(request.to_string().as_bytes());
+    assert_eq!(after(changing_requests()[1].clone()), After::Refresh);
+    assert_eq!(after(json!({ "cmd": "signed", "command": "", "nonce": "", "signature": "" })), After::RefreshLock);
+    assert_eq!(after(json!({ "cmd": "lock_request" })), After::AskForLock);
+    assert_eq!(after(json!({ "cmd": "lock" })), After::Nothing);
 }
 
 struct Pc {
@@ -452,12 +534,8 @@ async fn manages_servers_and_reports_a_damaged_list_once() {
 /// Plays the app and the service of a Windows PC, as far as the lock and icons matter.
 #[derive(Default)]
 struct Windows {
-    /// The key of the PC that manages this one. Some means locked.
-    owner: Option<String>,
+    locking: Locking,
     asked_for_lock: bool,
-    seed: [u8; 32],
-    challenge: Option<(Challenge, super::lock_messages::EphemeralPrivateKey)>,
-    passcode: Option<String>,
     commands: Vec<Value>,
     icon: Option<Vec<u8>>,
 }
@@ -472,34 +550,17 @@ impl Windows {
                 use base64::prelude::{Engine, BASE64_STANDARD};
                 self.icon.as_ref().map(|png| json!({ "png": BASE64_STANDARD.encode(png) })).ok_or_else(|| "Unknown app.".into())
             }
-            "lock" => Ok(json!({ "available": true, "locked": self.owner.is_some(), "owner": self.owner.as_ref().map(|id| json!({ "id": id, "name": "Desk" })) })),
+            "lock" => Ok(self.locking.status()),
             "lock_request" => {
                 self.asked_for_lock = true;
                 Ok(json!({}))
             }
-            "lock_challenge" => {
-                let (challenge, private) = Challenge::new(&self.seed).unwrap();
-                self.challenge = Some((challenge.clone(), private));
-                Ok(json!(challenge))
-            }
+            "lock_challenge" => Ok(self.locking.challenge()),
             "signed" => {
-                let owner = self.owner.clone().ok_or("No other PC manages this one.")?;
-                let (challenge, private) = self.challenge.take().ok_or("This took too long. Try again.")?;
-                let text = |field: &str| request[field].as_str().unwrap();
-                verify_command(&owner, &challenge.service, text("nonce"), text("command"), text("signature")).map_err(|_| format!("{LOCKED} Only Desk can change it."))?;
-                let command: Value = serde_json::from_str(text("command")).unwrap();
-                match command["cmd"].as_str().unwrap() {
-                    "lock_passcode" => {
-                        let sealed = serde_json::from_value::<Option<_>>(command["sealed"].clone()).unwrap();
-                        self.passcode = sealed.map(|sealed| open(private, text("nonce"), &sealed).unwrap());
-                    }
-                    "lock_off" => self.owner = None,
-                    _ => {}
-                }
-                self.commands.push(command);
+                self.commands.push(self.locking.check(request)?);
                 Ok(json!({ "app": "Chrome" }))
             }
-            _ if self.owner.is_some() => Err(LOCKED.into()),
+            _ if self.locking.owner.is_some() => Err(LOCKED.into()),
             _ => {
                 self.commands.push(request.clone());
                 Ok(json!({ "app": "Chrome" }))
@@ -555,35 +616,83 @@ async fn manages_a_locked_pc_with_signed_commands() {
     assert!(lock(&windows).asked_for_lock);
     assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], false);
 
-    lock(&windows).owner = Some(us.clone());
+    lock(&windows).locking.owner = Some(us.clone());
     assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], true);
     viewer.remote.request(&id, &block).await.unwrap();
     assert_eq!(lock(&windows).commands.pop().unwrap(), block);
 
     assert!(viewer.remote.lock_passcode(&id, Some("short")).await.unwrap_err().message.contains("at least 6"));
     viewer.remote.lock_passcode(&id, Some("secret1")).await.unwrap();
-    assert_eq!(lock(&windows).passcode.as_deref(), Some("secret1"));
+    assert_eq!(lock(&windows).locking.passcode.as_deref(), Some("secret1"));
     assert!(!lock(&windows).commands.pop().unwrap().to_string().contains("secret1"));
     viewer.remote.lock_passcode(&id, None).await.unwrap();
-    assert!(lock(&windows).passcode.is_none());
+    assert!(lock(&windows).locking.passcode.is_none());
 
     // Something else answers in the name of the service: nothing is sent to it, above all no passcode.
     let before = lock(&windows).commands.len();
-    lock(&windows).seed = [9; 32];
+    lock(&windows).locking.seed = [9; 32];
     assert!(viewer.remote.lock_passcode(&id, Some("secret2")).await.unwrap_err().message.contains("could not be trusted"));
     assert!(viewer.remote.request(&id, &block).await.is_err());
     assert_eq!(lock(&windows).commands.len(), before);
-    lock(&windows).seed = [0; 32];
+    lock(&windows).locking.seed = [0; 32];
 
     viewer.remote.lock_off(&id).await.unwrap();
-    assert!(lock(&windows).owner.is_none());
+    assert!(lock(&windows).locking.owner.is_none());
+}
+
+#[tokio::test]
+async fn a_linux_pc_is_locked_and_managed_from_another_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, viewer, id) = connected(dir.path(), Access::Control).await;
+    let us = viewer.remote.store.secret_key().unwrap().public().to_string();
+    let block = &changing_requests()[0];
+    let count = |event: &str| lock(&host.events).iter().filter(|e| e.0 == event).count();
+
+    // The other user sees who asks. Nothing is locked before an administrator agreed.
+    viewer.remote.lock_request(&id).await.unwrap();
+    eventually("the question", || host.remote.host_status().lock_request.is_some()).await;
+    assert!(lock(&host.events).iter().any(|e| e.0 == "nettle:remote-host" && e.1["lock_request"] == json!({ "id": us, "name": "viewer" })));
+    assert!(host.remote.host_take_lock_request("another").is_none());
+    assert_eq!(host.remote.host_take_lock_request(&us).unwrap().name, "viewer");
+    assert!(host.remote.host_status().lock_request.is_none());
+    assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], false);
+    host.remote.host_check_lock(None).await.unwrap();
+
+    host.service.set_owner(Some(&us));
+    let status = viewer.remote.lock_status(&id).await.unwrap();
+    assert!(status["mine"] == true && status["available"] == true && status["admin_account"].is_boolean() && status["uid"].is_null());
+    viewer.remote.request(&id, block).await.unwrap();
+    assert_eq!(host.service.changes(), std::slice::from_ref(block));
+    assert!(count("nettle:lock-changed") == 1 && count("nettle:firewall-changed") >= 1);
+
+    viewer.remote.lock_passcode(&id, Some("secret1")).await.unwrap();
+    assert_eq!(lock(&host.service.locking).passcode.as_deref(), Some("secret1"));
+    assert!(!json!(*lock(&host.service.asked)).to_string().contains("secret1"));
+
+    // The buttons that would let go of the managing PC do not work. Those for other PCs do.
+    for refused in [host.remote.host_check_lock(None).await, host.remote.host_check_lock(Some(&us)).await] {
+        assert_eq!(refused.unwrap_err().message, LOCKED);
+    }
+    assert_eq!(count("nettle:locked"), 2);
+    host.remote.host_check_lock(Some("another")).await.unwrap();
+
+    // A PC that may only look manages nothing any more, and one that is forgotten does not ask any more.
+    host.remote.host_set_access(&us, Access::View).unwrap();
+    assert_eq!(viewer.remote.lock_off(&id).await.unwrap_err(), other(VIEW_ONLY));
+    host.remote.host_set_access(&us, Access::Control).unwrap();
+    viewer.remote.lock_off(&id).await.unwrap();
+    assert!(lock(&host.service.locking).owner.is_none());
+    host.remote.host_check_lock(None).await.unwrap();
+    viewer.remote.lock_request(&id).await.unwrap();
+    eventually("the question", || host.remote.host_status().lock_request.is_some()).await;
+    assert!(host.remote.host_forget(&us).unwrap().lock_request.is_none());
 }
 
 #[tokio::test]
 async fn changes_nothing_on_a_pc_that_another_one_manages() {
     let dir = tempfile::tempdir().unwrap();
     let (windows, _endpoint, viewer, id) = windows_pc(dir.path()).await;
-    lock(&windows).owner = Some("ab".repeat(32));
+    lock(&windows).locking.owner = Some("ab".repeat(32));
     assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], false);
     for request in changing_requests() {
         assert!(viewer.remote.request(&id, &request).await.unwrap_err().message.contains("Only Desk"));

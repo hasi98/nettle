@@ -130,7 +130,7 @@ jobs:
           deb=$(ls src-tauri/target/release/bundle/deb/*.deb)
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
-          for line in "Package: nettle-monitor-gui" "Recommends: nettle-monitor, openssh-client" "Architecture: ${{ matrix.arch }}"; do
+          for line in "Package: nettle-monitor-gui" "Recommends: nettle-monitor, openssh-client, pkexec | policykit-1" "Architecture: ${{ matrix.arch }}"; do
             dpkg-deb --field "$deb" | grep -qx "$line" || { echo "::error::The .deb has no line \"$line\""; exit 1; }
           done
           for library in libwebkit2gtk-4.1-0 libgtk-3-0 appindicator3-1; do

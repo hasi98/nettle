@@ -11,7 +11,7 @@ name=nettle-linux-$arch
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/$name" target/package
 install -m755 target/release/nettled target/release/nettle scripts/install.sh "$work/$name/"
-install -m644 packaging/nettled.service packaging/nettle-notify.service README.md CHANGELOG.md ../LICENSE "$work/$name/"
+install -m644 packaging/nettled.service packaging/nettle-notify.service packaging/io.github.hasi98.nettle.policy README.md CHANGELOG.md ../LICENSE "$work/$name/"
 install -m644 packaging/deb/copyright "$work/$name/NOTICES"
 tar -C "$work" --owner=0 --group=0 -czf "target/package/$name.tar.gz" "$name"
 echo "target/package/$name.tar.gz"

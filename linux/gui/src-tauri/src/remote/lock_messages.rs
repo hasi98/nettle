@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the Nettle service of a locked Windows PC and the PC that manages it must agree on.
-//! A copy of `crates/nettle-lock` of the Windows version: every byte must stay the same there and here.
-//! This computer only manages others, so the half of the service is here for the tests.
+//! What the Nettle service of a locked PC and the PC that manages it must agree on.
+//! A copy of `linux/crates/nettle-lock`, which is the same on Windows: every byte must stay the same.
+//! This app only manages others and leaves its own lock to the service, so the half of the service is here for the tests.
 //!
 //! The program that carries the messages runs as the user of the locked PC, so it is not trusted:
 //! - The service gives out a [`Challenge`], signed with its own key.

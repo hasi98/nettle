@@ -5,6 +5,7 @@
 #   insight   who is behind traffic: service, user, container, port; metrics and CSV
 #   control   blocking and speed limits
 #   alerts    alerts, data plan, devices, countries, report
+#   lock      who may change things, the passcode, and the PC that manages the lock
 #   remote    the Windows app over SSH
 #   package   the .deb and .tar.gz files in target/package
 # Installs Nettle on a throwaway machine and checks it against real traffic. For CI only: it
@@ -15,8 +16,8 @@ cd "$(dirname "$0")/.." || exit 2
 
 part=${1:-}
 case $part in
-    monitor | insight | control | alerts | remote | package) ;;
-    *) echo "Usage: e2e.sh monitor|insight|control|alerts|remote|package"; exit 2 ;;
+    monitor | insight | control | alerts | lock | remote | package) ;;
+    *) echo "Usage: e2e.sh monitor|insight|control|alerts|lock|remote|package"; exit 2 ;;
 esac
 
 failed=0 summary=""
@@ -277,10 +278,11 @@ fi
 
 if [ "$part" = insight ]; then . scripts/e2e-insight.sh; fi
 if [ "$part" = alerts ]; then . scripts/e2e-alerts.sh; fi
+if [ "$part" = lock ]; then . scripts/e2e-lock.sh; fi
 
 if [ "$part" = remote ]; then
 # --- The Windows app's way in: `nettle bridge` through a real SSH server ---
-pack=$(mktemp -d); cp target/release/{nettled,nettle} packaging/*.service scripts/install.sh "$pack/"
+pack=$(mktemp -d); cp target/release/{nettled,nettle} packaging/*.service packaging/*.policy scripts/install.sh "$pack/"
 useradd -m -s /bin/bash nettle-member; useradd -m -s /bin/bash nettle-other
 out=$(SUDO_USER=nettle-member "$pack/install.sh" 2>&1)
 check "Installer creates the group and explains it" "$([ $? = 0 ] && getent group nettle > /dev/null && [[ $out == *"usermod -aG nettle nettle-member"* ]]; echo $?)" "$(tail -2 <<< "$out" | head -1)"

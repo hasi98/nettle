@@ -4,13 +4,14 @@
 //!
 //! One JSON request line per connection, answered with one JSON line: `{"ok": ...}` or
 //! `{"error": "..."}`. File permissions decide who may connect: root, plus members of the
-//! `nettle` group if that group exists.
+//! `nettle` group if that group exists. While Nettle is locked, only root may change things.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +26,8 @@ use serde_json::{json, Value};
 use crate::devices::Devices;
 use crate::history::{self, Unsaved};
 use crate::live::Live;
+use crate::lock::{Lock, Owner};
+use crate::lock_requests::{self, Asker};
 use crate::metrics::{self, Gauges};
 use crate::now_utc_secs;
 use crate::recent::{self, Recent};
@@ -36,6 +39,9 @@ use crate::{alerts, plan, ports};
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const MAX_DAYS: u32 = 3660;
 const MAX_USAGE_POINTS: usize = 500_000;
+/// Requests at the same time from users who are not root. They must not use up the threads and files
+/// of the service, because every block ends when it fails.
+const MAX_GUESTS: usize = 64;
 const GROUP: &std::ffi::CStr = c"nettle";
 
 pub struct State {
@@ -52,6 +58,7 @@ pub struct State {
     pub db_path: PathBuf,
     pub settings: Settings,
     pub rules: Rules,
+    pub lock: Lock,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +100,29 @@ enum Request {
     Limit { app: String, down: Option<u64>, up: Option<u64>, off: bool, #[serde(default)] replace: bool },
     Limits,
     Panic,
+    Lock,
+    LockChallenge,
+    Signed { command: String, nonce: String, signature: String },
+    LockOpen { passcode: Option<String> },
+    LockClose,
+    LockRemove { passcode: Option<String> },
+    LockSetPasscode { new: Option<String>, old: Option<String> },
+    LockOn { owner: Option<Owner>, #[serde(default)] grant: bool },
+    LockGrant,
+}
+
+/// What everyone may still do while Nettle is locked. Everything that is not in this list counts as a
+/// change, so a new request is refused until somebody decides. The requests of the lock check for
+/// themselves who may send them.
+fn works_while_locked(request: &Request) -> bool {
+    use Request::*;
+    matches!(
+        request,
+        Status | Live | Recent | Flows | Feed { .. } | Ports | Metrics | Breakdown { .. } | Log { .. } | Alerts { .. }
+            | AlertsRead { .. } | Plan | Devices | DeviceScan { .. } | Apps | Usage { .. } | History { .. }
+            | Connections { .. } | Rules | Limits | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
+            | LockRemove { .. } | LockSetPasscode { .. } | LockOn { .. } | LockGrant
+    )
 }
 
 pub fn listen(path: &Path) -> Result<UnixListener, String> {
@@ -120,12 +150,22 @@ pub fn listen(path: &Path) -> Result<UnixListener, String> {
 }
 
 pub fn serve(listener: UnixListener, state: Arc<State>) -> std::io::Result<()> {
+    let guests = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new().name("nettle-socket".into()).spawn(move || {
         for stream in listener.incoming() {
             match stream {
-                Ok(stream) => {
+                Ok(mut stream) => {
+                    let asker = Asker::of(&stream);
+                    let guest = (!asker.is_admin()).then(|| Guest::new(&guests));
+                    if guest.is_some() && guests.load(Ordering::SeqCst) > MAX_GUESTS {
+                        let _ = writeln!(stream, "{}", json!({ "error": "Nettle is busy. Try again." }));
+                        continue;
+                    }
                     let state = Arc::clone(&state);
-                    let _ = std::thread::Builder::new().spawn(move || answer(stream, &state));
+                    let _ = std::thread::Builder::new().spawn(move || {
+                        let _guest = guest;
+                        answer(stream, asker, &state);
+                    });
                 }
                 // For example too many open files. Do not spin.
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -135,7 +175,23 @@ pub fn serve(listener: UnixListener, state: Arc<State>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn answer(mut stream: UnixStream, state: &State) {
+/// Counts one request until it is dropped.
+struct Guest(Arc<AtomicUsize>);
+
+impl Guest {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn answer(mut stream: UnixStream, asker: Asker, state: &State) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
@@ -144,7 +200,7 @@ fn answer(mut stream: UnixStream, state: &State) {
     }
     let result = serde_json::from_str(&line)
         .map_err(|_| "Unknown request. Are `nettle` and `nettled` the same version?".to_string())
-        .and_then(|request| handle(request, state));
+        .and_then(|request| handle(request, asker, state));
     let reply = match result {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error }),
@@ -294,7 +350,10 @@ pub fn metrics_text(state: &State) -> String {
     })
 }
 
-fn handle(request: Request, state: &State) -> Result<Value, String> {
+fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String> {
+    if !works_while_locked(&request) && !asker.is_admin() && state.lock.is_closed() {
+        return Err(nettle_lock::LOCKED.into());
+    }
     let now = now_utc_secs();
     let tz = local_tz_offset_secs();
     let today = local_midnight_utc(now, tz);
@@ -311,6 +370,17 @@ fn handle(request: Request, state: &State) -> Result<Value, String> {
         Request::Limit { app, down, up, off, replace } => state.rules.limit(&app, down, up, off, replace),
         Request::Limits => state.rules.limits(),
         Request::Panic => state.rules.panic(),
+        Request::Lock => lock_requests::status(state, asker),
+        Request::LockChallenge => lock_requests::challenge(state),
+        Request::Signed { command, nonce, signature } => lock_requests::signed(state, &command, &nonce, &signature),
+        Request::LockOpen { passcode } => lock_requests::open(state, asker, passcode.as_deref()),
+        Request::LockClose => lock_requests::close(state, asker),
+        Request::LockRemove { passcode } => lock_requests::remove(state, asker, passcode.as_deref()),
+        Request::LockSetPasscode { new, old } => {
+            lock_requests::choose_passcode(state, asker, new.as_deref(), old.as_deref())
+        }
+        Request::LockOn { owner, grant } => lock_requests::turn_on(state, asker, owner, grant),
+        Request::LockGrant => lock_requests::grant(state, asker),
         Request::Flows => Ok(state.live.flows()),
         Request::Feed { after } => Ok(state.live.feed(after)),
         Request::Ports => ports::list(&mut state.who.lock().unwrap_or_else(|e| e.into_inner())),
@@ -455,41 +525,66 @@ mod tests {
         assert!(id("chrome").unwrap_err().contains("No app matches"));
     }
 
+    /// Every request, and whether everyone may send it while Nettle is locked.
+    const REQUESTS: [(&str, bool); 40] = [
+        (r#"{"cmd":"status"}"#, true),
+        (r#"{"cmd":"live"}"#, true),
+        (r#"{"cmd":"recent"}"#, true),
+        (r#"{"cmd":"history","from":1,"to":2,"resolution":"auto","app":null}"#, true),
+        (r#"{"cmd":"apps"}"#, true),
+        (r#"{"cmd":"usage","app":null,"days":7}"#, true),
+        (r#"{"cmd":"connections","app":"curl","limit":50}"#, true),
+        (r#"{"cmd":"block","app":"curl","directions":["in","out"],"seconds":null}"#, false),
+        (r#"{"cmd":"unblock","app":"curl"}"#, false),
+        (r#"{"cmd":"rules"}"#, true),
+        (r#"{"cmd":"limit","app":"curl","down":65536,"up":null,"off":false}"#, false),
+        (r#"{"cmd":"limits"}"#, true),
+        (r#"{"cmd":"panic"}"#, false),
+        (r#"{"cmd":"flows"}"#, true),
+        (r#"{"cmd":"feed","after":null}"#, true),
+        (r#"{"cmd":"ports"}"#, true),
+        (r#"{"cmd":"metrics"}"#, true),
+        (r#"{"cmd":"breakdown","by":"host","app":null,"days":7}"#, true),
+        (r#"{"cmd":"log","limit":50}"#, true),
+        (r#"{"cmd":"alerts","after":null,"unread":false,"limit":50}"#, true),
+        (r#"{"cmd":"alerts_read"}"#, true),
+        (r#"{"cmd":"alerts_mute","app":"curl","muted":true}"#, false),
+        (r#"{"cmd":"alerts_kind","kind":"spike","on":false}"#, false),
+        (r#"{"cmd":"plan"}"#, true),
+        (r#"{"cmd":"plan_set","limit_bytes":1,"cycle":null,"reset_day":null,"used_bytes":null,"include_lan":null}"#, false),
+        (r#"{"cmd":"plan_off"}"#, false),
+        (r#"{"cmd":"devices"}"#, true),
+        (r#"{"cmd":"device_scan","interface":null}"#, true),
+        (r#"{"cmd":"device_rename","device":"10.0.0.2","name":"tv"}"#, false),
+        (r#"{"cmd":"device_watch","on":true,"every_minutes":null}"#, false),
+        // Each of these checks for itself who may do what.
+        (r#"{"cmd":"lock"}"#, true),
+        (r#"{"cmd":"lock_challenge"}"#, true),
+        (r#"{"cmd":"signed","command":"{}","nonce":"00","signature":"00"}"#, true),
+        (r#"{"cmd":"lock_open","passcode":null}"#, true),
+        (r#"{"cmd":"lock_close"}"#, true),
+        (r#"{"cmd":"lock_remove","passcode":"secret1"}"#, true),
+        (r#"{"cmd":"lock_set_passcode","new":"secret1","old":null}"#, true),
+        (r#"{"cmd":"lock_on","owner":{"id":"00","name":"Main PC"}}"#, true),
+        (r#"{"cmd":"lock_on","owner":null,"grant":true}"#, true),
+        (r#"{"cmd":"lock_grant"}"#, true),
+    ];
+
     #[test]
-    fn requests_match_what_the_command_sends() {
-        for text in [
-            r#"{"cmd":"status"}"#,
-            r#"{"cmd":"live"}"#,
-            r#"{"cmd":"recent"}"#,
-            r#"{"cmd":"history","from":1,"to":2,"resolution":"auto","app":null}"#,
-            r#"{"cmd":"apps"}"#,
-            r#"{"cmd":"usage","app":null,"days":7}"#,
-            r#"{"cmd":"connections","app":"curl","limit":50}"#,
-            r#"{"cmd":"block","app":"curl","directions":["in","out"],"seconds":null}"#,
-            r#"{"cmd":"unblock","app":"curl"}"#,
-            r#"{"cmd":"rules"}"#,
-            r#"{"cmd":"limit","app":"curl","down":65536,"up":null,"off":false}"#,
-            r#"{"cmd":"limits"}"#,
-            r#"{"cmd":"panic"}"#,
-            r#"{"cmd":"flows"}"#,
-            r#"{"cmd":"feed","after":null}"#,
-            r#"{"cmd":"ports"}"#,
-            r#"{"cmd":"metrics"}"#,
-            r#"{"cmd":"breakdown","by":"host","app":null,"days":7}"#,
-            r#"{"cmd":"log","limit":50}"#,
-            r#"{"cmd":"alerts","after":null,"unread":false,"limit":50}"#,
-            r#"{"cmd":"alerts_read"}"#,
-            r#"{"cmd":"alerts_mute","app":"curl","muted":true}"#,
-            r#"{"cmd":"alerts_kind","kind":"spike","on":false}"#,
-            r#"{"cmd":"plan"}"#,
-            r#"{"cmd":"plan_set","limit_bytes":1,"cycle":null,"reset_day":null,"used_bytes":null,"include_lan":null}"#,
-            r#"{"cmd":"plan_off"}"#,
-            r#"{"cmd":"devices"}"#,
-            r#"{"cmd":"device_scan","interface":null}"#,
-            r#"{"cmd":"device_rename","device":"10.0.0.2","name":"tv"}"#,
-            r#"{"cmd":"device_watch","on":true,"every_minutes":null}"#,
-        ] {
-            assert!(serde_json::from_str::<Request>(text).is_ok(), "{text}");
+    fn requests_match_what_the_command_sends_and_the_lock_refuses_changes() {
+        for (text, allowed) in REQUESTS {
+            let request = serde_json::from_str::<Request>(text).expect(text);
+            assert_eq!(works_while_locked(&request), allowed, "{text}");
         }
+    }
+
+    #[test]
+    fn requests_are_counted_until_they_end() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let (one, two) = (Guest::new(&count), Guest::new(&count));
+        drop(one);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        drop(two);
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 }

@@ -25,6 +25,8 @@ mod tests;
 
 pub use answers::LocalService;
 pub use icon_store::is_icon;
+pub use lock_messages::LOCKED;
+pub use locking::passcode_problem;
 pub use manager::{Options, Remote};
 
 use std::sync::{Mutex, MutexGuard};
@@ -184,6 +186,13 @@ pub struct PairingRequest {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LockRequest {
+    /// The endpoint id of the PC that asks.
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct HostStatus {
     pub enabled: bool,
@@ -191,8 +200,7 @@ pub struct HostStatus {
     pub error: Option<String>,
     pub pairing: Option<PairingCode>,
     pub request: Option<PairingRequest>,
-    /// Always empty: only a Windows PC can be locked. The page expects the field.
-    pub lock_request: Option<()>,
+    pub lock_request: Option<LockRequest>,
     pub controllers: Vec<RemoteController>,
 }
 

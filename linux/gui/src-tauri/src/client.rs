@@ -96,6 +96,12 @@ pub fn ask(request: &Value) -> Result<Value, Failure> {
     ask_at(&socket_path(), request, &LIMITS)
 }
 
+/// The same, without holding up anything else: every request gets a thread, so a slow history does
+/// not delay the live speeds.
+pub async fn ask_aside(request: Value) -> Result<Value, Failure> {
+    tauri::async_runtime::spawn_blocking(move || ask(&request)).await.unwrap_or(Err(Failure::NoAnswer))
+}
+
 fn ask_at(path: &Path, request: &Value, limits: &Limits) -> Result<Value, Failure> {
     if !request.get("cmd").is_some_and(Value::is_string) {
         return Err(Failure::BadRequest);
