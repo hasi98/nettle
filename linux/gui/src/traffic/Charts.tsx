@@ -26,7 +26,7 @@ export function Chart({ option, label, onPick }: { option: (c: Colors) => Option
   pick.current = onPick;
   useEffect(() => {
     if (!box.current) return;
-    const chart = echarts.init(box.current);
+    const chart = echarts.chartIn(box.current);
     chart.on("click", (event) => pick.current?.(event.data));
     draw.current = () => {
       const c = colors();
@@ -74,6 +74,13 @@ export function SpeedChart({ bands, secs, end, stacked, small = false, label }: 
   })} />;
 }
 
+/** A mark in the graph: a circle for one sign, a pill for longer texts. */
+function pill(text: string) {
+  const height = 18;
+  const width = Math.max(height, Math.ceil(echarts.format.getTextRect(text, `700 9px ${echarts.FONT}`).width) + 10);
+  return { symbol: `path://M9 0H${width - 9}A9 9 0 0 1 ${width - 9} 18H9A9 9 0 0 1 9 0Z`, symbolSize: [width, height] };
+}
+
 export interface Mark { ms: number; text: string; title: string; color: string; id: number }
 
 /** 14:05, or 24 Dec when the points are days apart. */
@@ -111,8 +118,8 @@ export function LayerChart({ layers, from, to, step, marks, onMark, label }: {
       areaStyle: { opacity: 0.64, color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: layer.color }, { offset: 1, color: `${layer.color}40` }]) },
       emphasis: { focus: "series" }, data: layer.points, z: layer.path === OTHER_PATH ? 1 : 2,
       markPoint: i > 0 ? undefined : {
-        symbol: "circle", symbolSize: 18, symbolOffset: [0, -10], label: { fontSize: 9, fontWeight: 700, color: "#fff" },
-        data: marks.map((m) => ({ name: m.title, value: m.text, mark: m.id, coord: [m.ms, 0], itemStyle: { color: m.color } })),
+        symbolOffset: [0, -10], label: { fontSize: 9, fontWeight: 700, color: "#fff" },
+        data: marks.map((m) => ({ ...pill(m.text), name: m.title, value: m.text, mark: m.id, coord: [m.ms, 0], itemStyle: { color: m.color } })),
       },
     })),
   })} />;

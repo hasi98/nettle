@@ -8,7 +8,7 @@ const MOST = 16;
 
 /** Marks for the alerts in the graph. Alerts that are close together share one, so that they do not cover each other. */
 export function alertMarks(alerts: readonly Alert[], from: number, to: number): Mark[] {
-  const gap = Math.max(5, (to - from) * 0.03);
+  const gap = Math.max(5, (to - from) * 0.04);
   const groups: Alert[][] = [];
   for (const alert of alerts.filter((a) => a.created_at >= from && a.created_at <= to).sort((a, b) => a.created_at - b.created_at)) {
     const last = groups[groups.length - 1];

@@ -271,10 +271,86 @@ body.nettle-tray-bg {
   background-color: var(--glass-hover);
 }
 
+/* Fields and controls. WebKitGTK draws its own ones with other sizes and colours, so everything here is ours. */
+:root {
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23adbfba' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  --clear-cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' fill='none' stroke='%23adbfba' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M1.5 1.5l7 7M8.5 1.5l-7 7'/%3E%3C/svg%3E");
+}
+:root[data-theme="light"] {
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%235a6660' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  --clear-cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' fill='none' stroke='%235a6660' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M1.5 1.5l7 7M8.5 1.5l-7 7'/%3E%3C/svg%3E");
+}
+/* Other rules set only --height, the width and the border colour. The line fills the height, which centres the text in every engine. */
+:root select {
+  --height: 28px;
+  box-sizing: border-box;
+  height: var(--height);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0 26px 0 9px;
+  -webkit-appearance: none;
+  appearance: none;
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+  background: var(--glass-subtle-bg) var(--select-arrow) no-repeat right 9px center / 10px 6px;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  line-height: calc(var(--height) - 2px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root select:hover:not(:disabled) { background-color: var(--glass-hover); }
+:root select:disabled { opacity: .55; cursor: default; }
 select option {
   background-color: var(--chart-surface);
   color: var(--text-primary);
 }
+input:not([type="checkbox"]), textarea { -webkit-appearance: none; appearance: none; }
+input[type="number"] { -webkit-appearance: textfield; appearance: textfield; }
+input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { display: none; -webkit-appearance: none; margin: 0; }
+input::-webkit-search-decoration, input::-webkit-search-results-button, input::-webkit-search-results-decoration { display: none; }
+input::-webkit-search-cancel-button {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0 0 0 4px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--clear-cross) no-repeat center / 10px 10px;
+  cursor: pointer;
+}
+input[type="checkbox"] { -webkit-appearance: none; appearance: none; }
+input[type="checkbox"]:not([role="switch"]) {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1px solid color-mix(in srgb, var(--text-secondary) 70%, transparent);
+  border-radius: 4px;
+  background: var(--glass-subtle-bg);
+}
+input[type="checkbox"]:not([role="switch"]):checked { border-color: var(--accent); background: var(--accent); }
+input[type="checkbox"]:not([role="switch"]):checked::before {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: var(--on-accent);
+  clip-path: polygon(17% 50%, 28% 39%, 43% 55%, 73% 24%, 84% 35%, 43% 77%);
+}
+input[type="checkbox"]:disabled { opacity: .55; }
+progress {
+  -webkit-appearance: none;
+  appearance: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: var(--glass-hover);
+}
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { background: var(--accent); }
 
 /* Compact desktop scrollbars */
 *::-webkit-scrollbar {
@@ -342,7 +418,7 @@ select option {
 .section-heading h1 { font-size: 19px; font-weight: 600; letter-spacing: -.7px; }
 .section-heading span, .readings small, .empty-graph span { color: var(--text-secondary); }
 .studio main .h-11.border-b { height:auto; min-height:44px; padding:5px 12px; flex-wrap:wrap; }
-.studio main .h-11.border-b :is(button,select,input), .view-tools :is(button,select) { min-height: 26px; padding: 3px 8px; border-radius: 7px; }
+.studio main .h-11.border-b :is(button,input), .view-tools button { min-height: 26px; padding: 3px 8px; border-radius: 7px; }
 .studio main th { height:30px; padding-block: 5px; font-size:11px; color:var(--text-secondary); font-weight:500; }
 .studio main td:not([colspan]) { height:30px; padding-block:4px; }
 .studio main td[colspan].text-center { padding-block:clamp(32px,15vh,160px); font-size:12px; }
@@ -381,7 +457,7 @@ select option {
   .studio main { margin-inline:10px; }
   .view-tools { padding:0 8px; }
   .view-tools [role=tab] svg, .rate > span { display:none; }
-  .view-tools :is(button,select) { padding-inline:6px; }
+  .view-tools button { padding-inline:6px; }
   .traffic-key:has(.legend i) .plan-used { display:none; }
 }
 @media(max-width:790px) {
@@ -424,7 +500,7 @@ select option {
 .dv-tools,.dv-summary,.devices-page footer,.dv-name,.devices-page label,.devices-page button,.dv-name i {display:flex;align-items:center;gap:7px}
 .dv-tools,.dv-summary,.devices-page footer {padding:9px 12px;gap:14px;flex-wrap:wrap}
 .dv-tools,.dv-summary,.devices-page td,.devices-page th {border-bottom:1px solid var(--line)}
-.devices-page :is(select,button,input[type=number],dialog input),.dv-search {background:var(--glass-strip-bg);border:1px solid var(--line);border-radius:7px;padding:4px 9px;height:29px;font:inherit;color:inherit}
+.devices-page :is(button,input[type=number],dialog input),.dv-search {background:var(--glass-strip-bg);border:1px solid var(--line);border-radius:7px;padding:0 9px;height:29px;font:inherit;color:inherit}
 .devices-page button {cursor:pointer;justify-content:center}
 .devices-page button:hover {background:var(--wash);color:var(--accent-text)}
 .devices-page button:disabled {opacity:.6;cursor:default}
@@ -432,17 +508,18 @@ select option {
 .devices-page button.dv-primary:hover {background:var(--accent);color:var(--on-accent);filter:brightness(1.08)}
 .dv-search {color:var(--muted);width:220px;max-width:28%}
 .dv-search input {background:none;border:none;outline:none;width:100%;min-width:0;color:var(--text-primary)}
-.dv-search:focus-within {border-color:var(--accent)}
+.dv-search:focus-within {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.mg.devices-page .dv-search input:focus-visible {outline:none}
 .dv-switch {margin-left:auto;cursor:pointer}
 .dv-switch input {appearance:none;width:28px;height:16px;background:color-mix(in srgb,var(--muted) 45%,transparent);border-radius:10px;padding:2px;cursor:pointer}
 .dv-switch input:checked {background:var(--accent)}
 .dv-switch input:before {content:"";display:block;width:12px;height:12px;background:white;border-radius:50%}
 .dv-switch input:checked:before {transform:translateX(12px)}
-.devices-page input[type=number] {width:66px}
+.devices-page input[type=number] {width:52px}
 .dv-summary,.devices-page footer,.devices-page small,.dv-old,.dv-message {color:var(--muted);font-size:11px}
 .dv-summary {position:relative}
 .dv-summary strong {color:var(--text-primary);font-size:12px}
-.dv-summary progress {position:absolute;bottom:0;left:0;width:100%;height:3px;accent-color:var(--accent)}
+.dv-summary progress {position:absolute;bottom:0;left:0;width:100%;height:3px}
 .dv-scroll {flex:1;min-height:0;overflow:auto}
 .dv-scroll table {font-size:12px;width:100%;table-layout:fixed;text-align:left;border-spacing:0;border-collapse:separate}
 .dv-scroll th {position:sticky;top:0;background:var(--glass-strip-bg);z-index:1}
@@ -534,7 +611,7 @@ select option {
 .nt-btn.nt-primary,.nt-btn.nt-primary:hover:not(:disabled) {border-color:transparent;background:var(--accent);color:var(--on-accent);font-weight:600}
 .nt-btn:disabled,.nt-segments button:disabled {opacity:.55;cursor:default}
 .nt-search {display:flex;align-items:center;gap:7px;flex:1 1 130px;min-width:120px;max-width:240px;height:28px;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:var(--muted)}
-.nt-search input {flex:1;min-width:0;border:0;outline:none;background:none;color:var(--text-primary);appearance:none}
+.nt-search input {flex:1;min-width:0;border:0;outline:none;background:none;color:var(--text-primary)}
 .nt-search input::placeholder {color:var(--muted);opacity:1}
 .nt-search input::-webkit-search-cancel-button {display:none}
 .nt-app .nt-search input:focus-visible {outline:none}
@@ -643,7 +720,8 @@ select option {
 .nt-app .view-tools .nt-segments :is(button,button:hover)[aria-checked=true] {background:var(--accent) !important;color:var(--on-accent) !important}
 .view-tools .nt-segments svg {flex:none;margin-right:5px}
 .view-tools .nt-segments button {display:inline-flex;align-items:center}
-.view-tools :is(select,.nt-btn) {height:26px;border:1px solid var(--line);border-radius:7px;background:var(--glass-subtle-bg);color:var(--text-primary);font-weight:500;cursor:pointer}
+.view-tools select {--height:26px}
+.view-tools .nt-btn {height:26px;border:1px solid var(--line);border-radius:7px;background:var(--glass-subtle-bg);color:var(--text-primary);font-weight:500;cursor:pointer}
 .nt-app .traffic-canvas {flex:1;min-height:0;overflow:hidden}
 .nt-popover {position:absolute;top:calc(100% + 5px);z-index:30;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--chart-surface);box-shadow:0 8px 24px #0006}
 .nt-export {position:relative}
@@ -723,7 +801,7 @@ select option {
 /* Connections */
 .nt-app .cn-tools {flex-wrap:nowrap}
 .cn-tools > div:last-child {display:flex;align-items:center;gap:8px;min-width:0}
-.cn-tools select {width:150px;min-width:0;height:30px;padding:0 8px;border:1px solid var(--glass-border);border-radius:7px;background:var(--glass-strip-bg)}
+.cn-tools select {--height:30px;width:150px}
 .cn-count {min-width:0;overflow:hidden;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .cn-search {flex:none;padding:6px 12px;border-bottom:1px solid var(--line)}
 .cn-search .nt-search {width:100%;max-width:none}

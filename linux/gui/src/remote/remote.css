@@ -26,8 +26,8 @@
 .rm-btn:is(.rm-primary,.rm-danger):hover:not(:disabled) {filter:brightness(1.1)}
 .rm-square {width:27px;padding:0}
 .rm-link {color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
-:is(.rm,.rm-dialog) :is(select,input:not([type=checkbox],[type=search])) {height:30px;min-width:0;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit}
-:is(.rm,.rm-dialog) select {cursor:pointer}
+:is(.rm,.rm-dialog) input:not([type=checkbox],[type=search]) {height:30px;min-width:0;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit}
+:is(.rm,.rm-dialog) select {--height:30px;border-color:var(--edge)}
 .rm-dialog input::placeholder,.rm input::placeholder {color:color-mix(in srgb,var(--muted) 75%,transparent)}
 .rm-dialog input[aria-invalid] {border-color:var(--status-err)}
 .rm-field {display:grid;align-content:start;gap:4px}

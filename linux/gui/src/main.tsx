@@ -35,6 +35,11 @@ if (isTauri()) document.addEventListener("contextmenu", (e) => {
   if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
 });
 
-createRoot(document.getElementById("root") as HTMLElement).render(
-  <StrictMode><ErrorBoundary><App /></ErrorBoundary></StrictMode>,
-);
+// Charts measure their texts once and keep the result, so the font must be there before the first one.
+// The page does not wait long for it.
+const fonts = Promise.allSettled([400, 500, 600, 700].map((weight) => document.fonts.load(`${weight} 12px "Inter"`)));
+void Promise.race([fonts, new Promise((done) => setTimeout(done, 1500))]).then(() => {
+  createRoot(document.getElementById("root") as HTMLElement).render(
+    <StrictMode><ErrorBoundary><App /></ErrorBoundary></StrictMode>,
+  );
+});

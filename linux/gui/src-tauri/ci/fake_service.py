@@ -34,10 +34,12 @@ def flow(i):
 
 
 def alert(number):
+    """1 to 12 share one mark with their count in the graph of the last hour. The next ones have a mark of their own."""
+    minutes, kind = {13: (32, "spike"), 14: (21, "new-device")}.get(number, (45, "new-app") if number < 13 else (10, "new-app"))
     return {
-        "id": number, "kind": "new-app", "severity": "info", "app": "rsync", "exe_path": "/usr/bin/rsync",
+        "id": number, "kind": kind, "severity": "warning" if kind == "spike" else "info", "app": "rsync", "exe_path": "/usr/bin/rsync",
         "title": f"Smoke alert {number}", "body": "<b>rsync</b> & friends used the network for the first time",
-        "created_at": int(STARTED) - 60, "read": False, "notify": True,
+        "created_at": int(STARTED) - 60 * minutes, "read": False, "notify": True,
     }
 
 
@@ -73,7 +75,7 @@ def answer(ask):
             "version": "0.2.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
             "today_bytes_up": 700 * MB, "down_bps": total["total_down_bps"], "up_bps": total["total_up_bps"],
             "blocked_apps": 1, "limited_apps": 1, "uncounted_packets": 0, "reverse_dns": True, "include_loopback": False,
-            "geoip_auto_download": True, "geoip_date": now - 86_400, "unread_alerts": 1, "database_bytes": 5 * MB,
+            "geoip_auto_download": True, "geoip_date": now - 86_400, "unread_alerts": 12, "database_bytes": 5 * MB,
             "metrics_listen": None,
         }
     if cmd == "live":
@@ -123,7 +125,7 @@ def answer(ask):
         after = ask.get("after") or 0
         kinds = dict.fromkeys(["new-app", "new-hosts", "spike", "data-plan", "new-device"], True)
         alerts = [alert(n) for n in range(NEWEST, 0, -1) if n > after][: ask.get("limit") or 50]
-        return {"unread": 1, "last_id": NEWEST, "kinds": kinds, "muted": [], "alerts": alerts}
+        return {"unread": 12, "last_id": NEWEST, "kinds": kinds, "muted": [], "alerts": alerts}
     if cmd == "plan":
         return {
             "enabled": False, "limit_bytes": 0, "cycle": "monthly", "reset_day": 1, "include_lan": False, "cycle_start": now,

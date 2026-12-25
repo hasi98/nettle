@@ -23,7 +23,7 @@ function Chart({ option, label }: { option: () => Option; label: string }) {
   latest.current = option;
   useEffect(() => {
     if (!box.current) return;
-    const chart = echarts.init(box.current);
+    const chart = echarts.chartIn(box.current);
     draw.current = () => chart.setOption({ animation: false, ...latest.current() });
     const size = new ResizeObserver(() => chart.resize());
     size.observe(box.current);

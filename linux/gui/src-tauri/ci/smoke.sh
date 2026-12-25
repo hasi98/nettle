@@ -55,7 +55,7 @@ if sudo -n nettle-gui 2> /dev/null; then fail "refuses to run as root"; fi
 openbox &
 stdbuf -oL dbus-monitor "interface='org.freedesktop.Notifications'" > "$notified" &
 touch "$asked"
-start_service 1
+start_service 15
 
 # One saved server, and remote control of this computer turned on, as if from an earlier start.
 port=24680
@@ -80,16 +80,23 @@ sleep 5
 import -window root "$shots/window.png"
 [ "$(identify -format %k "$shots/window.png")" -gt 200 ] || fail "the window shows something"
 
-echo "The Remote page"
+echo "The pages"
 wmctrl -a Nettle
 sleep 1
 # Only shows that the keys arrive. The Remote page itself asks the service nothing.
 xdotool key ctrl+4
 wait_for 20 "opens the Ports page with the keyboard" was_asked ports
-xdotool key ctrl+6
-sleep 4
-import -window root "$shots/remote.png"
-[ "$(identify -format %k "$shots/remote.png")" -gt 200 ] || fail "the Remote page shows something"
+# window.png is Traffic, with one mark for 12 alerts and marks with "!", a dot and "New".
+page() {
+    xdotool key "$2"
+    sleep 4
+    import -window root "$shots/$1.png"
+    [ "$(identify -format %k "$shots/$1.png")" -gt 200 ] || fail "the page $1 shows something"
+}
+page firewall ctrl+2
+page connections ctrl+3
+page remote ctrl+6
+page settings ctrl+comma
 xdotool key ctrl+1
 sleep 1
 
@@ -102,9 +109,9 @@ import -window root "$shots/no-service.png"
 
 echo "The service is back, with one new alert"
 : > "$asked"
-start_service 2
+start_service 16
 wait_for 30 "asks again after the service is back" was_asked live
-wait_for 30 "shows a notification for the new alert" grep -q "Smoke alert 2" "$notified"
+wait_for 30 "shows a notification for the new alert" grep -q "Smoke alert 16" "$notified"
 sleep 11
 [ "$(grep -c "Smoke alert" "$notified")" = 1 ] || fail "one notification for one alert, none for old alerts"
 
