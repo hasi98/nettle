@@ -169,6 +169,26 @@ export function viewOnlyReason(device: Pick<RemoteDevice, "kind" | "server">): s
     : "The server does not let this user block or limit apps.";
 }
 
+/** Whether to ask a computer for its lock. A server has no app that could ask its user. */
+export const asksForLock = (device: Pick<RemoteDevice, "kind">, hello: Pick<RemoteHello, "can_control">) => device.kind === "pc" && hello.can_control;
+
+/** Who can always open the lock of another PC, in the words of its system. */
+export function lockWords(os: RemoteHello["os"]) {
+  return os === "windows" ? {
+    admin: "Windows administrator",
+    anAdmin: "a Windows administrator",
+    adminHint: "Someone enters the password of an administrator account.",
+    warning: ["The Windows account in use there is an administrator.", "Whoever uses it can remove the lock. For a child, make a standard Windows account."],
+    unavailable: "The lock needs the installed Nettle, not the portable one.",
+  } : {
+    admin: "Administrator",
+    anAdmin: "an administrator",
+    adminHint: "Someone enters the password of an account that can use sudo.",
+    warning: ["The account in use there is an administrator.", "Whoever uses it can remove the lock with sudo. For a child, make a normal account without sudo."],
+    unavailable: "Nettle on that PC can’t be locked.",
+  };
+}
+
 // --- Server form ---
 
 export interface ServerFields { name: string; host: string; user: string; port: string; key: string; view_only: boolean }

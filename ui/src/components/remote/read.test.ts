@@ -15,6 +15,11 @@ describe("answers from other computers", () => {
       expect(readLock(answer)).toMatchObject({ available: false, locked: false, owner: null, mine: false });
     });
 
+  it("reads the lock of a Linux PC, where empty times are null", () => {
+    const lock = { available: true, locked: true, open_until: null, owner: { id: "us", name: "DESK-PC" }, has_passcode: true, wait_until: null, admin_account: false, mine: true };
+    expect(readLock({ ...lock, extra: 1 })).toEqual(lock);
+  });
+
   it("takes only small PNG icons", () => {
     const good = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAmUlEQVR42sXGEZYCAABF0becv8QgCIIgCIIgCIIgCAYGgiAIgiAIgoEgCILx+rt4cM+5ZHD/mMiwEZFRIyLjRkQmjYhMGxGZNSIyb0Rk0YjIshGRVSMi60ZENo2IbBsR2TUi8tOIyG8jIvtGRA6NiBwbETk1InJuROTSiMi1EZFbIyL3RkT+GhF5NCLybETk1YjIuxGR/0b0BaLi5Jf9TCNjAAAAAElFTkSuQmCC";
     expect(readIcon({ png: good })).toBe(`data:image/png;base64,${good}`);

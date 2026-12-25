@@ -40,10 +40,10 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"rules"}` | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` | |
 | `{"cmd":"limits"}` | `limits: [{app, exe_path, download_bps, upload_bps}], error` | |
 | `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Desktop PCs only | |
-| `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. Desktop PCs only. `available` is false on Linux | |
-| `{"cmd":"lock_challenge"}` | `service, nonce, key, signature`. Windows only | |
-| `{"cmd":"lock_request"}` | `{}`. Asks the user there to let this PC manage the lock. Windows only | yes |
-| `{"cmd":"signed","command":TEXT,"nonce":HEX,"signature":HEX}` | the answer of the command. Windows only | yes |
+| `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. `available` is false if that PC cannot be locked, for example with the portable app. An older Nettle answers with an error | |
+| `{"cmd":"lock_challenge"}` | `service, nonce, key, signature` | |
+| `{"cmd":"lock_request"}` | `{}`. Asks the user there to let this PC manage the lock. Desktop PCs only | yes |
+| `{"cmd":"signed","command":TEXT,"nonce":HEX,"signature":HEX}` | the answer of the command | yes |
 | `{"cmd":"block","app":PATH,"directions":["in","out"],"seconds":null}` | `app, exe_path, expires_at` | yes |
 | `{"cmd":"unblock","app":PATH}` | `app, exe_path` | yes |
 | `{"cmd":"limit","app":PATH,"down":N,"up":N,"off":false}` | `app, exe_path, download_bps, upload_bps` | yes |
@@ -51,9 +51,9 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 
 `limit` changes only the directions given. `off` removes both. Answers can contain extra fields, which clients ignore.
 
-## A locked Windows PC
+## A locked PC
 
-Nettle for Linux cannot be locked. It answers `lock` with `"available":false` and refuses the other lock requests with an error.
+Windows (Nettle 1.2) and Linux (Nettle for Linux 0.2) use the same messages, so each can manage the lock of the other. `admin_account` tells whether the person using that PC is an administrator: on Windows an account in the Administrators group, on Linux root or an account in the group `sudo`, `wheel` or `admin`.
 
 A locked PC answers changes with the error `Nettle is locked on this PC.` The PC that manages it then asks for a `lock_challenge`, checks it against the service key it saw first, and sends the change again as `signed`. `command` is the JSON text of the change. The Ed25519 signature uses the endpoint key of the managing PC and covers the service key, the nonce and the command. A nonce works once.
 

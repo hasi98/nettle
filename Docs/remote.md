@@ -37,7 +37,7 @@ If a firewall is on, on a Linux PC, **Remote > This PC** there shows the command
 
 Remote control works while Nettle is open or in the tray on both PCs. You can change or remove a paired PC at any time under **This PC**; it takes effect at once.
 
-To stop the person at another Windows PC from undoing your changes, [lock it](lock.md). A Linux PC cannot be locked.
+To stop the person at another desktop PC from undoing your changes, [lock it](lock.md). This works for Windows and Linux.
 
 ## What the other side can do
 

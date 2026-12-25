@@ -6,7 +6,7 @@ All notable changes to Nettle are documented in this file.
 
 ### Added
 - **Remote tab:** see and control other computers from one window. Linux servers connect through SSH with your own key. Desktop PCs on the same network pair with an 8-digit code: Windows PCs, and Linux PCs with the desktop app of Nettle for Linux 0.2. Remote control of your PC is off by default, and you choose whether the other side can only look or also make changes. See [the guide](Docs/remote.md).
-- **Lock:** stop other people who use a PC from changing blocks, speed limits and settings. Manage it from your own paired PC, or open it with a passcode or a Windows administrator. See [the guide](Docs/lock.md).
+- **Lock:** stop other people who use a PC from changing blocks, speed limits and settings. Manage it from your own paired PC, or open it with a passcode or an administrator. Paired Linux desktops with Nettle for Linux 0.2 can be locked too. See [the guide](Docs/lock.md).
 - **Firewall presets:** block Windows tools that malware often misuses, and check your Windows Firewall settings against the public DISA STIG. This is a check, not a certification.
 - **Connections in plain words:** the list shows who owns an address when no name is known ("Amazon server"), what a local address is ("Local device discovery"), and what a port is normally used for ("Web (encrypted)" for 443). The numbers stay visible, and a name that was only looked up from the address is marked "likely".
 - Export usage and connections to CSV files.

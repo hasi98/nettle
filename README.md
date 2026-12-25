@@ -76,12 +76,12 @@ The [changelog](CHANGELOG.md) has the full list.
 
 ## Lock
 
-With the lock on, the person using the PC can look at everything in Nettle, but cannot change blocks, speed limits or settings. You can manage it from your own paired PC, whose changes are signed. On the locked PC itself, it opens with a passcode you choose or with the approval of a Windows administrator.
+With the lock on, the person using the PC can look at everything in Nettle, but cannot change blocks, speed limits or settings. You can manage it from your own paired PC, whose changes are signed. On the locked PC itself, it opens with a passcode you choose or with the approval of an administrator. Linux desktops with Nettle 0.2 can be locked too, from a Windows or Linux PC.
 
 Before you rely on it:
 
-- Turning the lock on needs a Windows administrator and the installed version of Nettle, not the portable one.
-- The person must use a **standard Windows account**. An administrator can always remove the lock.
+- Turning the lock on needs an administrator of that PC. On Windows it also needs the installed version of Nettle, not the portable one.
+- The person must use a normal account: a **standard Windows account**, or a Linux account without `sudo`. An administrator can always remove the lock.
 - A block applies to one program file. Another program, or a copy of the same program in another place, is not covered.
 
 [Set up the lock](Docs/lock.md)

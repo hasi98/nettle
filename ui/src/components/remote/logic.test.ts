@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteErrorCode, RemoteRule, ServerInput } from "../../remoteTypes";
 import {
-  addPoint, calendarDay, changeRefusal, codeDigits, countdown, countryCode, formatCode, hostKeyCommand, keepOrder, limitRequests,
+  addPoint, asksForLock, calendarDay, changeRefusal, codeDigits, countdown, countryCode, formatCode, hostKeyCommand, keepOrder, limitRequests, lockWords,
   mergeApps, parseSpeed, plain, problemHelp, readServerFields, serverFields, sortApps, speedField, timeLeft, toRemoteError, usageDays, type AppRow,
 } from "./logic";
 
@@ -13,6 +13,19 @@ const CODES: RemoteErrorCode[] = [
   "ssh_missing", "host_key_unknown", "host_key_changed", "auth_failed", "unreachable", "not_installed",
   "outdated", "not_running", "no_permission", "not_paired", "other",
 ];
+
+describe("the lock of another computer", () => {
+  it("is asked for on every paired PC that allows changes", () => {
+    expect(asksForLock(pc, { can_control: true })).toBe(true);
+    expect(asksForLock(pc, { can_control: false })).toBe(false);
+    expect(asksForLock(server, { can_control: true })).toBe(false);
+  });
+
+  it("is explained in the words of that system", () => {
+    expect(JSON.stringify(lockWords("linux"))).not.toContain("Windows");
+    expect(JSON.stringify(lockWords("windows"))).not.toContain("sudo");
+  });
+});
 
 describe("problem help", () => {
   it.each(CODES)("explains %s for a server and a PC", code => {

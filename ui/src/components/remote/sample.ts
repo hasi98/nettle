@@ -5,7 +5,8 @@
 //   ?preview&nobody    no other PC is found on the network
 //   ?preview&icons     every app of a PC has a (plain blue) icon
 //   ?preview&locked    this PC is locked, with &passcode (it is "secret1") or &managed by another PC
-//   ?preview&control   the Windows PC allows changes, so it can be locked
+//   ?preview&control   the Windows PC allows changes, so it can be locked like the Linux one
+//   ?preview&nolock    the paired PCs cannot be locked: Windows runs the portable Nettle, Linux an older one
 //   ?preview&lockme    another PC asks to manage this one after 2 seconds
 //   ?preview&asking    another PC asks for access after 2 seconds, on any tab
 // The code 1234 5678 is right. A server address that contains an error code, such as
@@ -315,7 +316,9 @@ async function run(command: string, args: Args): Promise<unknown> {
     case "remote_host_set_access":
       return setHost({ controllers: host.controllers.map(c => (c.id === id ? { ...c, access: args.access as RemoteAccess } : c)) });
     case "remote_host_forget": return setHost({ controllers: host.controllers.filter(c => c.id !== id) });
-    case "remote_lock_status": return remoteLocks.get(id) ?? { ...OPEN, admin_account: true, mine: false };
+    case "remote_lock_status":
+      if (options.has("nolock")) return computers.get(id)?.hello.os === "windows" ? { ...OPEN, available: false, mine: false } : fail("other", "unknown command");
+      return remoteLocks.get(id) ?? { ...OPEN, admin_account: true, mine: false };
     case "remote_lock_request":
       setTimeout(() => remoteLocks.set(id, { ...OPEN, locked: true, owner: { id: "us", name: host.name }, mine: true }), 5000);
       return null;

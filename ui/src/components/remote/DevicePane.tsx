@@ -9,7 +9,7 @@ import { Legend, LiveChart } from "./Charts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 import { nameOf, osOf } from "./DeviceList";
 import { HistoryPanel, type HistoryRange } from "./HistoryPanel";
-import { plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
+import { asksForLock, plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
 import { Problem } from "./Problem";
 import { RemoteLock } from "./RemoteLock";
 import { Choice, Confirm, Icon, Menu, OsMark, StateDot, stateText, type MenuItem } from "./ui";
@@ -94,9 +94,10 @@ function Connected({ device, hello, live, trail, paused }: {
   useTable({ name: `${id} status`, on: !paused, again: changes, load: () => remote.status(id), done: setTotals, failed });
   // A server sends no icons.
   const iconsFrom = device.kind === "pc" ? id : null;
-  // Only a Windows PC can be locked. An older Nettle has no lock and answers with an error.
-  const canLock = device.kind === "pc" && hello.os === "windows" && hello.can_control;
-  useTable({ name: `${id} lock`, on: !paused && canLock, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
+  // An older Nettle has no lock and answers with an error. A portable one says that the lock is not available.
+  const mayLock = asksForLock(device, hello);
+  const canLock = mayLock && lock?.available === true;
+  useTable({ name: `${id} lock`, on: !paused && mayLock, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
   useTable({ name: `${id} apps`, on: !paused && tab === "apps", again: changes, load: () => loadApps(id), done: show(setApps), failed });
   useTable({
     name: `${id} connections`, on: !paused && tab === "connections", again: 0,
@@ -168,11 +169,11 @@ function Connected({ device, hello, live, trail, paused }: {
     </div>
     {tab === "apps" && canChange && (blocked + limited > 0 || canLock) && (
       <footer className="rm-foot">
-        {canLock && <button type="button" className="rm-btn rm-first" onClick={() => setOpen({ kind: "lock" })}>{lock?.locked && lock.mine ? "Lock is on…" : "Lock changes…"}</button>}
+        {canLock && <button type="button" className="rm-btn rm-first" onClick={() => setOpen({ kind: "lock" })}>{lock.locked && lock.mine ? "Lock is on…" : "Lock changes…"}</button>}
         {blocked + limited > 0 && <button type="button" className="rm-btn rm-red" onClick={() => setOpen({ kind: "panic" })}>Remove all blocks and limits</button>}
       </footer>
     )}
-    {open?.kind === "lock" && <RemoteLock id={id} computer={computer} onClose={() => { setOpen(null); setChanges(n => n + 1); }} onDone={changed} />}
+    {open?.kind === "lock" && <RemoteLock id={id} computer={computer} os={hello.os} onClose={() => { setOpen(null); setChanges(n => n + 1); }} onDone={changed} />}
     {open?.kind === "block" && <BlockDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "limit" && <LimitDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "panic" && (
