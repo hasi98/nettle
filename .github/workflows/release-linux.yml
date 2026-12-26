@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tests, builds and publishes Nettle for Linux. release.yml does the same for Windows, for tags v*.
+name: Release Linux
+
+on:
+  push:
+    tags:
+      - "linux-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version and notes
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      notes: ${{ steps.read.outputs.notes }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Verify versions match the tag and read the release notes
+        id: read
+        shell: bash
+        working-directory: linux
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          version=${GITHUB_REF_NAME#linux-v}
+          check() { [ "$2" = "$version" ] || fail "$1 has version \"$2\", but the tag is $GITHUB_REF_NAME."; }
+          check linux/Cargo.toml "$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          check linux/gui/src-tauri/Cargo.toml "$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' gui/src-tauri/Cargo.toml)"
+          check linux/gui/src-tauri/tauri.conf.json "$(jq -r .version gui/src-tauri/tauri.conf.json)"
+          check linux/gui/package.json "$(jq -r .version gui/package.json)"
+
+          grep -qE "^## \[${version//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || fail "linux/CHANGELOG.md has no entry with a date for $version."
+          notes=$(awk -v heading="## [$version]" '/^## \[/ { inside = index($0, heading) == 1; next } inside' CHANGELOG.md)
+          [ -n "${notes//[[:space:]]/}" ] || fail "The entry for $version in linux/CHANGELOG.md is empty."
+          {
+            echo "version=$version"
+            echo "notes<<END_OF_NOTES"
+            echo "$notes"
+            echo "END_OF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+  # The usual tests and packages. Nothing is published unless all of them succeed.
+  service:
+    name: Service and command
+    needs: version
+    uses: ./.github/workflows/linux.yml
+
+  desktop-app:
+    name: Desktop app
+    needs: version
+    uses: ./.github/workflows/linux-gui.yml
+    with:
+      require_appimage: true
+
+  publish:
+    name: Publish
+    needs: [version, service, desktop-app]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nettle-*
+          merge-multiple: true
+          path: release
+
+      - name: Check the file names and write SHA-256 checksums
+        shell: bash
+        working-directory: release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          printf '%s\n' \
+            nettle-linux-{arm64,x86_64}.tar.gz \
+            "nettle-monitor_${VERSION}_"{amd64,arm64}.deb \
+            "nettle-monitor-gui_${VERSION}_"{amd64,arm64}.deb \
+            "nettle-monitor-gui_${VERSION}_"{amd64,aarch64}.AppImage | LC_ALL=C sort > "$RUNNER_TEMP/expected.txt"
+          find . -type f -printf '%P\n' | LC_ALL=C sort > "$RUNNER_TEMP/found.txt"
+          diff "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/found.txt" || { echo "::error::These are not the packages that the release needs."; exit 1; }
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2.2.2
+        with:
+          name: Nettle for Linux ${{ needs.version.outputs.version }}
+          body: ${{ needs.version.outputs.notes }}
+          files: release/*
+          fail_on_unmatched_files: true
+          # Must stay "false": Nettle for Windows takes its updates from the latest release.
+          make_latest: "false"

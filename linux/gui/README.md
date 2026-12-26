@@ -4,12 +4,27 @@ The Nettle window: live speeds, connections, open ports, history, blocking, devi
 
 ## Install
 
+Download the files for your computer from the [release page](https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0):
+
+| | Intel/AMD | ARM |
+| --- | --- | --- |
+| Service | `nettle-monitor_0.2.0_amd64.deb` | `nettle-monitor_0.2.0_arm64.deb` |
+| Desktop app | `nettle-monitor-gui_0.2.0_amd64.deb` | `nettle-monitor-gui_0.2.0_arm64.deb` |
+| Desktop app as AppImage | `nettle-monitor-gui_0.2.0_amd64.AppImage` | `nettle-monitor-gui_0.2.0_aarch64.AppImage` |
+
+**Debian 12, Ubuntu 22.04 or newer**
+
 ```bash
-sudo apt install ./nettle-monitor_*.deb ./nettle-monitor-gui_*.deb
+sudo apt install ./nettle-monitor_0.2.0_*.deb ./nettle-monitor-gui_0.2.0_*.deb
 sudo usermod -aG nettle $USER    # then log out and log in again
 ```
 
-Needs WebKitGTK 4.1: Ubuntu 22.04, Debian 12 or newer. The AppImage works without installing, but also needs the service.
+**Other distributions.** Install the service from its [`.tar.gz`](https://github.com/hasi98/nettle/blob/master/linux/README.md#install) and run the same `usermod` command. The AppImage then works without installing. It is built on Ubuntu 22.04, so it needs a distribution of about the same age or newer:
+
+```bash
+chmod +x nettle-monitor-gui_0.2.0_*.AppImage
+./nettle-monitor-gui_0.2.0_*.AppImage
+```
 
 Members of the `nettle` group can see every user's traffic and block any app.
 
@@ -30,7 +45,7 @@ With the lock on, everyone in the `nettle` group can still look at everything, b
 - **Use an account without `sudo`** for the other person. Whoever can use `sudo` can remove the lock, and Nettle warns about that.
 - **Turn it off in a terminal**, also without the passcode: `sudo nettle lock off`.
 
-The service checks all of this, not this app. It needs the service from the same version or newer; with an older one, nothing about the lock is shown. The password window comes from `pkexec` and the desktop. Without them, Nettle shows the `sudo` command to run instead. The AppImage needs the package `nettle-monitor` for this, as for everything else.
+The service checks all of this, not this app. It needs the service from the same version or newer; with an older one, nothing about the lock is shown. The password window comes from `pkexec` and the desktop. Without them, Nettle shows the `sudo` command to run instead. The AppImage needs the installed service for this, as for everything else about this computer.
 
 ## Remote
 

@@ -10,10 +10,25 @@ It has two parts: `nettled`, a systemd service that counts traffic inside the ke
 
 Needs Linux 5.15 or newer with cgroup v2 and kernel type information (BTF), on Intel/AMD or ARM (64 bit). Ubuntu 22.04, Debian 12, Fedora 35 and Oracle Linux 9 with its UEK kernel have this. The 5.14 kernel of RHEL 9, Rocky 9 and AlmaLinux 9 is too old.
 
+Download the file for your computer from the [release page](https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0). `uname -m` tells which one: `x86_64` is Intel/AMD, `aarch64` is ARM.
+
+| | Intel/AMD | ARM |
+| --- | --- | --- |
+| Debian, Ubuntu | `nettle-monitor_0.2.0_amd64.deb` | `nettle-monitor_0.2.0_arm64.deb` |
+| Other distributions | `nettle-linux-x86_64.tar.gz` | `nettle-linux-arm64.tar.gz` |
+
+To check the download, get `SHA256SUMS.txt` too and run this in the same folder. It must say `OK`:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+The [desktop app](#desktop-app) is a separate download. A server does not need it.
+
 **Debian and Ubuntu**
 
 ```bash
-sudo apt install ./nettle-monitor_*.deb
+sudo apt install ./nettle-monitor_0.2.0_*.deb
 ```
 
 The package is called `nettle-monitor`, because `nettle` is a cryptography library. To update, install the newer file the same way. It also replaces an installation from the `.tar.gz`, and keeps the history.
@@ -265,9 +280,17 @@ The DNS questions and the monthly download are all that the service sends out by
 
 ## Desktop app
 
-The desktop app in [gui](https://github.com/hasi98/nettle/blob/master/linux/gui/README.md) looks and works like Nettle for Windows and shows the icons of your apps.
+The [desktop app](https://github.com/hasi98/nettle/blob/master/linux/gui/README.md) looks and works like Nettle for Windows and shows the icons of your apps.
 Its **Remote** page shows and controls Linux servers over SSH, and Windows PCs and Linux computers with the app on the same network.
 Other PCs can control this computer only after you turn it on under **Remote > This PC**.
+
+Install the service first, as above. Then get `nettle-monitor-gui_0.2.0_amd64.deb` (ARM: `nettle-monitor-gui_0.2.0_arm64.deb`) from the [release page](https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0):
+
+```bash
+sudo apt install ./nettle-monitor-gui_0.2.0_*.deb
+```
+
+For other distributions there is an [AppImage](https://github.com/hasi98/nettle/blob/master/linux/gui/README.md#install).
 
 ## From another computer
 

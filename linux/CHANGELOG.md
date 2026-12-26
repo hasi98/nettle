@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog of Nettle for Linux
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-26
 
 ### Added
 - `nettle top --by service, user, process, host, country, port or connection`. In the live view, one key switches between them.

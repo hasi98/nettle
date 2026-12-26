@@ -3,6 +3,12 @@ name: Linux desktop app
 
 on:
   workflow_dispatch:
+  workflow_call: # From release-linux.yml.
+    inputs:
+      require_appimage:
+        description: Fail when the AppImage cannot be built
+        type: boolean
+        default: false
   push:
     branches: [master, "linux-**"]
     paths: ["linux/gui/**", ".github/workflows/linux-gui.yml"]
@@ -144,11 +150,12 @@ jobs:
           name: nettle-gui-deb-${{ matrix.arch }}
           path: linux/gui/src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error
+          overwrite: true # When the job runs again because the AppImage failed.
 
-      # An extra. It downloads tools while it runs, and must not stop the .deb.
+      # An extra. It downloads tools while it runs, and must not stop the .deb, except in a release.
       - name: Build the AppImage
         id: appimage
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.require_appimage }}
         run: bash src-tauri/ci/step.sh "npx tauri bundle --ci --verbose --bundles appimage"
 
       - name: Upload the AppImage

@@ -3,6 +3,7 @@ name: Linux CLI
 
 on:
   workflow_dispatch:
+  workflow_call: # From release-linux.yml.
   push:
     branches: [master, "linux-**"]
     paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
