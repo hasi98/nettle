@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::ThreadId;
 
@@ -20,7 +21,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::NetworkManagement::WindowsFirewall::{
     INetFwPolicy2, INetFwProducts, INetFwRule, INetFwRules, NetFwPolicy2, NetFwProducts, NetFwRule,
-    NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY,
+    NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY, NET_FW_IP_PROTOCOL_UDP,
     NET_FW_MODIFY_STATE_GP_OVERRIDE, NET_FW_MODIFY_STATE_INBOUND_BLOCKED,
     NET_FW_PROFILE2_ALL, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
     NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
@@ -40,6 +41,9 @@ use windows::Win32::System::Threading::{
 use crate::storage::{Database, FwRuleRow};
 
 pub const NETTLE_RULE_GROUP: &str = "Nettle";
+/// Name and group of the rule that lets paired computers in. It is not part of the group above,
+/// so removing all blocks over a remote connection does not cut that connection.
+pub const REMOTE_ACCESS_RULE: &str = "Nettle remote control";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum BlockRefusal {
@@ -247,6 +251,8 @@ pub trait FirewallBackend: Send + Sync {
     fn exists(&self, win_rule_name: &str) -> Result<bool, FwError>;
     fn status(&self) -> Result<WinFwStatus, FwError>;
     fn panic_remove_all(&self) -> Result<usize, FwError>;
+    /// Lets other computers on the local network reach this program. `None` ends that.
+    fn set_remote_access(&self, exe_path: Option<&str>) -> Result<(), FwError>;
 }
 
 enum ComCmd {
@@ -256,6 +262,7 @@ enum ComCmd {
     Exists(String, mpsc::Sender<Result<bool, FwError>>),
     Status(mpsc::Sender<Result<WinFwStatus, FwError>>),
     Panic(mpsc::Sender<Result<usize, FwError>>),
+    RemoteAccess(Option<String>, mpsc::Sender<Result<(), FwError>>),
     GetThreadId(mpsc::Sender<ThreadId>),
 }
 
@@ -304,6 +311,9 @@ impl WindowsFirewallBackend {
                         }
                         ComCmd::Panic(reply) => {
                             let _ = reply.send(com_panic_remove_group(&group_owned));
+                        }
+                        ComCmd::RemoteAccess(exe_path, reply) => {
+                            let _ = reply.send(com_set_remote_access(exe_path.as_deref()));
                         }
                         ComCmd::GetThreadId(reply) => {
                             let _ = reply.send(std::thread::current().id());
@@ -386,6 +396,14 @@ impl FirewallBackend for WindowsFirewallBackend {
             .map_err(|e| FwError(e.to_string()))?;
         rrx.recv().map_err(|e| FwError(e.to_string()))?
     }
+
+    fn set_remote_access(&self, exe_path: Option<&str>) -> Result<(), FwError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ComCmd::RemoteAccess(exe_path.map(str::to_string), rtx))
+            .map_err(|e| FwError(e.to_string()))?;
+        rrx.recv().map_err(|e| FwError(e.to_string()))?
+    }
 }
 
 unsafe fn com_policy2() -> Result<INetFwPolicy2, FwError> {
@@ -464,6 +482,30 @@ unsafe fn com_remove_rule(win_rule_name: &str) -> Result<(), FwError> {
             .map_err(|e| FwError(format!("INetFwRules::Remove failed: {e}")))?;
     }
     Ok(())
+}
+
+unsafe fn com_set_remote_access(exe_path: Option<&str>) -> Result<(), FwError> {
+    com_remove_rule(REMOTE_ACCESS_RULE)?;
+    let Some(exe_path) = exe_path else { return Ok(()) };
+    let fail = |e: windows::core::Error| FwError(format!("Windows Firewall refused the remote control rule: {e}"));
+    let rule = com_remote_access_rule(exe_path).map_err(fail)?;
+    com_policy2()?.Rules().and_then(|rules| rules.Add(&rule)).map_err(fail)
+}
+
+/// Not for public networks, where strangers share the subnet.
+unsafe fn com_remote_access_rule(exe_path: &str) -> windows::core::Result<INetFwRule> {
+    let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
+    rule.SetName(&BSTR::from(REMOTE_ACCESS_RULE))?;
+    rule.SetDescription(&BSTR::from("Lets computers you paired reach Nettle on your own network."))?;
+    rule.SetApplicationName(&BSTR::from(exe_path))?;
+    rule.SetProtocol(NET_FW_IP_PROTOCOL_UDP.0)?;
+    rule.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
+    rule.SetDirection(NET_FW_RULE_DIR_IN)?;
+    rule.SetAction(NET_FW_ACTION_ALLOW)?;
+    rule.SetGrouping(&BSTR::from(REMOTE_ACCESS_RULE))?;
+    rule.SetProfiles(NET_FW_PROFILE2_DOMAIN.0 | NET_FW_PROFILE2_PRIVATE.0)?;
+    rule.SetEnabled(VARIANT_TRUE)?;
+    Ok(rule)
 }
 
 unsafe fn com_rule_exists(win_rule_name: &str) -> Result<bool, FwError> {
@@ -608,6 +650,9 @@ unsafe fn com_fw_status() -> Result<WinFwStatus, FwError> {
 /// In-memory fake backend for unit tests.
 #[derive(Default)]
 pub struct FakeFirewallBackend {
+    /// How many more `apply` and `remove` calls succeed.
+    pub applies_left: AtomicUsize,
+    pub removes_left: AtomicUsize,
     pub rules: Mutex<HashMap<String, WinFwRule>>,
     pub status_override: Mutex<WinFwStatus>,
     pub fail_next_apply: Mutex<Option<String>>,
@@ -616,6 +661,8 @@ pub struct FakeFirewallBackend {
 impl FakeFirewallBackend {
     pub fn new_healthy() -> Self {
         Self {
+            applies_left: AtomicUsize::new(usize::MAX),
+            removes_left: AtomicUsize::new(usize::MAX),
             rules: Mutex::new(HashMap::new()),
             status_override: Mutex::new(WinFwStatus {
                 domain_enabled: true,
@@ -631,8 +678,15 @@ impl FakeFirewallBackend {
     }
 }
 
+fn take_one(left: &AtomicUsize) -> Result<(), FwError> {
+    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .map(|_| ())
+        .map_err(|_| FwError("access denied".to_string()))
+}
+
 impl FirewallBackend for FakeFirewallBackend {
     fn apply(&self, rule: &FwRuleSpec) -> Result<(), FwError> {
+        take_one(&self.applies_left)?;
         if let Some(err) = self.fail_next_apply.lock().unwrap().take() {
             return Err(FwError(err));
         }
@@ -652,6 +706,7 @@ impl FirewallBackend for FakeFirewallBackend {
     }
 
     fn remove(&self, win_rule_name: &str) -> Result<(), FwError> {
+        take_one(&self.removes_left)?;
         self.rules.lock().unwrap().remove(win_rule_name);
         Ok(())
     }
@@ -687,6 +742,23 @@ impl FirewallBackend for FakeFirewallBackend {
             map.remove(&k);
         }
         Ok(n)
+    }
+
+    fn set_remote_access(&self, exe_path: Option<&str>) -> Result<(), FwError> {
+        self.remove(REMOTE_ACCESS_RULE)?;
+        match exe_path {
+            None => Ok(()),
+            Some(exe_path) => self.apply(&FwRuleSpec {
+                win_rule_name: REMOTE_ACCESS_RULE.into(),
+                exe_path: exe_path.into(),
+                app_name: "Nettle".into(),
+                direction: "in".into(),
+                action: "allow".into(),
+                profiles: NET_FW_PROFILE2_DOMAIN.0 | NET_FW_PROFILE2_PRIVATE.0,
+                enabled: true,
+                group: REMOTE_ACCESS_RULE.into(),
+            }),
+        }
     }
 }
 
@@ -1359,6 +1431,23 @@ mod tests {
         .unwrap();
         assert_eq!(tid1, tid2);
         assert_ne!(tid1, std::thread::current().id());
+    }
+
+    /// Builds the rule without adding it, so the firewall of this computer is not changed.
+    #[test]
+    fn remote_control_is_only_opened_for_one_program_on_trusted_local_networks() {
+        std::thread::spawn(|| unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let rule = com_remote_access_rule(r"C:\Program Files\Nettle\Nettle.exe").unwrap();
+            assert_eq!(rule.ApplicationName().unwrap(), r"C:\Program Files\Nettle\Nettle.exe");
+            assert_eq!(rule.Protocol().unwrap(), 17);
+            assert_eq!(rule.RemoteAddresses().unwrap(), "LocalSubnet");
+            assert_eq!(rule.Direction().unwrap(), NET_FW_RULE_DIR_IN);
+            assert_eq!(rule.Profiles().unwrap() & NET_FW_PROFILE2_PUBLIC.0, 0);
+            assert_ne!(rule.Grouping().unwrap(), NETTLE_RULE_GROUP);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

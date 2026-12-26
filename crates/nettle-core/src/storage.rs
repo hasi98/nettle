@@ -18,6 +18,8 @@ use crate::ports::lookup_port;
 mod device_storage;
 pub use device_storage::*;
 
+/// Start of the `meta` keys that hold the rule ids created by each firewall preset.
+pub const FW_PRESET_META_PREFIX: &str = "fw_preset:";
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE apps (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1205,13 +1207,18 @@ impl Database {
         }
         let tx = self.conn.transaction()?;
         {
+            // The name an app asked for says more than the reverse DNS name, so it is kept.
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO hosts (
                      ip, domain, domain_source, country_code, asn, asn_org, resolved_at, expires_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(ip) DO UPDATE SET
-                     domain = COALESCE(excluded.domain, hosts.domain),
-                     domain_source = COALESCE(excluded.domain_source, hosts.domain_source),
+                     domain = CASE
+                         WHEN hosts.domain_source = 'dns-query' AND excluded.domain_source = 'reverse-dns'
+                         THEN hosts.domain ELSE COALESCE(excluded.domain, hosts.domain) END,
+                     domain_source = CASE
+                         WHEN hosts.domain_source = 'dns-query'
+                         THEN hosts.domain_source ELSE COALESCE(excluded.domain_source, hosts.domain_source) END,
                      country_code = COALESCE(excluded.country_code, hosts.country_code),
                      asn = COALESCE(excluded.asn, hosts.asn),
                      asn_org = COALESCE(excluded.asn_org, hosts.asn_org),
@@ -1236,24 +1243,56 @@ impl Database {
         Ok(())
     }
 
+    /// Adds names an app asked for to addresses that have no name or only a reverse DNS name.
+    /// An address that already has such a name keeps it until its next check.
+    pub fn name_hosts(&mut self, names: &[(String, String)], expires_at: i64) -> Result<usize, StorageError> {
+        if names.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE hosts SET domain = ?2, domain_source = 'dns-query', expires_at = ?3
+                 WHERE ip = ?1 AND domain_source IS NOT 'dns-query'",
+            )?;
+            for (ip, domain) in names {
+                changed += stmt.execute(params![ip, domain, expires_at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Makes addresses without a name due again now if they would wait longer than `max_wait_secs`.
+    pub fn expire_unnamed_hosts(&self, now_utc: i64, max_wait_secs: i64) -> Result<usize, StorageError> {
+        Ok(self.conn.execute(
+            "UPDATE hosts SET expires_at = ?1 WHERE domain IS NULL AND expires_at > ?1 + ?2",
+            params![now_utc, max_wait_secs],
+        )?)
+    }
+
+    /// Addresses due for a check, last used first, and whether an app asked for their saved name.
     pub fn read_ips_needing_enrichment(
         &self,
         since_ts: i64,
         now_utc: i64,
         limit: usize,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<Vec<(String, bool)>, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT c.remote_addr
+            "SELECT c.remote_addr, h.domain_source IS 'dns-query'
              FROM connections c
              LEFT JOIN hosts h ON h.ip = c.remote_addr
              WHERE c.last_seen >= ?1
                AND c.remote_addr != 'other'
                AND (h.ip IS NULL OR h.expires_at <= ?2)
+             GROUP BY c.remote_addr
+             ORDER BY MAX(c.last_seen) DESC
              LIMIT ?3",
         )?;
         let rows = stmt
-            .query_map(params![since_ts, now_utc, limit as i64], |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
+            .query_map(params![since_ts, now_utc, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
@@ -1268,6 +1307,8 @@ impl Database {
         let current_hour_ts = now_utc.div_euclid(3600) * 3600;
         let current_local_day_ts = local_midnight_utc(now_utc, tz_offset_secs);
 
+        // A total never becomes smaller: once the first minutes of an hour or day are pruned, the
+        // rest adds up to less.
         // 1. Roll complete UTC minutes into UTC hours.
         let hours_rolled = tx.execute(
             "INSERT INTO usage_1h (app_id, hour_ts, bytes_down, bytes_up)
@@ -1277,8 +1318,8 @@ impl Database {
              WHERE minute_ts < ?1
              GROUP BY app_id, hour_ts
              ON CONFLICT(app_id, hour_ts) DO UPDATE SET
-                 bytes_down = excluded.bytes_down,
-                 bytes_up = excluded.bytes_up",
+                 bytes_down = MAX(usage_1h.bytes_down, excluded.bytes_down),
+                 bytes_up = MAX(usage_1h.bytes_up, excluded.bytes_up)",
             params![current_hour_ts],
         )?;
 
@@ -1293,8 +1334,8 @@ impl Database {
              WHERE minute_ts < ?2
              GROUP BY app_id, day_ts
              ON CONFLICT(app_id, day_ts) DO UPDATE SET
-                 bytes_down = excluded.bytes_down,
-                 bytes_up = excluded.bytes_up",
+                 bytes_down = MAX(usage_1d.bytes_down, excluded.bytes_down),
+                 bytes_up = MAX(usage_1d.bytes_up, excluded.bytes_up)",
             params![tz_offset_secs, current_local_day_ts],
         )?;
 
@@ -1319,9 +1360,11 @@ impl Database {
             "DELETE FROM app_domains WHERE day_ts < ?1",
             params![cutoff_conn_day],
         )?;
+        // Names stay as long as the history still shows the address.
         let cutoff_hosts = now_utc - 7 * 86400;
         let pruned_hosts = tx.execute(
-            "DELETE FROM hosts WHERE expires_at < ?1",
+            "DELETE FROM hosts WHERE expires_at < ?1
+               AND ip NOT IN (SELECT remote_addr FROM connections)",
             params![cutoff_hosts],
         )?;
         let cutoff_alerts = now_utc - retention.alerts_days * 86400;
@@ -2746,6 +2789,7 @@ impl Database {
                 .collect::<Result<Vec<_>, _>>()?;
 
             // Also include un-resolved remote IPs seen today that have no domain and weren't seen in the last 30 days.
+            // A reverse DNS name does not count: the owner of the address can choose any name.
             let mut istmt = self.conn.prepare(
                 "SELECT DISTINCT c.remote_addr
                  FROM connections c
@@ -2753,7 +2797,8 @@ impl Database {
                  WHERE c.app_id = ?1
                    AND c.day_ts = ?2
                    AND c.remote_addr <> 'other'
-                   AND COALESCE(c.domain, h.domain) IS NULL
+                   AND c.domain IS NULL
+                   AND (h.domain IS NULL OR h.domain_source = 'reverse-dns')
                    AND NOT EXISTS (
                        SELECT 1 FROM connections prev
                        WHERE prev.app_id = ?1 AND prev.day_ts < ?2 AND prev.remote_addr = c.remote_addr
@@ -3213,6 +3258,7 @@ impl Database {
     pub fn delete_all_fw_rules_on_panic(&mut self, now_utc: i64, actor: &str) -> Result<usize, StorageError> {
         let tx = self.conn.transaction()?;
         let count = tx.execute("DELETE FROM fw_rules", [])?;
+        tx.execute("DELETE FROM meta WHERE key GLOB ?1 || '*'", params![FW_PRESET_META_PREFIX])?;
         tx.execute(
             "INSERT INTO fw_log (ts, action, rule_id, detail, actor)
              VALUES (?1, 'panic', NULL, 'Panic: removed all Nettle firewall rules', ?2)",
@@ -3443,6 +3489,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(next_day_count, 0);
+    }
+
+    #[test]
+    fn totals_stay_when_their_minutes_are_deleted() {
+        let mut db = Database::open_in_memory().unwrap();
+        let day = 1_796_083_200i64;
+        for hour in 0..24 {
+            for minute in [0, 1800] {
+                db.flush_batch(&make_batch("C:\\a.exe", "a", day + hour * 3600 + minute, 100, 10), 500).unwrap();
+            }
+        }
+        // Every hour, until the minutes of that day are gone. They go in the middle of an hour.
+        for hour in 24..(9 * 24) {
+            db.run_maintenance(day + hour * 3600 + 900, 0, &RetentionConfig::default()).unwrap();
+        }
+        let sum = |table: &str| -> (i64, i64, i64) {
+            let sql = format!("SELECT COUNT(*), COALESCE(SUM(bytes_down), 0), COALESCE(SUM(bytes_up), 0) FROM {table}");
+            db.connection().query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        };
+        assert_eq!((sum("usage_1m"), sum("usage_1h"), sum("usage_1d")), ((0, 0, 0), (24, 4800, 480), (1, 4800, 480)));
     }
 
     #[test]
@@ -3779,6 +3845,151 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn host(ip: &str, name: Option<(&str, &str)>, expires_at: i64) -> HostRecord {
+        HostRecord {
+            ip: ip.to_string(),
+            domain: name.map(|n| n.0.to_string()),
+            domain_source: name.map(|n| n.1.to_string()),
+            country_code: None,
+            asn: None,
+            asn_org: None,
+            resolved_at: 1_000,
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn reverse_dns_never_replaces_the_name_an_app_asked_for() {
+        let mut db = Database::open_in_memory().unwrap();
+        let saved = |db: &Database| -> (String, String, i64) {
+            db.connection()
+                .query_row("SELECT domain, domain_source, expires_at FROM hosts", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap()
+        };
+        let steps = [
+            (("old.isp.example", "reverse-dns"), ("old.isp.example", "reverse-dns")),
+            (("new.isp.example", "reverse-dns"), ("new.isp.example", "reverse-dns")),
+            (("www.example.com", "dns-query"), ("www.example.com", "dns-query")),
+            (("new.isp.example", "reverse-dns"), ("www.example.com", "dns-query")),
+            (("mail.example.com", "dns-query"), ("mail.example.com", "dns-query")),
+        ];
+        for (i, (name, expected)) in steps.into_iter().enumerate() {
+            let expires_at = 2_000 + i as i64;
+            db.upsert_hosts(&[host("93.184.216.34", Some(name), expires_at)]).unwrap();
+            assert_eq!(saved(&db), (expected.0.into(), expected.1.into(), expires_at), "step {i}");
+        }
+    }
+
+    #[test]
+    fn only_unnamed_hosts_with_a_long_wait_are_due_again() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        db.upsert_hosts(&[
+            host("192.0.2.1", None, now + 86_400),
+            host("192.0.2.2", None, now + 3_600),
+            host("192.0.2.3", Some(("a.example", "reverse-dns")), now + 86_400),
+        ])
+        .unwrap();
+        assert_eq!(db.expire_unnamed_hosts(now, 3_600).unwrap(), 1);
+        assert_eq!(db.expire_unnamed_hosts(now, 3_600).unwrap(), 0);
+        let due: Vec<String> = db
+            .connection()
+            .prepare("SELECT ip FROM hosts WHERE expires_at <= ?1")
+            .unwrap()
+            .query_map([now], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(due, ["192.0.2.1"]);
+    }
+
+    fn add_connection(db: &mut Database, ip: &str, seen: i64) {
+        let mut batch = make_batch(r"C:\app.exe", "App", seen, 1, 1);
+        batch.connections.insert(
+            ConnectionKey {
+                exe_path: r"C:\app.exe".to_string(),
+                day_ts: local_midnight_utc(seen, 0),
+                direction: "out",
+                proto: "tcp",
+                remote_addr: ip.to_string(),
+                remote_port: 443,
+            },
+            ConnectionTotals { first_seen: seen, last_seen: seen, ..Default::default() },
+        );
+        db.flush_batch(&batch, 500).unwrap();
+    }
+
+    #[test]
+    fn name_asked_for_later_is_shown_on_earlier_connections() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        for ip in ["192.0.2.1", "192.0.2.2", "192.0.2.3"] {
+            add_connection(&mut db, ip, now);
+        }
+        db.upsert_hosts(&[
+            host("192.0.2.1", None, now + 3_600),
+            host("192.0.2.2", Some(("edge.isp.example", "reverse-dns")), now + 86_400),
+            host("192.0.2.3", Some(("first.example", "dns-query")), now + 86_400),
+        ])
+        .unwrap();
+        let names: Vec<(String, String)> = (1..=4)
+            .map(|i| (format!("192.0.2.{i}"), format!("www{i}.example")))
+            .collect();
+        // The third already has the name of an app, and nothing connected to the fourth.
+        assert_eq!(db.name_hosts(&names, now + 86_400).unwrap(), 2);
+        assert_eq!(db.name_hosts(&names, now + 86_400).unwrap(), 0);
+
+        let mut shown: Vec<_> = db
+            .read_connections(1, None, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.remote_addr, c.domain.unwrap(), c.domain_source.unwrap(), c.domain_is_hint))
+            .collect();
+        shown.sort();
+        let expected = [("192.0.2.1", "www1.example"), ("192.0.2.2", "www2.example"), ("192.0.2.3", "first.example")]
+            .map(|(ip, name)| (ip.to_string(), name.to_string(), "dns-query".to_string(), true));
+        assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn addresses_used_last_are_named_first() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        for i in 1..=5 {
+            add_connection(&mut db, &format!("192.0.2.{i}"), now + i);
+        }
+        db.upsert_hosts(&[
+            host("192.0.2.4", Some(("www.example", "dns-query")), now),
+            host("192.0.2.3", Some(("edge.isp.example", "reverse-dns")), now + 86_400),
+        ])
+        .unwrap();
+        let due = db.read_ips_needing_enrichment(now, now + 5, 3).unwrap();
+        assert_eq!(
+            due,
+            [("192.0.2.5".to_string(), false), ("192.0.2.4".to_string(), true), ("192.0.2.2".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn maintenance_keeps_names_of_addresses_still_in_the_history() {
+        let mut db = Database::open_in_memory().unwrap();
+        let now = 1_800_000_000i64;
+        add_connection(&mut db, "192.0.2.1", now - 20 * 86_400);
+        db.upsert_hosts(&[
+            host("192.0.2.1", Some(("www.example", "dns-query")), now - 19 * 86_400),
+            host("192.0.2.2", Some(("gone.example", "dns-query")), now - 19 * 86_400),
+        ])
+        .unwrap();
+        let stats = db.run_maintenance(now, 0, &RetentionConfig::default()).unwrap();
+        assert_eq!(stats.pruned_hosts, 1);
+        assert_eq!(db.read_connections(1, None, 10).unwrap()[0].domain.as_deref(), Some("www.example"));
+        // Once the connection is gone, its name goes too.
+        let stats = db.run_maintenance(now + 30 * 86_400, 0, &RetentionConfig::default()).unwrap();
+        assert_eq!((stats.pruned_connections, stats.pruned_hosts), (1, 1));
     }
 
     #[test]

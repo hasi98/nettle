@@ -19,6 +19,8 @@ import type {
   UpdateProgressEvent,
 } from "../types";
 import { formatBytes } from "../utils/format";
+import { LockSection } from "./lock/LockSection";
+import { ProblemReport } from "./ProblemReport";
 
 const ACCENT_THEMES: Array<{ id: AccentColor; label: string; swatch: string }> = [
   { id: "emerald", label: "Emerald", swatch: "#22c55e" },
@@ -29,13 +31,14 @@ const ACCENT_THEMES: Array<{ id: AccentColor; label: string; swatch: string }> =
   { id: "rose", label: "Rose", swatch: "#f43f5e" },
 ];
 
-export type SettingsSection = "general" | "appearance" | "data-plan" | "alerts" | "privacy" | "updates" | "about";
+export type SettingsSection = "general" | "appearance" | "data-plan" | "alerts" | "lock" | "privacy" | "updates" | "about";
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
   { id: "data-plan", label: "Data Plan" },
   { id: "alerts", label: "Alerts & Notifications" },
+  { id: "lock", label: "Lock" },
   { id: "privacy", label: "Privacy & GeoIP" },
   { id: "updates", label: "Updates" },
   { id: "about", label: "About" },
@@ -1087,6 +1090,8 @@ export function SettingsModal({
               </>
             )}
 
+            {section === "lock" && <LockSection />}
+
             {section === "privacy" && (
               <>
                 <h2 className="text-[14px] font-semibold">Privacy &amp; Enrichment</h2>
@@ -1309,6 +1314,7 @@ export function SettingsModal({
                   </a>{" "}
                   (CC BY 4.0) · Country flag icons by flag-icons (MIT).
                 </p>
+                <ProblemReport />
               </>
             )}
           </div>

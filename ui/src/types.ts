@@ -300,3 +300,32 @@ export interface FwLogRow {
   detail: string;
   actor: string;
 }
+
+export type PresetState = "off" | "on" | "partial";
+
+export interface PresetProgram {
+  path: string;
+  status: "open" | "blocked" | "own_rule" | "conflict";
+}
+
+export interface FirewallPreset {
+  id: string;
+  state: PresetState;
+  programs: PresetProgram[];
+}
+
+export interface PolicyCheckItem {
+  id: string;
+  profile: "domain" | "private" | "public";
+  title: string;
+  status: "pass" | "fail" | "not_applicable" | "manual" | "unknown";
+  current: string | null;
+  expected: string;
+  note: string | null;
+  fix: { command: string; effect: string } | null;
+}
+
+export interface PolicyCheck {
+  standard: string;
+  items: PolicyCheckItem[];
+}

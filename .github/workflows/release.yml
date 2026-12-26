@@ -38,8 +38,9 @@ jobs:
           $notes | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP "release-notes.md")
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # fixed, so that a new Rust cannot break a release
         with:
+          toolchain: 1.93.1
           components: clippy
 
       - name: Cache Cargo workspace

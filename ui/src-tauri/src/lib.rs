@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod demo;
+mod export;
 mod icons;
+mod lock;
 mod opening;
 #[cfg(feature = "reopen-probe")]
 mod opening_probe;
+mod remote;
+mod report;
 mod service_client;
 #[cfg(feature = "devices-preview")]
 mod device_preview;
 mod settings;
 mod tray;
 mod updater;
+mod window_state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -313,7 +318,32 @@ async fn get_firewall_log(client: State<'_, NettleClient>) -> Result<Vec<FwLogRo
 }
 
 #[tauri::command]
-fn start_local_service() -> Result<String, String> {
+async fn get_firewall_presets(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_firewall_presets().await
+}
+
+#[tauri::command]
+async fn set_firewall_preset(client: State<'_, NettleClient>, id: String, enabled: bool) -> Result<(), String> {
+    client.set_firewall_preset(&id, enabled).await
+}
+
+#[tauri::command]
+async fn get_firewall_policy_check(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_firewall_policy_check().await
+}
+
+/// While the installed service runs, a standalone copy can only show that service's data:
+/// they share a port, and the service takes changes only from the installed app.
+#[tauri::command]
+fn installed_service_running() -> bool {
+    #[cfg(feature = "portable")]
+    return nettle_service::service_scm::is_installed_service_running();
+    #[cfg(not(feature = "portable"))]
+    false
+}
+
+#[tauri::command]
+fn start_local_service(replace_installed: Option<bool>) -> Result<String, String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
@@ -327,8 +357,14 @@ fn start_local_service() -> Result<String, String> {
     #[cfg(feature = "portable")]
     let (exe, args) = (
         std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned(),
-        format!("--monitor-parent {}", std::process::id()),
+        format!(
+            "--monitor-parent {}{}",
+            std::process::id(),
+            if replace_installed == Some(true) { " --replace-installed" } else { "" }
+        ),
     );
+    #[cfg(not(feature = "portable"))]
+    let _ = replace_installed;
     #[cfg(not(feature = "portable"))]
     let svc_installed = std::process::Command::new("sc")
         .args(["query", "Nettle"])
@@ -480,7 +516,10 @@ fn get_ui_settings() -> UiSettings {
 }
 
 #[tauri::command]
-fn save_ui_settings(app: AppHandle, settings: UiSettings, is_dark: bool) -> Result<(), String> {
+async fn save_ui_settings(app: AppHandle, client: tauri::State<'_, NettleClient>, settings: UiSettings, is_dark: bool) -> Result<(), String> {
+    if let Some(wanted) = settings::wanted_enrichment(&settings) {
+        client.save_enrichment(&wanted).await.map_err(|e| format!("Privacy setting not changed: {e}"))?;
+    }
     save_settings(&settings)?;
     if let Some(win) = app.get_webview_window("main") {
         apply_window_vibrancy(&win, settings.window_vibrancy, is_dark);
@@ -581,17 +620,16 @@ pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
         tauri::WebviewUrl::App(url.into()),
     )
     .title("Nettle")
-    .inner_size(980.0, 640.0)
-    .resizable(false)
-    .maximizable(false)
+    .inner_size(window_state::SIZE.0, window_state::SIZE.1)
+    .min_inner_size(window_state::MIN_SIZE.0, window_state::MIN_SIZE.1)
     .decorations(false)
     .shadow(false)
     .background_color(background)
     .visible(false)
-    .center()
     .build()
     {
         opening::mark("native_build_returned", None);
+        window_state::restore(&win);
         if initial.window_vibrancy {
             apply_window_vibrancy(&win, true, !light);
         }
@@ -684,6 +722,12 @@ pub fn run() {
             window_active: Arc::clone(&window_active),
         })
         .manage(SettingsWindowState::default())
+        .manage(remote::Remote::new(
+            settings::settings_file_path().with_file_name(""),
+            &std::env::var("COMPUTERNAME").unwrap_or_default(),
+            Arc::new(NettleClient::new()),
+            remote::Options::default(),
+        ))
         .setup(move |app| {
             let initial = load_settings();
             let start_hidden = std::env::args().any(|a| a == "--hidden");
@@ -701,6 +745,11 @@ pub fn run() {
                 if start_hidden {
                     let _ = win.close();
                     active_setup.store(false, Ordering::SeqCst);
+                } else {
+                    window_state::restore(&win);
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    window_state::shown(&win);
                 }
             }
             tray::setup_tray(app.handle(), Arc::clone(&paused_setup), Arc::clone(&active_setup))?;
@@ -713,8 +762,19 @@ pub fn run() {
                     }
                 });
             }
+            let handle = app.handle().clone();
+            let _ = app.state::<NettleClient>().on_locked.set(Box::new(move || {
+                // The window whose button was refused asks for permission.
+                let settings = handle.get_webview_window("settings").is_some_and(|w| w.is_focused().unwrap_or(false));
+                let _ = handle.emit("nettle:locked", if settings { "settings" } else { "main" });
+            }));
             spawn_live_ws_loop(app.handle().clone(), paused_setup, active_setup);
             spawn_alerts_ws_loop(app.handle().clone());
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let remote = handle.state::<Arc<remote::Remote>>().inner().clone();
+                remote.start(Box::new(move |event, payload| { let _ = handle.emit(event, payload); })).await;
+            });
             #[cfg(feature = "reopen-probe")]
             opening_probe::start(app.handle().clone());
             Ok(())
@@ -724,6 +784,7 @@ pub fn run() {
                 match event {
                     WindowEvent::CloseRequested { .. } => {
                         opening::closed();
+                        window_state::closing(window.app_handle());
                         // Allow the main WebView2 window to close & destroy completely to free RAM;
                         // the tray app stays alive via RunEvent::ExitRequested below.
                         active_events.store(false, Ordering::SeqCst);
@@ -737,6 +798,11 @@ pub fn run() {
                             let client = handle.state::<NettleClient>();
                             let _ = client.record_ui_seen(true).await;
                         });
+                        // Nobody looks at the other devices now. PCs that look at this one stay connected.
+                        let remote = window.app_handle().state::<Arc<remote::Remote>>().inner().clone();
+                        tauri::async_runtime::spawn(async move {
+                            remote.disconnect_all().await;
+                        });
                     }
                     WindowEvent::Focused(true) => {
                         let handle = window.app_handle().clone();
@@ -747,16 +813,8 @@ pub fn run() {
                             }
                         });
                     }
-                    WindowEvent::Resized(_) => {
-                        let minimized = window.is_minimized().unwrap_or(false);
-                        let visible = window.is_visible().unwrap_or(true);
-                        let active = visible && !minimized;
-                        if let Some(win) = window.app_handle().get_webview_window("main") {
-                            set_main_webview_memory_target(&win, active);
-                        }
-                        active_events.store(active, Ordering::SeqCst);
-                        let _ = window.app_handle().emit("nettle:window-active", active);
-                    }
+                    WindowEvent::Resized(_) => window_state::resized(window, &active_events),
+                    WindowEvent::Moved(_) => window_state::changed(window.app_handle()),
                     _ => {}
                 }
             } else if window.label() == "settings" {
@@ -779,6 +837,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             opening::opening_shell_ready,
             opening::opening_milestone,
+            export::export_csv,
+            export::show_export,
+            report::problem_report,
             get_speed_limits,
             set_speed_limit,
             get_speed_group_related,
@@ -815,6 +876,10 @@ pub fn run() {
             remove_drift_rule,
             panic_firewall,
             get_firewall_log,
+            installed_service_running,
+            get_firewall_presets,
+            set_firewall_preset,
+            get_firewall_policy_check,
             start_local_service,
             get_app_icon,
             open_settings_window,
@@ -828,15 +893,55 @@ pub fn run() {
             open_alert_from_toast,
             check_for_updates,
             download_and_install_update,
+            remote::commands::remote_list,
+            remote::commands::remote_add_server,
+            remote::commands::remote_update_server,
+            remote::commands::remote_rename,
+            remote::commands::remote_remove,
+            remote::commands::remote_connect,
+            remote::commands::remote_disconnect,
+            remote::commands::remote_request,
+            remote::commands::remote_host_keys,
+            remote::commands::remote_icon,
+            remote::commands::remote_trust_host,
+            remote::commands::remote_find_pcs,
+            remote::commands::remote_pair,
+            remote::commands::remote_host_status,
+            remote::commands::remote_host_enable,
+            remote::commands::remote_host_start_pairing,
+            remote::commands::remote_host_stop_pairing,
+            remote::commands::remote_host_answer,
+            remote::commands::remote_host_set_access,
+            remote::commands::remote_host_forget,
+            remote::commands::remote_lock_status,
+            remote::commands::remote_lock_request,
+            remote::commands::remote_lock_passcode,
+            remote::commands::remote_lock_off,
+            lock::lock_status,
+            lock::lock_open,
+            lock::lock_close,
+            lock::lock_remove,
+            lock::lock_set_passcode,
+            lock::lock_as_admin,
+            lock::lock_answer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
                 if code.is_none() {
                     api.prevent_exit();
+                } else {
+                    window_state::save(app);
                 }
             }
+            tauri::RunEvent::Exit => {
+                let remote = app.state::<Arc<remote::Remote>>().inner().clone();
+                tauri::async_runtime::block_on(async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), remote.stop()).await;
+                });
+            }
+            _ => {}
         });
 }

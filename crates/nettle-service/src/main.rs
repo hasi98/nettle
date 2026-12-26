@@ -2,7 +2,7 @@
 
 //! Nettle Windows service and CLI entry point.
 
-use nettle_service::{api, runner, service_scm};
+use nettle_service::{api, lock, runner, service_scm};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -116,6 +116,7 @@ fn print_usage() {
          \x20 wait-ready    Wait up to 15s for /v1/status to respond\n\
          \x20 run-console     Run in foreground console mode (requires Admin)\n\
          \x20 panic           Remove all Nettle firewall rules (requires Admin, no DB/API needed)\n\
+         \x20 lock on|off|open|passcode  Lock or unlock Nettle on this PC (requires Admin)\n\
          \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\
          \x20 --report        Print today's per-app usage report from SQLite\n"
     );
@@ -148,6 +149,7 @@ fn main() {
             Ok(())
         }
         "panic" => run_panic(),
+        "lock" => run_lock(&args[1..]),
         "download-geoip" => {
             let dir = nettle_core::geoip::default_geo_dir();
             nettle_core::geoip::download_dbip_databases(&dir, now_utc_secs()).map(|()| {
@@ -170,6 +172,20 @@ fn main() {
     }
 }
 
+/// The exit code tells the app what happened: 0 done, 1 failed, 2 refused.
+fn run_lock(args: &[String]) -> Result<(), String> {
+    // The app starts this with a hidden console, so nothing here may wait for a key.
+    let allowed = is_elevated().unwrap_or(false);
+    match if allowed { lock::admin_command(args) } else { Err("Only a Windows administrator can change the lock.".into()) } {
+        Ok(true) => Ok(()),
+        Ok(false) => std::process::exit(2),
+        Err(error) => {
+            lock::show_error(&error);
+            std::process::exit(1);
+        }
+    }
+}
+
 fn run_panic() -> Result<(), String> {
     if !is_elevated().unwrap_or(false) {
         return Err(
@@ -181,6 +197,7 @@ fn run_panic() -> Result<(), String> {
     use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
     let backend = WindowsFirewallBackend::new().map_err(|e| e.0)?;
     let removed = backend.panic_remove_all().map_err(|e| e.0)?;
+    backend.set_remote_access(None).map_err(|e| e.0)?;
     println!("Panic complete: removed {removed} rule(s) in Windows Firewall group 'Nettle'.");
     Ok(())
 }

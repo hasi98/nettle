@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Nettle
+GenericName=Network Monitor
+Comment=See and control your network traffic, per app
+Exec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories=Network;Monitor;System;
+Keywords=network;traffic;bandwidth;firewall;ports;connections;
+StartupNotify=true
+StartupWMClass=nettle-gui

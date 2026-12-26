@@ -41,6 +41,8 @@ const KERNEL_NETWORK_GUID: &str = "7dd42a49-5329-4832-8dfd-43d979153a88";
 const KEYWORD_IPV4: u64 = 0x10;
 const KEYWORD_IPV6: u64 = 0x20;
 const LEVEL_INFORMATIONAL: u8 = 4;
+/// `DNS_QUERY_NO_WIRE_QUERY`: answer from the cache only.
+const DNS_QUERY_NO_WIRE_QUERY: u64 = 0x10;
 const NETWORK_DATA_EVENT_IDS: [u16; 8] = [10, 11, 26, 27, 42, 43, 58, 59];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -331,13 +333,15 @@ fn parse_dns_record(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     let parser = Parser::create(record, &schema);
     let query_name = parser.try_parse::<String>("QueryName").ok()?;
     let query_results = parser.try_parse::<String>("QueryResults").ok()?;
+    let options = parser.try_parse::<u64>("QueryOptions").unwrap_or(0);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
     Some(DnsAnswerEvent {
-        pid: record.process_id(),
+        // A program that only lists the DNS cache did not ask for these names itself.
+        pid: if options & DNS_QUERY_NO_WIRE_QUERY != 0 { 0 } else { record.process_id() },
         query_name,
         query_results,
         timestamp,

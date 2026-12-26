@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSummary, ConnectionRow, FirewallStatus, FwLogRow, FwRuleRow } from "../types";
 import { getBlockRefusal, isUnidentifiedPath, partitionFirewallApps } from "../utils/firewall";
@@ -9,6 +10,7 @@ import { useWindowVisibility } from "../utils/useWindowVisibility";
 import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import type { RelatedAppExe } from "./BlockConfirmModal";
+import { FirewallPresetsView } from "./FirewallPresetsView";
 
 interface CloseConnectionsReport {
   matched_pids: number;
@@ -42,7 +44,7 @@ interface SpeedLimitStatus {
   error: string | null;
 }
 
-type SubTab = "apps" | "rules";
+type SubTab = "apps" | "rules" | "presets";
 type FilterChip = "all" | "active" | "blocked";
 type SortKey = "name" | "down" | "up" | "today";
 
@@ -114,6 +116,13 @@ export function FirewallAppsView({
     const timer = setInterval(refresh, 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [limitsRevision, windowVisible]);
+
+  // Rules come from the parent, which hears about changes made from another PC. Limits are read here.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const pending = listen("nettle:firewall-changed", () => setLimitsRevision((n) => n + 1));
+    return () => { void pending.then((unlisten) => unlisten()); };
+  }, []);
 
   const openLimit = (app: AppSummary) => {
     const current = limits.find((item) => item.app_id === app.app_id);
@@ -525,6 +534,18 @@ export function FirewallAppsView({
             >
               Rules &amp; Log ({rules.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("presets")}
+              className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
+              style={
+                subTab === "presets"
+                  ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Presets
+            </button>
           </div>
 
           {subTab === "apps" && (
@@ -570,7 +591,7 @@ export function FirewallAppsView({
               style={{ color: "var(--text-primary)" }}
             />
           )}
-          {subTab !== "apps" && (
+          {subTab === "rules" && (
           <button
             type="button"
             onClick={() => setConfirmPanic(true)}
@@ -718,7 +739,9 @@ export function FirewallAppsView({
           setFrozen(null);
         }}
       >
-        {subTab === "apps" ? (
+        {subTab === "presets" ? (
+          <FirewallPresetsView rules={rules} onChanged={onRefresh} />
+        ) : subTab === "apps" ? (
           <table className="w-full min-w-[770px] table-fixed text-left border-collapse">
             <thead
               className="sticky top-0 z-10 backdrop-blur-md"
@@ -728,24 +751,24 @@ export function FirewallAppsView({
                 className="border-b text-[11px] font-medium"
                 style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
               >
-                <th className="w-[34%] px-3.5 py-2">
+                <th className="w-[34%] xl:w-auto px-3.5 py-2">
                   <button type="button" onClick={() => toggleSort("name")} className="cursor-pointer">
                     Apps{sortIndicator("name")}
                   </button>
                 </th>
-                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Inbound</th>
-                <th className="w-[13%] px-2 py-2 whitespace-nowrap">Outbound</th>
-                <th className="w-[13%] px-2.5 py-2 whitespace-nowrap">
+                <th className="w-[13%] xl:w-[145px] px-2 py-2 whitespace-nowrap">Inbound</th>
+                <th className="w-[13%] xl:w-[145px] px-2 py-2 whitespace-nowrap">Outbound</th>
+                <th className="w-[13%] xl:w-[145px] px-2.5 py-2 whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("down")} className="cursor-pointer">
                     Download{sortIndicator("down")}
                   </button>
                 </th>
-                <th className="w-[13%] px-2.5 py-2 whitespace-nowrap">
+                <th className="w-[13%] xl:w-[145px] px-2.5 py-2 whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("up")} className="cursor-pointer">
                     Upload{sortIndicator("up")}
                   </button>
                 </th>
-                <th className="w-[14%] px-3.5 py-2 text-right whitespace-nowrap">
+                <th className="w-[14%] xl:w-[145px] px-3.5 py-2 text-right whitespace-nowrap">
                   <button type="button" onClick={() => toggleSort("today")} className="cursor-pointer">
                     Today{sortIndicator("today")}
                   </button>
@@ -833,13 +856,13 @@ export function FirewallAppsView({
                   className="border-b text-[11px] font-medium"
                   style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}
                 >
-                  <th className="w-[31%] px-3.5 py-2">Application</th>
-                  <th className="w-[10%] px-2 py-2">Dir</th>
-                  <th className="w-[10%] px-2 py-2">Action</th>
-                  <th className="w-[11%] px-2 py-2">Source</th>
-                  <th className="w-[17%] px-2 py-2">Expires</th>
-                  <th className="w-[9%] px-2 py-2">Enabled</th>
-                  <th className="w-[12%] px-3.5 py-2 text-right">Remove</th>
+                  <th className="w-[31%] max-[961px]:w-[28%] xl:w-auto px-3.5 py-2">Application</th>
+                  <th className="w-[10%] max-[961px]:w-[8%] xl:w-[90px] px-2 py-2">Dir</th>
+                  <th className="w-[10%] xl:w-[110px] px-2 py-2">Action</th>
+                  <th className="w-[11%] max-[961px]:w-[10%] xl:w-[120px] px-2 py-2">Source</th>
+                  <th className="w-[17%] max-[961px]:w-[22%] xl:w-[200px] px-2 py-2">Expires</th>
+                  <th className="w-[9%] max-[961px]:w-[10%] xl:w-[100px] px-2 py-2">Enabled</th>
+                  <th className="w-[12%] xl:w-[120px] px-3.5 py-2 text-right">Remove</th>
                 </tr>
               </thead>
               <tbody>

@@ -292,9 +292,31 @@ pub struct DataPlanStatus {
 pub struct NettleClient {
     http: reqwest::Client,
     port: u16,
+    /// Called when the service refused a change of this window because Nettle is locked.
+    pub on_locked: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl NettleClient {
+    pub async fn lock_status(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(serde_json::json!({ "available": false, "locked": false })); }
+        self.get_json("/v1/lock").await
+    }
+
+    pub async fn lock_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.send_json(reqwest::Method::POST, &format!("/v1/lock/{action}"), Some(&body)).await
+    }
+
+    pub async fn save_enrichment(&self, wanted: &crate::settings::EnrichmentConfig) -> Result<(), String> {
+        self.send(reqwest::Method::PUT, "/v1/enrichment/settings", Some(wanted)).await.map(|_| ())
+    }
+
+    /// Runs a command of the remote protocol. `signed` proves that it comes from the PC that manages this one.
+    pub async fn run_command(&self, command: String, signed: Option<(String, String)>) -> Result<serde_json::Value, String> {
+        let signed = signed.map(|(nonce, signature)| serde_json::json!({ "nonce": nonce, "signature": signature }));
+        let body = serde_json::json!({ "command": command, "signed": signed });
+        self.send_json(reqwest::Method::POST, "/v1/commands", Some(&body)).await
+    }
+
     pub async fn get_speed_limits(&self) -> Result<SpeedLimitsResponse, String> {
         if demo::is_demo_mode() {
             return Ok(SpeedLimitsResponse { limits: vec![], available: false, error: Some("Speed limits are unavailable in preview mode.".into()) });
@@ -332,6 +354,7 @@ impl NettleClient {
         Self {
             http,
             port: DEFAULT_PORT,
+            on_locked: Default::default(),
         }
     }
 
@@ -458,6 +481,19 @@ impl NettleClient {
         path: &str,
         body: Option<&B>,
     ) -> Result<T, String> {
+        self.send(method, path, body)
+            .await?
+            .json::<T>()
+            .await
+            .map_err(|e| format!("Invalid response from service: {e}"))
+    }
+
+    async fn send<B: Serialize>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<reqwest::Response, String> {
         let token = read_api_token().map_err(TokenError::into_user_message)?;
         let url = format!("http://127.0.0.1:{}{}", self.port, path);
         let mut req = self
@@ -468,6 +504,10 @@ impl NettleClient {
         if let Some(b) = body {
             req = req.json(b);
         }
+        // A preset can add many firewall rules, which takes longer than other requests.
+        if path.starts_with("/v1/firewall/presets/") {
+            req = req.timeout(Duration::from_secs(60));
+        }
         let resp = req
             .send()
             .await
@@ -475,6 +515,12 @@ impl NettleClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
+            // A refused command of another PC is that PC's business.
+            if status == reqwest::StatusCode::LOCKED && path != "/v1/commands"
+                && let Some(tell) = self.on_locked.get()
+            {
+                tell();
+            }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
                 && let Some(msg) = v.get("error").and_then(|e| e.as_str())
             {
@@ -482,9 +528,21 @@ impl NettleClient {
             }
             return Err(format!("Service returned {status}: {text}"));
         }
-        resp.json::<T>()
-            .await
-            .map_err(|e| format!("Invalid response from service: {e}"))
+        Ok(resp)
+    }
+
+    /// Lets this app receive connections through Windows Firewall. Services before 1.2 cannot do this.
+    pub async fn set_remote_access(&self, enabled: bool) -> Result<(), String> {
+        if demo::is_demo_mode() { return Ok(()); }
+        let body = serde_json::json!({ "enabled": enabled });
+        self.send(reqwest::Method::PUT, "/v1/remote-access", Some(&body)).await.map(|_| ())
+    }
+
+    /// Bits of the active Windows network types: 1 domain, 2 private, 4 public.
+    pub async fn get_network_types(&self) -> Option<i64> {
+        if demo::is_demo_mode() { return None; }
+        let status: serde_json::Value = self.get_json("/v1/firewall/status").await.ok()?;
+        status["current_profiles"].as_i64()
     }
 
     pub async fn get_alerts(
@@ -821,6 +879,33 @@ impl NettleClient {
         }
         let r: LogResp = self.get_json("/v1/firewall/log").await?;
         Ok(r.logs)
+    }
+
+    pub async fn get_firewall_presets(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_firewall_presets());
+        }
+        let mut r: serde_json::Value = self.get_json("/v1/firewall/presets").await?;
+        Ok(r["presets"].take())
+    }
+
+    pub async fn set_firewall_preset(&self, id: &str, enabled: bool) -> Result<(), String> {
+        if demo::is_demo_mode() {
+            demo::demo_set_preset(id, enabled);
+            return Ok(());
+        }
+        let body = serde_json::json!({ "enabled": enabled });
+        let _: serde_json::Value = self
+            .send_json(reqwest::Method::POST, &format!("/v1/firewall/presets/{id}"), Some(&body))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_firewall_policy_check(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() {
+            return Ok(demo::demo_policy_check());
+        }
+        self.get_json("/v1/firewall/policy-check").await
     }
 }
 

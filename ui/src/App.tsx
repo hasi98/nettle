@@ -23,7 +23,10 @@ import { useWindowVisibility } from "./utils/useWindowVisibility";
 import { reportOpening } from "./utils/openingTiming";
 import { initialTheme, resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
+import { preview } from "./utils/ask";
+import { sampleApps } from "./sampleTraffic";
 import { TopBar, type NavTab } from "./components/TopBar";
+import { InstalledServiceNotice } from "./components/InstalledServiceNotice";
 import { WorkspaceBoundary, WorkspaceError, WorkspaceLoading } from "./components/WorkspaceLoading";
 const TrafficView = lazy(() => import("./components/TrafficView").then(m => ({ default: m.TrafficView })));
 const FirewallAppsView = lazy(() => import("./components/FirewallAppsView").then(m => ({ default: m.FirewallAppsView })));
@@ -31,11 +34,15 @@ const AppDetailView = lazy(() => import("./components/AppDetailView").then(m => 
 const ConnectionsView = lazy(() => import("./components/ConnectionsView").then(m => ({ default: m.ConnectionsView })));
 const AlertsView = lazy(() => import("./components/AlertsView").then(m => ({ default: m.AlertsView })));
 const DevicesView = lazy(() => import("./components/DevicesView").then(m => ({ default: m.DevicesView })));
+const RemoteView = lazy(() => import("./components/remote/RemoteView").then(m => ({ default: m.RemoteView })));
+const PairRequest = lazy(() => import("./components/remote/PairRequest").then(m => ({ default: m.PairRequest })));
+const LockStrip = lazy(() => import("./components/lock/LockStrip").then(m => ({ default: m.LockStrip })));
+const LockRequest = lazy(() => import("./components/lock/LockRequest").then(m => ({ default: m.LockRequest })));
+const UnlockPrompt = lazy(() => import("./components/lock/LockDialog").then(m => ({ default: m.UnlockPrompt })));
 import type { SettingsSection } from "./components/SettingsModal";
 const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
 const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
 
-const preview = import.meta.env.DEV && !isTauri() && new URLSearchParams(location.search).has("preview");
 
 export function App() {
   return <AppContent />;
@@ -82,10 +89,10 @@ function MainApp() {
     if (connState.kind === "connected") setStartError("");
   }, [connState.kind]);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
-  const [apps, setApps] = useState<AppSummary[]>([]);
-  const [appsLoad, setAppsLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [apps, setApps] = useState<AppSummary[]>(import.meta.env.DEV && preview ? sampleApps : []);
+  const [appsLoad, setAppsLoad] = useState<"loading" | "ready" | "error">(preview ? "ready" : "loading");
   const [alertsLoad, setAlertsLoad] = useState<"loading" | "ready" | "error">("loading");
-  const [firewallLoad, setFirewallLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [firewallLoad, setFirewallLoad] = useState<"loading" | "ready" | "error">(preview ? "ready" : "loading");
   const [latestTick, setLatestTick] = useState<LiveTick | null>(null);
   const [demoMode, setDemoMode] = useState(false);
 
@@ -398,6 +405,7 @@ function MainApp() {
         )}
 
         {preview && <div className="preview-label">Design preview &nbsp; / &nbsp; Sample traffic only · Windows service disconnected</div>}
+        {isTauri() && !demoMode && <InstalledServiceNotice connection={connState.kind} onChanged={refreshSnapshots} />}
         {!preview && !demoMode && connState.kind !== "connected" && (
           <div
             role="status" data-service
@@ -464,16 +472,19 @@ function MainApp() {
           </div>
         )}
 
+        {(isTauri() || preview) && (activeTab === "protect" || activeTab === "remote") && <Suspense fallback={null}><LockStrip /></Suspense>}
+
         {/* Active Workspace */}
         <main data-view={activeTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {activeTab !== "traffic" && !selectedApp && (
             <div className="section-heading">
-                <h1>{{protect: "Firewall", connections: "Connections", devices: "Devices", alerts: "Alerts"}[activeTab]}</h1>
-                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : "Review changes in network activity"}</span>
+                <h1>{{protect: "Firewall", connections: "Connections", devices: "Devices", remote: "Remote", alerts: "Alerts"}[activeTab]}</h1>
+                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : activeTab === "remote" ? "Other computers running Nettle" : "Review changes in network activity"}</span>
             </div>
           )}
           <WorkspaceBoundary key={activeTab}><Suspense fallback={<WorkspaceLoading tab={activeTab} />}>
           {activeTab === "devices" && <DevicesView paused={paused} />}
+          {activeTab === "remote" && <RemoteView paused={paused} themeKey={themeKey} />}
           {activeTab === "traffic" &&
             (selectedApp ? (
               <AppDetailView
@@ -551,6 +562,7 @@ function MainApp() {
         </main>
       </div>
 
+      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /><LockRequest /><UnlockPrompt window="main" /></Suspense>}
       {settingsOpen && <Suspense fallback={null}><SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}

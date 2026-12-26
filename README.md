@@ -1,66 +1,188 @@
 <div align="center">
-  <img src="ui/src-tauri/icons/128x128.png" alt="Nettle logo" width="88" height="88" />
+  <img src="ui/src-tauri/icons/128x128.png" alt="Nettle logo" width="96" height="96" />
   <h1>Nettle</h1>
-  <p><strong>See and control your Windows network traffic.</strong></p>
-  <p>An open-source desktop network monitor with per-app firewall rules, shared speed limits, local device discovery and activity alerts.</p>
+  <h3>See what your apps do on the network. Block or slow down the ones you choose.</h3>
+  <p>A free, open-source network monitor and app firewall for <strong>Windows</strong> and <strong>Linux</strong>.<br />No account. No cloud. No telemetry.</p>
   <p>
-    <a href="https://github.com/hasi98/nettle/releases/latest"><strong>Download for Windows</strong></a>
-    &nbsp;·&nbsp; <a href="Docs/speed-limits.md">Speed limits</a>
-    &nbsp;·&nbsp; <a href="Docs/troubleshooting.md">Troubleshooting</a>
-    &nbsp;·&nbsp; <a href="SECURITY.md">Security</a>
+    <a href="https://github.com/hasi98/nettle/releases/latest"><img src="https://img.shields.io/badge/Download-Windows-2ea44f?style=for-the-badge" alt="Download for Windows" /></a>
+    <a href="https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0"><img src="https://img.shields.io/badge/Download-Linux-2ea44f?style=for-the-badge" alt="Download for Linux" /></a>
   </p>
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-3f8a5e?style=flat-square" alt="GPL-3.0-or-later" /></a>
-    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2c6fb3?style=flat-square" alt="Windows 10/11 x64" />
-    <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20Tauri%20%2B%20React-5551b8?style=flat-square" alt="Rust, Tauri and React" />
+    <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2c6fb3?style=flat-square" alt="Windows 10 and 11" />
+    <img src="https://img.shields.io/badge/Linux-5.15%2B-2c6fb3?style=flat-square" alt="Linux 5.15 or newer" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-3f8a5e?style=flat-square" alt="License: GPL-3.0-or-later" /></a>
+    <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri-5551b8?style=flat-square" alt="Built with Rust and Tauri" />
+  </p>
+  <p>
+    <a href="#what-you-can-do">Features</a> ·
+    <a href="#get-nettle">Install</a> ·
+    <a href="#privacy">Privacy</a> ·
+    <a href="#questions">Questions</a> ·
+    <a href="#guides">Guides</a> ·
+    <a href="CHANGELOG.md">What's new</a>
   </p>
 </div>
 
-## Dashboard
+![Live graph of the download speed of each app](Docs/screenshots/traffic.png)
 
-![Nettle traffic dashboard with a stacked per-application bandwidth graph](Docs/screenshots/traffic.png)
+## What you can do
 
-The dashboard shows download and upload speeds, active applications and historical traffic. Switch time ranges, inspect individual apps, or explore breakdowns and usage history.
+| | |
+| --- | --- |
+| 📈 **See your traffic** | A live graph for each app, a world map, and the history by app, host and country |
+| 🚫 **Block apps** | Incoming, outgoing or both, for good or for a limited time |
+| 🐢 **Limit speed** | Separate download and upload limits for each app |
+| 🔎 **Understand connections** | "Amazon server" and "Web (encrypted)" next to the bare address and port |
+| 🖥️ **Control other computers** | Your servers and PCs in one window, on Windows and Linux |
+| 🔒 **Lock it** | Others can look, but not change blocks, limits and settings |
+| 📡 **Find devices** | What is on your local network, and who made it |
+| 🔔 **Get alerts** | New apps, unusual peaks, new devices, and your data plan |
 
-Screenshots show the actual frontend rendered in a browser with **sample data**. The Windows service is disconnected in this preview.
+### Your computers in one window
+
+See and control Linux servers over SSH, and pair the desktop PCs on your network with an 8-digit code. Remote control of your own PC is off until you turn it on. [How it works](Docs/remote.md)
+
+![Live speeds and apps of a Linux server in the Remote tab](Docs/screenshots/remote.png)
+
+### A lock for shared and family PCs
+
+The person using the PC sees everything but cannot change it. You make changes from your own PC, or open the lock with a passcode or an administrator. For a child, use a normal account, because an administrator can always remove the lock. [Set it up](Docs/lock.md)
+
+![The Linux app with the lock on: "You can look at everything. Changes need permission."](Docs/screenshots/linux-lock.png)
 
 <details>
-<summary>Firewall and settings screenshots</summary>
+<summary><strong>More pictures</strong></summary>
 
-### Firewall
+**Connections in plain words**
 
-![Nettle firewall application table with sample applications](Docs/screenshots/firewall.png)
+![Connections with names, countries, owners and what each port is used for](Docs/screenshots/connections.png)
 
-### Settings
+**Firewall presets (Windows)**
 
-![Nettle settings showing general preferences in the browser preview](Docs/screenshots/settings.png)
+![Firewall presets and the check of the Windows Firewall settings](Docs/screenshots/firewall.png)
 
 </details>
 
-## What Nettle does
+<sub>The pictures show the real app with sample data.</sub>
 
-- **Monitor traffic** with a live stacked graph, application and host breakdowns, a country map and historical usage.
-- **Control applications** with inbound and outbound Windows Firewall rules, including temporary blocks.
-- **Limit bandwidth** with separate upload and download caps shared across an application's connections. Related executables can be selected for a shared limit. See [speed limits and limitations](Docs/speed-limits.md).
-- **Investigate activity** through connection history, DNS and optional GeoIP enrichment.
-- **Discover local devices** on a directly connected LAN with IPv4 discovery, cached IPv6 neighbors, offline IEEE manufacturer lookup, device labels and per-network history. Optional auto-scan is off by default.
-- **Receive alerts** for new applications, new destinations, bandwidth spikes and newly seen devices. The first successful device scan establishes a silent baseline.
-- **Stay local** with a Windows service and SQLite storage. No account is required.
+## Get Nettle
 
-## Get started
+### Windows
 
-1. Download the Windows NSIS installer and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/hasi98/nettle/releases/latest).
-2. Verify the installer hash against the checksum file.
-3. Run the installer with administrator permission. The service needs elevated privileges for network capture and firewall control.
-4. Open Nettle and use **Traffic**, **Firewall**, **Connections**, **Devices** and **Alerts** to explore activity.
+1. Download `Nettle_<version>_x64-setup.exe` from the [latest release](https://github.com/hasi98/nettle/releases/latest).
+2. Check the file. Compare the result with the matching line in `SHA256SUMS.txt` from the same page, and do not run the file if they differ:
+   ```powershell
+   Get-FileHash .\Nettle_*_x64-setup.exe -Algorithm SHA256
+   ```
+3. Run it as administrator. Nettle needs this to measure traffic and to block apps.
 
-The installer is currently unsigned. Windows may display an unknown-publisher warning. See the installation and security notes below before running it.
+> [!NOTE]
+> The installer is not signed yet, so Windows shows **"Windows protected your PC"**. After you have checked the file, choose **More info → Run anyway**.
 
-The in-app update checker looks for the latest GitHub Release. When a newer release is available, Nettle can download the installer, verify its SHA-256 checksum and launch it with Windows permission.
+### Linux
 
-## Development
+Nettle for Linux is a background service, the `nettle` command and a desktop app. **Version 0.2 is new. Try it first on a computer you can reach in another way.**
 
-Requirements are Windows 10/11 x64, Rust with Cargo, Node.js and npm.
+You need Linux 5.15 or newer, on 64-bit Intel/AMD or ARM. RHEL 9, Rocky Linux 9 and AlmaLinux 9 have an older kernel and do not work.
+
+On **Ubuntu 22.04, Debian 12 or newer**:
+
+1. Download `nettle-monitor_0.2.0_amd64.deb` (the service) and `nettle-monitor-gui_0.2.0_amd64.deb` (the desktop app) from the [Linux release](https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0). For ARM, take the two files that end in `arm64.deb`.
+2. Install the service, then the app:
+   ```bash
+   sudo apt install ./nettle-monitor_0.2.0_*.deb
+   sudo apt install ./nettle-monitor-gui_0.2.0_*.deb
+   ```
+3. Allow yourself to use Nettle, then log out and in again:
+   ```bash
+   sudo usermod -aG nettle $USER
+   ```
+   Everyone in the group `nettle` can see the traffic of all users and block any app.
+
+**On a server**, install only the service. **On other distributions**, use the `.tar.gz` for the service and the AppImage for the app. The [Linux guide](https://github.com/hasi98/nettle/blob/master/linux/README.md#install) has the steps.
+
+The `nettle` command comes with the service:
+
+```bash
+nettle top                       # who is using the network right now
+nettle block firefox --for 30m   # block an app for half an hour
+nettle limit steam --down 2M     # at most 2 MB per second
+nettle ports --public            # what can other computers reach?
+```
+
+It also shows traffic by service, container and user.
+
+### Windows and Linux compared
+
+| | Windows | Linux |
+| --- | :---: | :---: |
+| Desktop app: traffic, map, history, connections | ✅ | ✅ |
+| Block apps and limit speed | ✅ | ✅ |
+| Alerts, data plan and devices | ✅ | ✅ |
+| Remote and lock | ✅ | ✅ |
+| Firewall presets and Windows Firewall check | ✅ | – |
+| Terminal command, also for servers | – | ✅ |
+| Traffic by service, container and user | – | ✅ |
+| Open ports, and numbers for Prometheus | – | ✅ |
+
+## Privacy
+
+Your history stays in a database on your own computer. There is no Nettle account, and no Nettle server between your computers.
+
+Nettle contacts others only to look up the name of an address, to download the country lists each month, and to check for a new version. You can turn off each of these in **Settings**. [Everything Nettle for Windows sends and changes](Docs/how-it-works.md)
+
+## Questions
+
+<details>
+<summary><strong>Is it really free?</strong></summary>
+
+Yes. Nettle is open source under the GPL, without ads, accounts or paid features.
+</details>
+
+<details>
+<summary><strong>I blocked something important. How do I undo it?</strong></summary>
+
+Choose **Clear all rules** on the **Firewall** page. If the app does not open, run this in PowerShell as administrator:
+
+```powershell
+& "C:\Program Files\Nettle\nettle-service.exe" panic
+```
+
+On Linux, run `sudo nettle panic`. More help is in [Troubleshooting](Docs/troubleshooting.md).
+</details>
+
+<details>
+<summary><strong>Can a program get around a block or a limit?</strong></summary>
+
+A block applies to one program file, so another program, or a copy in another place, is not covered. Speed limits manage bandwidth and do not promise that every packet is slowed down. Nettle does not replace an antivirus.
+</details>
+
+<details>
+<summary><strong>Why does a host name say "likely"?</strong></summary>
+
+It was looked up from the address and can differ from the website you opened.
+</details>
+
+<details>
+<summary><strong>Does it run on macOS?</strong></summary>
+
+No. Nettle uses parts of Windows and Linux that macOS does not have.
+</details>
+
+## Guides
+
+[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/master/linux/README.md)
+
+## Help and contribute
+
+Found a bug or missing something? [Open an issue](https://github.com/hasi98/nettle/issues). **Copy problem report** in Settings adds the technical details, without app names, addresses or history. Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+If Nettle helps you, a ⭐ helps other people find it.
+
+<details>
+<summary><strong>Build it yourself (Windows)</strong></summary>
+
+You need Windows 10 or 11 x64, Rust with Cargo, Node.js and npm.
 
 ```powershell
 cargo test --workspace --locked
@@ -69,88 +191,22 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cd ui
 npm ci
 npm test
-npm run build
 npm run tauri build -- --bundles nsis
 ```
 
-For a desktop build without an installer, use `npm run tauri build -- --no-bundle`. See the [release workflow](.github/workflows/release.yml) for packaging and checks.
+For a portable version, run `scripts/build-portable.ps1`.
 
-## Architecture
-
-| Component | Role |
+| Folder | What it is |
 | --- | --- |
-| [Core](crates/nettle-core) | Capture types, SQLite, alerts, enrichment and firewall helpers |
-| [Windows service](crates/nettle-service) | Privileged network capture, firewall, speed limits, LAN discovery and local HTTP/WebSocket API |
-| [Desktop UI](ui) | Tauri, React, TypeScript and ECharts |
-| [Spike helper](crates/nettle-spike) | Diagnostic tooling |
+| [crates/nettle-core](crates/nettle-core) | Capture types, database, alerts and names |
+| [crates/nettle-service](crates/nettle-service) | The Windows service: measuring, firewall, speed limits and devices |
+| [crates/nettle-lock](crates/nettle-lock) | The signed messages of the lock |
+| [ui](ui) | The app, with Tauri, React and TypeScript |
 
----
+</details>
 
-## Installation, Upgrade, and Uninstall
+## License
 
-### Install
-1. Download `Nettle_<version>_x64-setup.exe` and `SHA256SUMS.txt` from GitHub Releases.
-2. Verify the SHA-256 checksum in PowerShell before running:
-   ```powershell
-   Get-FileHash .\Nettle_1.0.0_x64-setup.exe -Algorithm SHA256
-   ```
-   Compare the hash with the matching line in `SHA256SUMS.txt`.
-3. Run the installer as Administrator (per-machine install to `C:\Program Files\Nettle`).
+Nettle is licensed under [GPL-3.0-or-later](LICENSE). [Third-party notices](THIRD-PARTY-NOTICES.txt) lists the libraries.
 
-> **Unsigned Binary / SmartScreen Notice:** Release installers are currently **unsigned**. Windows Defender SmartScreen will show *"Windows protected your PC"* with **Unknown publisher** — click **More info → Run anyway** after verifying the SHA-256 checksum. Code signing is planned via the **SignPath Foundation** (free open-source signing, which requires an OSI-approved license with no commercial dual-licensing or proprietary components, a public repository, active maintenance with existing releases, and deterministic CI/CD builds from the public repo).
-
-### Upgrade
-Run the new `Nettle_<version>_x64-setup.exe` over an existing installation. The installer stops the `Nettle` service, replaces the binaries, runs any SQLite schema migrations on first start, and starts the service again while keeping all traffic history, settings, and firewall rules intact. If a post-install step fails, it rolls back to the previous binaries and restarts the previous service.
-
-### Uninstall
-Run **Uninstall** from Windows **Apps & Features** (or `C:\Program Files\Nettle\uninstall.exe`):
-- Stops and removes the `Nettle` Windows service, program files, Start Menu shortcut, and any autostart entry.
-- Prompts **"Remove Nettle's firewall rules?"** (default **Yes**, silent `/S` = **Yes**). If you choose No, you can remove them later via `wf.msc` or `Remove-NetFirewallRule -Group "Nettle"`.
-- Prompts **"Delete your traffic history and settings?"** (default **No**, silent `/S` = **No**).
-
----
-
-## System Footprint, Privacy & Security
-
-### What Nettle Changes on Your System
-- **Program files:** `C:\Program Files\Nettle\` (`Nettle.exe`, `nettle-service.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`).
-- **Windows service:** Registers `Nettle` (`LocalSystem`, `Automatic (Delayed)`, restart-on-failure).
-- **Data directory:** `%ProgramData%\Nettle\` (`nettle.db` SQLite history/rules, `api.token`, `logs\`, `geo\`).
-- **Windows Firewall:** Creates rules strictly inside the `"Nettle"` rule group (`Nettle: ...`). Never modifies or deletes rules outside that group.
-- **Outbound network requests:** Optional DB-IP database updates, DNS lookups and GitHub release checks can contact external services. These features can be controlled in Settings. Nettle does not send telemetry.
-- **Autostart (optional):** Only if enabled in the installer or Settings, adds `HKCU\Software\Microsoft\CurrentVersion\Run\Nettle` (`--hidden`).
-
-### Capture & Privacy Notes
-- Loopback traffic (`127.0.0.0/8` and `::1`) is excluded from capture by default and can be toggled via `CaptureConfig::exclude_loopback`.
-- **DNS & Reverse DNS Privacy:** Nettle captures local Windows DNS Client ETW answers (`Microsoft-Windows-DNS-Client`). Apps using their own DNS/DoH (such as Chrome with Secure DNS) bypass the Windows DNS Client and fall back to reverse DNS (`PTR`) lookups via the user's system resolver, which reveals queried remote IPs to that resolver. This can be disabled in **Settings → Privacy & GeoIP** (*"Look up DNS names for hosts"*).
-
-### Local API Boundary & Security Tradeoffs
-- `nettle-service` generates a random 256-bit bearer token in `%ProgramData%\Nettle\api.token` and grants read access to Interactive Users (`*S-1-5-4`) so the unprivileged Tauri UI can authenticate to `127.0.0.1:47821`.
-- Requests with an `Origin` header or unexpected `Host` header are rejected.
-- Any local process running as the logged-in user can read `api.token`. For firewall write endpoints (`POST/PATCH/DELETE /v1/firewall/...`), `nettle-service` additionally resolves the TCP client PID via `GetExtendedTcpTable` and accepts only the installed Nettle UI binary in the service's install directory (debug builds also support `NETTLE_DEV_ALLOW_UI_PATH`, ignored in release builds), rate-limited to 20 changes/minute and audited in `fw_log`. This is a **speed bump, not a security boundary** against malware running as the same user.
-- WFP Lockdown mode is deferred to a later release.
-
----
-
-## Firewall Panic & Manual Recovery
-
-If a firewall rule ever blocks something unexpected:
-- **UI:** Click **Clear all rules** in the **Firewall** tab (or **Panic: Remove all Nettle rules** in the system tray menu).
-- **CLI (no DB/API required, elevated Administrator):**
-  ```powershell
-  nettle-service panic
-  ```
-- **Manual Windows fallback:** Open `wf.msc` and delete rules in the **Nettle** group, or run in an elevated PowerShell:
-  ```powershell
-  Remove-NetFirewallRule -Group "Nettle"
-  ```
-
-See [Docs/troubleshooting.md](Docs/troubleshooting.md) for more recovery steps and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
-
----
-
-## Attribution & License
-
-- GeoIP and ASN lookups use the free **IP to City Lite** and **IP to ASN Lite** databases by [DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Databases are stored in `%ProgramData%\Nettle\geo\` (`dbip-city-lite.mmdb`, `dbip-asn-lite.mmdb`) and can be updated offline.
-- Country flag icons by [flag-icons](https://github.com/lipis/flag-icons) (MIT).
-- Licensed under [GPL-3.0-or-later](LICENSE). See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for dependency notices.
+Country and network data: [DB-IP](https://db-ip.com) IP to City Lite and IP to ASN Lite, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Flags: [flag-icons](https://github.com/lipis/flag-icons) (MIT). Speed limits on Windows: [WinDivert](https://github.com/basil00/WinDivert) (LGPL-3.0 or GPL-2.0).

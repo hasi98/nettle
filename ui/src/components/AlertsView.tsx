@@ -465,7 +465,7 @@ export function AlertsView({
                                 {previewHost.country_code && (
                                   <CountryFlag code={previewHost.country_code} />
                                 )}
-                                <span className="truncate max-w-[180px]">{previewHost.host}</span>
+                                <span className="truncate max-w-[180px] xl:max-w-[420px]">{previewHost.host}</span>
                               </span>
                             )}
                           </div>

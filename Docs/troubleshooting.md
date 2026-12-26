@@ -9,8 +9,8 @@
    `%ProgramData%\Nettle\logs\` (e.g., `C:\ProgramData\Nettle\logs\nettle.log.*`)
 3. Try running in foreground console mode (stop the service first, then run elevated):
    ```powershell
-   "C:\Program Files\Nettle\nettle-service.exe" stop
-   "C:\Program Files\Nettle\nettle-service.exe" run-console
+   & "C:\Program Files\Nettle\nettle-service.exe" stop
+   & "C:\Program Files\Nettle\nettle-service.exe" run-console
    ```
 4. If the UI reports *"API Token Permission Error"*, verify Interactive Users (`*S-1-5-4`) has read access on `%ProgramData%\Nettle\api.token`:
    ```powershell
@@ -21,7 +21,7 @@
 1. **In the Nettle UI**: Open the **Firewall** tab and click the red **Remove all Nettle rules** button, or use **Panic: Remove all Nettle rules** in the system tray menu.
 2. **If the UI or service is unresponsive**: Run in an elevated PowerShell (does not require the database or API):
    ```powershell
-   "C:\Program Files\Nettle\nettle-service.exe" panic
+   & "C:\Program Files\Nettle\nettle-service.exe" panic
    ```
 3. **Manual Windows fallback**:
    ```powershell
@@ -35,3 +35,4 @@
 - **Service logs**: `%ProgramData%\Nettle\logs\` (7-day rotation)
 - **GeoIP databases**: `%ProgramData%\Nettle\geo\`
 - **UI settings**: `%APPDATA%\Nettle\ui-settings.json`
+- **Window size and position**: `%APPDATA%\Nettle\window.json` (delete it to go back to the usual size)

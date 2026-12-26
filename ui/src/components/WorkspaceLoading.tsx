@@ -19,7 +19,7 @@ export function WorkspaceLoading({ tab }: { tab: NavTab }) {
   return (
     <div className="workspace-loading" role="status" aria-busy="true" aria-live="polite">
       <span className="workspace-loading-label">
-        Loading {({ traffic: "Traffic", protect: "Firewall", connections: "Connections", devices: "Devices", alerts: "Alerts" })[tab]}…
+        Loading {({ traffic: "Traffic", protect: "Firewall", connections: "Connections", devices: "Devices", remote: "Remote", alerts: "Alerts" })[tab]}…
       </span>
       {traffic ? (
         <>

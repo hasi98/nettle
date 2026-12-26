@@ -2,6 +2,10 @@
 
 pub mod api;
 mod divert;
+pub mod lock;
+mod policy_check;
+mod presets;
+mod remote_commands;
 pub mod runner;
 pub mod service_scm;
 mod speed_engine;

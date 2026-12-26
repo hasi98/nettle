@@ -59,6 +59,8 @@ pub fn show_pending(window: &WebviewWindow) {
     }
     let _ = window.show();
     let _ = window.set_focus();
+    crate::window_state::shown(window);
+    crate::set_main_webview_memory_target(window, true);
     window
         .app_handle()
         .state::<crate::RuntimeFlags>()

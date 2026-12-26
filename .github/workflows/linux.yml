@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Linux CLI
+
+on:
+  workflow_dispatch:
+  workflow_call: # From release-linux.yml.
+  push:
+    branches: [master, "linux-**"]
+    paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
+  pull_request:
+    paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
+
+env:
+  CARGO_TERM_COLOR: never
+
+permissions:
+  contents: read
+
+jobs:
+  # Independent checks, run in parallel on separate machines.
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Core tests
+            run: cargo test -p nettle-core
+          - name: Service and CLI tests
+            run: cargo test -p nettle-lock -p nettled -p nettle-cli
+          - name: Clippy
+            run: cargo clippy --workspace --all-targets --keep-going --message-format short -- -D warnings
+          - name: Kernel feature check
+            run: cargo build -p nettled && sudo ./target/debug/nettled check
+          - name: Per-app prototype
+            run: cargo build --release -p nettle-spike && sudo timeout 90 ./target/release/nettle-spike test
+          - name: Monitoring (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh monitor
+          - name: Services and metrics (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 300 bash scripts/e2e.sh insight
+          - name: Alerts and devices
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 360 bash scripts/e2e.sh alerts
+          - name: Blocking and limits (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
+          - name: Lock
+            run: cargo build --release -p nettled -p nettle-cli && cargo build --release -p nettle-lock --example manager && sudo CI=true timeout 360 bash scripts/e2e.sh lock
+          - name: Remote control over SSH
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 120 ./scripts/e2e.sh remote
+          - name: Monitoring (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh monitor
+          - name: Blocking and limits (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
+          - name: Services and metrics (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 300 bash scripts/e2e.sh insight
+          - name: Downloads (Intel and AMD)
+            download: nettle-linux-x86_64
+            run: cargo build --release -p nettled -p nettle-cli && bash scripts/build-tar.sh && bash scripts/build-deb.sh && sudo CI=true timeout 480 bash scripts/e2e.sh package
+          - name: Downloads (ARM)
+            os: ubuntu-22.04-arm
+            download: nettle-linux-arm64
+            run: cargo build --release -p nettled -p nettle-cli && bash scripts/build-tar.sh && bash scripts/build-deb.sh && sudo CI=true timeout 480 bash scripts/e2e.sh package
+    defaults:
+      run:
+        working-directory: linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+
+      - name: Install eBPF build tools
+        if: matrix.name != 'Core tests'
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang libbpf-dev libelf-dev zlib1g-dev
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+        with:
+          workspaces: linux
+          key: ${{ matrix.name }}
+
+      - name: ${{ matrix.name }}
+        shell: bash
+        run: |
+          set -o pipefail
+          { ${{ matrix.run }}; } 2>&1 | tee "$RUNNER_TEMP/out.txt" || {
+            grep -E "error|FAIL|panicked" "$RUNNER_TEMP/out.txt" | grep -vE "^::|could not compile" | sort -u | head -9 | sed "s/^/::error::/"
+            tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/"
+            exit 1
+          }
+
+      - name: Upload download
+        if: matrix.download
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.download }}
+          path: |
+            linux/target/package/*.tar.gz
+            linux/target/package/*.deb
+          if-no-files-found: error

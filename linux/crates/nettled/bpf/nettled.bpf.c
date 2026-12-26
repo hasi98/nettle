@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Counts traffic per executable and remote endpoint, enforces blocks and speed limits, and copies
+// DNS answers to the service. Packets are only dropped for executables listed in `rules`.
+// Traffic inside this computer is never dropped.
+#include <linux/bpf.h>
+#include <linux/if_ether.h>
+#include <linux/in.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+#include <bpf/bpf_endian.h>
+
+#ifndef barrier_var
+#define barrier_var(var) asm volatile("" : "+r"(var))
+#endif
+
+#define DNS_MAX 1024
+#define NSEC 1000000000ULL
+#define MIN_BURST (128 * 1024ULL)
+#define LOOPBACK_IFINDEX 1
+
+// Who opened a connection. UNKNOWN on TCP means accepted by a listening socket.
+#define UNKNOWN 0
+#define OUTGOING 1
+#define INCOMING 2
+
+struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
+struct inode { unsigned long i_ino; __u32 i_generation; struct super_block *i_sb; } __attribute__((preserve_access_index));
+struct file { struct inode *f_inode; } __attribute__((preserve_access_index));
+struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
+struct kernfs_node { __u64 id; } __attribute__((preserve_access_index));
+struct cgroup { struct kernfs_node *kn; } __attribute__((preserve_access_index));
+struct css_set { struct cgroup *dfl_cgrp; } __attribute__((preserve_access_index));
+struct task_struct { struct mm_struct *mm; struct css_set *cgroups; } __attribute__((preserve_access_index));
+struct sock;
+struct socket { struct sock *sk; } __attribute__((preserve_access_index));
+
+// The generation tells a new file apart from a deleted one whose inode number was reused.
+struct app { __u64 ino; __u32 dev; __u32 gen; };
+// The control group tells services and containers apart.
+struct owner { struct app app; __u32 opened; __u32 uid; __u64 cgroup; __u32 pid; __u32 pad; };
+// Rates are bytes per second; 0 means unlimited. Executables with the same bucket share a limit.
+struct rule { __u64 rx_rate, tx_rate; __u32 bucket; __u16 block_in, block_out; };
+struct bucket { struct bpf_spin_lock lock; __u32 pad; __u64 due; };
+// `port` is the one that says what the connection is for: the other computer's when this one
+// connected, and this computer's when it was contacted.
+struct flow {
+	struct app app; __u8 remote[16]; __u16 port; __u8 proto; __u8 family; __u32 uid;
+	__u64 cgroup; __u32 pid; __u32 incoming;
+};
+struct bytes { __u64 rx, tx; };
+struct app_event { struct app app; __u32 pid; char comm[16]; __u32 pad; };
+struct dns_event { __u32 len; __u8 data[DNS_MAX]; };
+
+struct {
+	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_CLONE);
+	__type(key, int);
+	__type(value, struct owner);
+} owners SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 65536);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct flow);
+	__type(value, struct bytes);
+} flows SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__type(key, struct app);
+	__type(value, struct rule);
+} rules SEC(".maps");
+
+// Key: bucket number * 2, plus 1 for uploads. The kernel does not allow spin locks in LRU maps.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u64);
+	__type(value, struct bucket);
+} buckets SEC(".maps");
+
+// Executables already announced to the service.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, struct app);
+	__type(value, __u8);
+} seen SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} lost SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 256 * 1024);
+} app_events SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 256 * 1024);
+} dns_events SEC(".maps");
+
+// Identifies the running program, and tells the service about it the first time.
+static __always_inline int current_app(struct app *app)
+{
+	struct task_struct *task = (void *)bpf_get_current_task();
+	struct inode *inode = BPF_CORE_READ(task, mm, exe_file, f_inode);
+	struct app_event *event;
+	__u8 one = 1;
+
+	if (!inode)
+		return 0;
+	app->ino = BPF_CORE_READ(inode, i_ino);
+	app->dev = BPF_CORE_READ(inode, i_sb, s_dev);
+	app->gen = BPF_CORE_READ(inode, i_generation);
+	if (bpf_map_lookup_elem(&seen, app))
+		return 1;
+	event = bpf_ringbuf_reserve(&app_events, sizeof(*event), 0);
+	if (!event)
+		return 1;
+	event->app = *app;
+	event->pid = bpf_get_current_pid_tgid() >> 32;
+	event->pad = 0;
+	bpf_get_current_comm(event->comm, sizeof(event->comm));
+	bpf_map_update_elem(&seen, app, &one, BPF_ANY);
+	bpf_ringbuf_submit(event, 0);
+	return 1;
+}
+
+static __always_inline void set_owner(struct owner *owner, struct app *app)
+{
+	struct task_struct *task = (void *)bpf_get_current_task();
+
+	owner->app = *app;
+	owner->uid = bpf_get_current_uid_gid();
+	owner->pid = bpf_get_current_pid_tgid() >> 32;
+	owner->cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp, kn, id);
+}
+
+SEC("cgroup/sock_create")
+int tag_socket(struct bpf_sock *ctx)
+{
+	struct owner *owner;
+	struct app app = {};
+
+	if (!current_app(&app))
+		return 1;
+	owner = bpf_sk_storage_get(&owners, ctx, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (owner) {
+		set_owner(owner, &app);
+		owner->opened = UNKNOWN;
+	}
+	return 1;
+}
+
+// An accepted connection starts with the tag of whoever opened the listening socket. That can be
+// another program: systemd opens port 22 and hands it to sshd. Credit the one that accepts, also
+// for what arrives on the listening socket from now on.
+// Optional, because some kernels do not support this kind of program.
+SEC("fexit/inet_accept")
+int on_accept(__u64 *ctx)
+{
+	struct socket *listening = (void *)ctx[0], *accepted = (void *)ctx[1];
+	struct sock *sk = accepted->sk;
+	struct owner *owner;
+	struct app app = {};
+
+	if (!sk || !current_app(&app))
+		return 0;
+	owner = bpf_sk_storage_get(&owners, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (owner)
+		set_owner(owner, &app);
+	sk = listening->sk;
+	if (!sk)
+		return 0;
+	owner = bpf_sk_storage_get(&owners, sk, 0, 0);
+	if (owner)
+		set_owner(owner, &app);
+	return 0;
+}
+
+// Multipath TCP, which Go servers use by default, sends through a TCP socket that the kernel makes
+// itself, without calling tag_socket. This runs while that socket is set up for the program.
+// Optional, like on_accept.
+SEC("fexit/subflow_ulp_init")
+int on_mptcp(__u64 *ctx)
+{
+	struct sock *sk = (void *)ctx[0];
+	struct owner *owner;
+	struct app app = {};
+
+	if (!sk || !current_app(&app))
+		return 0;
+	owner = bpf_sk_storage_get(&owners, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (owner)
+		set_owner(owner, &app);
+	return 0;
+}
+
+static __always_inline void copy_dns(struct __sk_buff *skb, __u32 offset)
+{
+	struct dns_event *event;
+	__u32 len = skb->len;
+
+	if (len <= offset + 12)
+		return;
+	len -= offset;
+	event = bpf_ringbuf_reserve(&dns_events, sizeof(*event), 0);
+	if (!event)
+		return;
+	if (len > DNS_MAX - 1)
+		len = DNS_MAX - 1;
+	barrier_var(len);
+	len &= DNS_MAX - 1;
+	if (len == 0 || bpf_skb_load_bytes(skb, offset, event->data, len)) {
+		bpf_ringbuf_discard(event, 0);
+		return;
+	}
+	event->len = len;
+	bpf_ringbuf_submit(event, 0);
+}
+
+// A bucket is a clock that runs ahead by the time each packet costs at the allowed rate. Falling
+// half a second behind lets TCP catch up after it backs off, so the average reaches the limit.
+static __always_inline int over_limit(__u32 bucket, int egress, __u64 len, __u64 rate)
+{
+	__u64 key = (__u64)bucket * 2 + (egress ? 1 : 0);
+	__u64 now = bpf_ktime_get_ns(), burst = rate / 2, cost, slack, floor, next;
+	struct bucket fresh = {}, *b;
+	int over;
+
+	if (burst < MIN_BURST)
+		burst = MIN_BURST;
+	cost = len * NSEC / rate;
+	slack = burst * NSEC / rate;
+	floor = now > slack ? now - slack : 0;
+	b = bpf_map_lookup_elem(&buckets, &key);
+	if (!b) {
+		bpf_map_update_elem(&buckets, &key, &fresh, BPF_NOEXIST);
+		b = bpf_map_lookup_elem(&buckets, &key);
+		if (!b)
+			return 0;
+	}
+	bpf_spin_lock(&b->lock);
+	next = (b->due > floor ? b->due : floor) + cost;
+	over = next > now;
+	if (!over)
+		b->due = next;
+	bpf_spin_unlock(&b->lock);
+	return over;
+}
+
+// Returns the program's verdict: 1 allows, 0 drops, 2 drops and tells TCP to slow down.
+static __always_inline int allowed(struct __sk_buff *skb, __u32 state, struct owner *owner,
+				   int egress, int tcp)
+{
+	int incoming = owner->opened == INCOMING;
+	struct rule *rule;
+	__u64 rate;
+
+	if (owner->opened == UNKNOWN) {
+		if (tcp && !(egress && state == BPF_TCP_SYN_SENT))
+			incoming = 1;
+		else if (egress)
+			owner->opened = OUTGOING;
+		else
+			incoming = 1;
+	}
+	if (skb->ifindex != LOOPBACK_IFINDEX) {
+		rule = bpf_map_lookup_elem(&rules, &owner->app);
+		if (rule) {
+			if (incoming ? rule->block_in : rule->block_out)
+				return 0;
+			rate = egress ? rule->tx_rate : rule->rx_rate;
+			if (rate && over_limit(rule->bucket, egress, skb->len, rate))
+				return egress ? 2 : 0;
+		}
+	}
+	// UDP has no connections: the first packet that gets through decides.
+	if (!tcp && !egress && owner->opened == UNKNOWN)
+		owner->opened = INCOMING;
+	return 1;
+}
+
+// Makes a blocked app fail at once instead of waiting for a timeout.
+static __always_inline int may_connect(struct bpf_sock_addr *ctx)
+{
+	struct bpf_sock *sk = ctx->sk;
+	struct owner *owner;
+	struct rule *rule;
+
+	if (!sk)
+		return 1;
+	owner = bpf_sk_storage_get(&owners, sk, 0, 0);
+	if (!owner)
+		return 1;
+	rule = bpf_map_lookup_elem(&rules, &owner->app);
+	return !(rule && rule->block_out);
+}
+
+SEC("cgroup/connect4")
+int on_connect4(struct bpf_sock_addr *ctx)
+{
+	if ((bpf_ntohl(ctx->user_ip4) >> 24) == 127)
+		return 1;
+	return may_connect(ctx);
+}
+
+SEC("cgroup/connect6")
+int on_connect6(struct bpf_sock_addr *ctx)
+{
+	__u32 a = ctx->user_ip6[0], b = ctx->user_ip6[1], c = ctx->user_ip6[2], d = ctx->user_ip6[3];
+
+	// ::1, and IPv4 written as IPv6, which the packet programs handle.
+	if (!a && !b && (c == bpf_htonl(0xffff) || (!c && d == bpf_htonl(1))))
+		return 1;
+	return may_connect(ctx);
+}
+
+static __always_inline int count(struct __sk_buff *skb, int egress)
+{
+	struct bpf_sock *sk = skb->sk;
+	struct bytes fresh = {}, *total;
+	struct flow flow = {};
+	struct owner *owner;
+	__u32 zero = 0, offset;
+	__u16 ports[2] = {}, local, remote;
+	int first_fragment = 1, verdict;
+	__u64 *missed;
+
+	if (!sk)
+		return 1;
+	sk = bpf_sk_fullsock(sk);
+	if (!sk)
+		return 1;
+	owner = bpf_sk_storage_get(&owners, sk, 0, 0);
+	if (!owner)
+		return 1;
+	flow.app = owner->app;
+
+	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+		struct iphdr ip;
+
+		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)))
+			return 1;
+		flow.family = 4;
+		flow.proto = ip.protocol;
+		__builtin_memcpy(flow.remote, egress ? &ip.daddr : &ip.saddr, 4);
+		offset = ip.ihl * 4;
+		first_fragment = !(ip.frag_off & bpf_htons(0x1fff));
+	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
+		struct ipv6hdr ip;
+
+		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)))
+			return 1;
+		flow.family = 6;
+		flow.proto = ip.nexthdr;
+		if (egress)
+			__builtin_memcpy(flow.remote, &ip.daddr, 16);
+		else
+			__builtin_memcpy(flow.remote, &ip.saddr, 16);
+		offset = sizeof(ip);
+	} else {
+		return 1;
+	}
+	if (flow.proto != IPPROTO_TCP && flow.proto != IPPROTO_UDP)
+		return 1;
+	if (first_fragment)
+		bpf_skb_load_bytes(skb, offset, ports, sizeof(ports));
+	local = bpf_ntohs(egress ? ports[0] : ports[1]);
+	remote = bpf_ntohs(egress ? ports[1] : ports[0]);
+	if (!egress && flow.proto == IPPROTO_UDP && remote == 53)
+		copy_dns(skb, offset + 8);
+
+	verdict = allowed(skb, sk->state, owner, egress, flow.proto == IPPROTO_TCP);
+	if (verdict != 1)
+		return verdict;
+	flow.incoming = owner->opened != OUTGOING;
+	flow.port = flow.incoming ? local : remote;
+	flow.uid = owner->uid;
+	flow.pid = owner->pid;
+	flow.cgroup = owner->cgroup;
+
+	total = bpf_map_lookup_elem(&flows, &flow);
+	if (!total) {
+		bpf_map_update_elem(&flows, &flow, &fresh, BPF_NOEXIST);
+		total = bpf_map_lookup_elem(&flows, &flow);
+		if (!total) {
+			missed = bpf_map_lookup_elem(&lost, &zero);
+			if (missed)
+				__sync_fetch_and_add(missed, 1);
+			return 1;
+		}
+	}
+	__sync_fetch_and_add(egress ? &total->tx : &total->rx, skb->len);
+	return 1;
+}
+
+SEC("cgroup_skb/ingress")
+int on_ingress(struct __sk_buff *skb) { return count(skb, 0); }
+
+SEC("cgroup_skb/egress")
+int on_egress(struct __sk_buff *skb) { return count(skb, 1); }
+
+char LICENSE[] SEC("license") = "GPL";

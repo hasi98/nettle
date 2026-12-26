@@ -3,15 +3,17 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
+import { useMaximized } from "../utils/useMaximized";
 import { NettleLogo } from "./NettleLogo";
 
-export type NavTab = "traffic" | "protect" | "connections" | "devices" | "alerts";
+export type NavTab = "traffic" | "protect" | "connections" | "devices" | "remote" | "alerts";
 
 const NAV_TABS: Array<{ id: NavTab; label: string }> = [
   { id: "traffic", label: "Traffic" },
   { id: "protect", label: "Firewall" },
   { id: "connections", label: "Connections" },
   { id: "devices", label: "Devices" },
+  { id: "remote", label: "Remote" },
   { id: "alerts", label: "Alerts" },
 ];
 
@@ -43,6 +45,12 @@ function TabIcon({ id }: { id: NavTab }) {
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
           <rect x="3" y="4" width="14" height="11" rx="2" /><path d="M7 19h7M10 15v4" />
           <rect x="17" y="10" width="5" height="11" rx="1" />
+        </svg>
+      );
+    case "remote":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4M10.5 7.5L8 10l2.5 2.5M13.5 7.5L16 10l-2.5 2.5" />
         </svg>
       );
     case "alerts":
@@ -80,6 +88,7 @@ export function TopBar({
   unreadAlerts?: number;
   updateVersion?: string | null;
 }) {
+  const maximized = useMaximized();
   const isConnected = connState.kind === "connected";
   const fwHasWarning =
     fwStatus != null &&
@@ -187,13 +196,13 @@ export function TopBar({
       </nav>
 
       {/* Right: Update pill / Service start + Settings + Window Controls */}
-      <div className="flex items-center justify-end gap-1.5 min-w-[155px]">
+      <div data-tauri-drag-region className="flex items-center justify-end gap-1.5 min-w-[155px]">
         {updateVersion && onOpenUpdates && (
           <button
             type="button"
             onClick={onOpenUpdates}
             title={`Nettle v${updateVersion} is available`}
-            className="px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+            className="update-pill px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer whitespace-nowrap"
             style={{
               backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)",
               border: "1px solid color-mix(in srgb, var(--accent) 45%, transparent)",
@@ -230,6 +239,20 @@ export function TopBar({
           >
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <line x1="2" y1="6" x2="10" y2="6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label={maximized ? "Restore" : "Maximize"}
+            title={maximized ? "Restore" : "Maximize"}
+            onClick={() => void getCurrentWindow().toggleMaximize()}
+            className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+              {maximized
+                ? <><rect x="2" y="4" width="6" height="6" /><path d="M4.5 4V2H10v5.5H8" /></>
+                : <rect x="2.5" y="2.5" width="7" height="7" />}
             </svg>
           </button>
           <button

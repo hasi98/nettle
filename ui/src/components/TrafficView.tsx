@@ -16,8 +16,17 @@ import {
   resolutionToSeconds,
   type TimeRangeKey,
 } from "../utils/format";
+import { ask } from "../utils/ask";
+import { useLan } from "../utils/devices";
+import { usageTable } from "../utils/exportTables";
+import { hostGroupLabel, ownerName } from "../utils/hostLabel";
+import { portLabel } from "../utils/portLabel";
+import { useHostOwners } from "../utils/useHostOwners";
+import { useRowsThatFit } from "../utils/useRowsThatFit";
 import { AppIcon } from "./AppIcon";
+import { LabelLine } from "./ConnectionDetails";
 import { CountryFlag, countryDisplayName } from "./CountryFlag";
+import { ExportButton } from "./ExportButton";
 
 type SubMode = "graph" | "breakdown" | "map" | "usage";
 type UsageDays = 7 | 30 | 90;
@@ -175,6 +184,9 @@ function BreakdownColumn({
   items: Array<{
     key: string;
     label: string;
+    /** Small second text. */
+    detail?: string | null;
+    title?: string;
     bytes: number;
     color?: string;
     icon?: React.ReactNode;
@@ -184,7 +196,7 @@ function BreakdownColumn({
 }) {
   const [expanded, setExpanded] = useState(false);
   const maxBytes = Math.max(1, items[0]?.bytes ?? 1);
-  const limit = 12;
+  const [listEl, limit] = useRowsThatFit(27.5, 37, 12);
   const visible = expanded ? items : items.slice(0, limit);
   const remaining = items.length - limit;
 
@@ -207,7 +219,7 @@ function BreakdownColumn({
           </span>
         )}
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2.5">
+      <div ref={listEl} className="flex-1 min-h-0 overflow-y-auto px-3 pb-2.5">
         {items.length === 0 ? (
           <p className="text-[11px] px-1" style={{ color: "var(--text-secondary)" }}>
             {emptyText}
@@ -218,10 +230,10 @@ function BreakdownColumn({
               const pct = Math.max(2, Math.min(100, Math.round((item.bytes / maxBytes) * 100)));
               const rowContent = (
                 <div className="flex flex-col gap-0.5 w-full">
-                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]" title={item.title}>
                     <span className="flex items-center gap-1.5 min-w-0">
                       {item.icon}
-                      <span className="truncate">{item.label}</span>
+                      <LabelLine text={item.label} second={item.detail} />
                     </span>
                     <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
                       {formatBytes(item.bytes)}
@@ -315,6 +327,8 @@ export function TrafficView({
 
   // Breakdown / Map groups
   const [hostGroups, setHostGroups] = useState<GroupRow[]>([]);
+  const owners = useHostOwners(hostGroups, apps, filterAppId);
+  const lan = useLan(subMode === "breakdown");
   const [portGroups, setPortGroups] = useState<GroupRow[]>([]);
   const [countryGroups, setCountryGroups] = useState<GroupRow[]>([]);
 
@@ -335,6 +349,7 @@ export function TrafficView({
   const mapChartRef = useRef<echarts.ECharts | null>(null);
 
   const usageChartEl = useRef<HTMLDivElement | null>(null);
+  const [usageListsEl, usageRows] = useRowsThatFit(22.5, 48, 10);
   const usageChartRef = useRef<echarts.ECharts | null>(null);
 
   const liveSeriesRef = useRef<{ bandPoints: Map<string, Array<[number, number]>> }>({
@@ -352,14 +367,10 @@ export function TrafficView({
           : "1d";
 
     setWindowBounds({ from, to });
-    if (import.meta.env.DEV && preview) {
-      setUsage(sampleUsage(from, to, resolution, appId));
-      return;
-    }
     setLoading(true);
     try {
       const appParam = appId === "all" ? null : appId;
-      const resp = await invoke<UsageResponse>("get_usage", {
+      const resp = import.meta.env.DEV && preview ? sampleUsage(from, to, resolution, appId) : await invoke<UsageResponse>("get_usage", {
         from,
         to,
         resolution,
@@ -371,12 +382,12 @@ export function TrafficView({
       if (subMode === "breakdown" || subMode === "map") {
         const [hosts, ports, countries] = await Promise.all([
           subMode === "breakdown"
-            ? invoke<GroupRow[]>("get_groups", { by: "host", from, to, appId: appParam }).catch(() => [])
+            ? ask<GroupRow[]>("get_groups", { by: "host", from, to, appId: appParam }).catch(() => [])
             : Promise.resolve([] as GroupRow[]),
           subMode === "breakdown"
-            ? invoke<GroupRow[]>("get_groups", { by: "port", from, to, appId: appParam }).catch(() => [])
+            ? ask<GroupRow[]>("get_groups", { by: "port", from, to, appId: appParam }).catch(() => [])
             : Promise.resolve([] as GroupRow[]),
-          invoke<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
+          ask<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
         ]);
         if (subMode === "breakdown") {
           setHostGroups(hosts);
@@ -423,15 +434,12 @@ export function TrafficView({
     if (subMode !== "usage" || (!connected && !preview)) return;
     const to = Math.floor(Date.now() / 1000);
     const from = to - usageDays * 86400;
-    if (import.meta.env.DEV && preview) {
-      setHistUsage(sampleUsage(from, to, "1d", filterAppId));
-      return;
-    }
     const appParam = filterAppId === "all" ? null : filterAppId;
     Promise.all([
-      invoke<UsageResponse>("get_usage", { from, to, resolution: "1d", appId: appParam }).catch(() => null),
-      invoke<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
-      invoke<GroupRow[]>("get_groups", { by: "asn", from, to, appId: appParam }).catch(() => []),
+      import.meta.env.DEV && preview ? sampleUsage(from, to, "1d", filterAppId)
+        : invoke<UsageResponse>("get_usage", { from, to, resolution: "1d", appId: appParam }).catch(() => null),
+      ask<GroupRow[]>("get_groups", { by: "country", from, to, appId: appParam }).catch(() => []),
+      ask<GroupRow[]>("get_groups", { by: "asn", from, to, appId: appParam }).catch(() => []),
     ]).then(async ([u, c, n]) => {
       // If 1d rollups haven't populated yet on first day, fall back to last 24h 1h resolution
       const hasDailyPoints = Boolean(u?.series?.some((s) => s.points.length > 0));
@@ -446,8 +454,8 @@ export function TrafficView({
       } else {
         setHistUsage(u);
       }
-      setTopCountries((c ?? []).slice(0, 10));
-      setTopNetworks((n ?? []).slice(0, 10));
+      setTopCountries((c ?? []).slice(0, 50));
+      setTopNetworks((n ?? []).slice(0, 50));
     });
   }, [subMode, usageDays, filterAppId, connected, preview]);
 
@@ -875,7 +883,7 @@ export function TrafficView({
       }))
       .filter((a) => a.bytes > 0);
     if (fromHist.length > 0) {
-      return fromHist.sort((a, b) => b.bytes - a.bytes).slice(0, 10);
+      return fromHist.sort((a, b) => b.bytes - a.bytes).slice(0, 50);
     }
     return apps
       .map((a) => ({
@@ -885,7 +893,7 @@ export function TrafficView({
       }))
       .filter((a) => a.bytes > 0)
       .sort((a, b) => b.bytes - a.bytes)
-      .slice(0, 10);
+      .slice(0, 50);
   }, [histUsage, apps]);
 
   const activeAppsCount = useMemo(
@@ -1130,6 +1138,11 @@ export function TrafficView({
               ))}
             </select>
           )}
+          <ExportButton
+            kind="usage"
+            table={() => usageTable((subMode === "usage" ? histUsage : usage)!)}
+            disabled={!(subMode === "usage" ? histUsage : usage)?.series.some(s => s.points.length > 0)}
+          />
         </div>
       </div>
 
@@ -1149,7 +1162,7 @@ export function TrafficView({
 
         {subMode === "breakdown" && (
           <div
-            className="flex-1 min-h-0 grid grid-cols-4 divide-x divide-[var(--glass-border)] overflow-hidden"
+            className="flex-1 min-h-0 grid grid-cols-[4.4fr_5.1fr_5.1fr_4.4fr] xl:grid-cols-4 divide-x divide-[var(--glass-border)] overflow-hidden"
             style={{ borderColor: "var(--glass-border)" }}
           >
             <BreakdownColumn
@@ -1160,24 +1173,34 @@ export function TrafficView({
             <BreakdownColumn
               title="Hosts"
               subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
-              items={hostGroups.map((g) => ({
-                key: g.key,
-                label: g.label,
-                bytes: g.bytes_down + g.bytes_up,
-                color: "var(--accent)",
-                icon: <CountryFlag code={g.country_code} showCode={false} />,
-              }))}
+              items={hostGroups.map((g) => {
+                const host = hostGroupLabel(g.key, owners.get(g.key), lan);
+                return {
+                  key: g.key,
+                  label: host.text,
+                  detail: host.address,
+                  title: `${g.label}\n${host.note}`,
+                  bytes: g.bytes_down + g.bytes_up,
+                  color: "var(--accent)",
+                  icon: <CountryFlag code={g.country_code} showCode={false} />,
+                };
+              })}
               emptyText="No hosts recorded."
             />
             <BreakdownColumn
               title="Traffic Type"
               subtitle={range === "5m" || range === "1h" ? "Today (active)" : undefined}
-              items={portGroups.map((g) => ({
-                key: g.key,
-                label: g.label,
-                bytes: g.bytes_down + g.bytes_up,
-                color: "#F97316",
-              }))}
+              items={portGroups.map((g) => {
+                const port = portLabel(Number(g.key), null, g.label.match(/\((.+)\)/)?.[1]);
+                return {
+                  key: g.key,
+                  label: port.text,
+                  detail: port.port,
+                  title: port.note,
+                  bytes: g.bytes_down + g.bytes_up,
+                  color: "#F97316",
+                };
+              })}
               emptyText="No ports recorded."
             />
             <BreakdownColumn
@@ -1205,8 +1228,8 @@ export function TrafficView({
                     ? `Top Regions (Today · active in ${RANGES.find((r) => r.key === range)?.label})`
                     : `Top Regions (${RANGES.find((r) => r.key === range)?.label})`}
                 </span>
-                {countryGroups.slice(0, 5).map((g) => (
-                  <div key={g.key} className="flex items-center justify-between gap-2">
+                {countryGroups.slice(0, 10).map((g) => (
+                  <div key={g.key} className="top-region flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 min-w-0">
                       <CountryFlag code={g.country_code ?? g.key} showCode={false} />
                       <span className="truncate">{countryDisplayName(g.country_code ?? g.key)}</span>
@@ -1224,12 +1247,13 @@ export function TrafficView({
         {subMode === "usage" && (
           <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
             <div
-              className="h-[200px] px-3 py-2 border-b shrink-0"
+              className="h-[max(200px,31vh)] px-3 py-2 border-b shrink-0"
               style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--chart-surface)" }}
             >
               <div ref={usageChartEl} className="w-full h-full" />
             </div>
             <div
+              ref={usageListsEl}
               className="flex-1 min-h-0 grid grid-cols-3 divide-x divide-[var(--glass-border)]"
               style={{ borderColor: "var(--glass-border)" }}
             >
@@ -1241,7 +1265,7 @@ export function TrafficView({
                   <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>No country data yet.</p>
                 ) : (
                   <ul className="flex flex-col gap-1.5 text-[11px]">
-                    {topCountries.map((c) => (
+                    {topCountries.slice(0, usageRows).map((c) => (
                       <li key={c.key} className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 min-w-0">
                           <CountryFlag code={c.country_code ?? c.key} showCode={false} />
@@ -1264,9 +1288,9 @@ export function TrafficView({
                   <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>No ASN data yet.</p>
                 ) : (
                   <ul className="flex flex-col gap-1.5 text-[11px]">
-                    {topNetworks.map((n) => (
-                      <li key={n.key} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{n.label}</span>
+                    {topNetworks.slice(0, usageRows).map((n) => (
+                      <li key={n.key} title={n.label} className="flex items-center justify-between gap-2">
+                        <span className="truncate">{ownerName(n.label) ?? "Local network or unknown owner"}</span>
                         <span className="tabular-nums shrink-0" style={{ color: "var(--text-secondary)" }}>
                           {formatBytes(n.bytes_down + n.bytes_up)}
                         </span>
@@ -1282,7 +1306,7 @@ export function TrafficView({
                 </h3>
                 {usageTopApps.length > 0 ? (
                   <ul className="flex flex-col gap-1.5 text-[11px]">
-                    {usageTopApps.map((a) => (
+                    {usageTopApps.slice(0, usageRows).map((a) => (
                       <li key={a.key} className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 min-w-0">
                           <AppIcon exePath={a.key} name={a.name} size={14} />
@@ -1306,7 +1330,7 @@ export function TrafficView({
       <footer className="traffic-key">
         <div className="legend">
           {subMode === "graph" && stacked.bands.map(band => (
-            <span key={band.exePath} title={band.name}><i style={{background: band.color}} />{band.name}</span>
+            <span key={band.exePath} title={band.name} style={{ flexShrink: Math.max(0, band.name.length - 9) }}><i style={{background: band.color}} />{band.name}</span>
           ))}
           {subMode !== "graph" && connected && <span>{apps.length} apps today</span>}
         </div>
@@ -1323,7 +1347,7 @@ export function TrafficView({
               title="Click to configure Data Plan"
               className="w-full flex items-center justify-between gap-2 text-[10px] hover:opacity-90 cursor-pointer"
             >
-              <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+              <span className="plan-used truncate" style={{ color: "var(--text-secondary)" }}>
                 Plan: {formatBytes(dataPlan.used_bytes)} / {formatBytes(dataPlan.config.limit_bytes)}
               </span>
               <span

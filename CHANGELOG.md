@@ -2,6 +2,26 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.2.0] - 2026-12-26
+
+### Added
+- **Remote tab:** see and control other computers from one window. Linux servers connect through SSH with your own key. Desktop PCs on the same network pair with an 8-digit code: Windows PCs, and Linux PCs with the desktop app of Nettle for Linux 0.2. Remote control of your PC is off by default, and you choose whether the other side can only look or also make changes. See [the guide](Docs/remote.md).
+- **Lock:** stop other people who use a PC from changing blocks, speed limits and settings. Manage it from your own paired PC, or open it with a passcode or an administrator. Paired Linux desktops with Nettle for Linux 0.2 can be locked too. See [the guide](Docs/lock.md).
+- **Firewall presets:** block Windows tools that malware often misuses, and check your Windows Firewall settings against the public DISA STIG. This is a check, not a certification.
+- **Connections in plain words:** the list shows who owns an address when no name is known ("Amazon server"), what a local address is ("Local device discovery"), and what a port is normally used for ("Web (encrypted)" for 443). The numbers stay visible, and a name that was only looked up from the address is marked "likely".
+- Export usage and connections to CSV files.
+- **Copy problem report** in Settings, without app names, addresses or history.
+- The window can be resized and maximised, and remembers its size.
+- The standalone copy can take over from the installed Nettle, which starts again when you close the copy.
+
+### Fixed
+- Host names found by reverse DNS were never saved, so many addresses showed no name. Existing addresses get their names after the update.
+- More connections show a host name. Nettle now also uses the names Windows still has in its DNS cache, adds a name it learns later to earlier connections, keeps names for as long as the connection history, and tries slow or failed reverse DNS lookups again after a minute instead of an hour.
+- When several apps use the same address, each app shows the name it asked for itself.
+- The two switches in **Settings > Privacy & GeoIP** are now saved by the Nettle service, so they also work when the app itself may not write to the settings file.
+- The Firewall page shows blocks and speed limits made from another PC at once.
+- Hour and day totals no longer shrink after a week, when the minutes they were added up from are deleted. Totals that already shrank cannot be repaired.
+
 ## [1.1.1] - 2026-12-21
 
 ### Fixed

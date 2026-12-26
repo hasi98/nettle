@@ -87,6 +87,11 @@ export function formatTimestamp(ts: number, range: TimeRangeKey): string {
   return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
+/** The time of day, for something that happens within a few hours. */
+export function formatTime(ts: number): string {
+  return new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
 export function formatDateTime(ts: number): string {
   return new Date(ts * 1000).toLocaleString();
 }

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shows Nettle alerts as desktop notifications. Each user turns it on for themselves:
+#   systemctl --user enable --now nettle-notify
+# Needs `notify-send` (libnotify-bin on Debian and Ubuntu) and membership of the nettle group.
+[Unit]
+Description=Desktop notifications for Nettle alerts
+Documentation=https://github.com/hasi98/nettle
+
+[Service]
+ExecStart=/usr/bin/nettle alerts --follow --notify
+# Also covers a Nettle service or a desktop that is not ready yet right after logging in.
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+
+# Not graphical-session.target: several desktops never start it.
+[Install]
+WantedBy=default.target

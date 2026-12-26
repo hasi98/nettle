@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "nettle-gui"
+version = "0.2.0"
+description = "See and control your network traffic, per app"
+authors = ["Nettle Contributors"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/hasi98/nettle"
+edition = "2021"
+rust-version = "1.92"
+publish = false
+
+# A workspace of its own, so building the service and the command never needs WebKit.
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+# From base64 to tokio: the same versions as the Windows app, for the Remote page.
+[dependencies]
+base64 = "0.22"
+futures-util = "0.3"
+getrandom = "0.4"
+hmac = "0.12"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+iroh-mdns-address-lookup = "0.6"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+spake2 = "0.4"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "process", "sync"] }
+
+# The same versions as Tauri uses. notify-rust directly, because the Tauri plugin does not
+# tell when a notification is clicked.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+notify-rust = "4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

@@ -1,42 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { deviceName, request, rowsFor, type Device, type Snapshot } from "../utils/devices";
 
-interface Network { id: string; name: string; local_mac?: string; subnets: { address: string; prefix: number }[] }
-interface Observation { ip: string; mac: string | null; name: string | null; online: boolean }
-interface Device { key: string; mac: string | null; alias: string | null; name: string | null; manufacturer: string | null; addresses: string[]; first_seen: number; last_seen: number }
-interface Snapshot {
-  preview_mode?: boolean;
-  preview_alerts?: Array<{ id: number; title: string; body: string }>;
-  manufacturers?: Record<string, string>;
-  networks: Network[]; selected: string | null;
-  preferences: { auto_scan: boolean; interval_minutes: number; last_scan: number | null; baseline: boolean };
-  scan: { phase: string; completed: number; total: number; error: string | null };
-  records: Device[]; observations: Observation[];
-}
-function request<T>(action: string, body: object = {}): Promise<T> {
-  return invoke<T>("device_request", { action, body });
-}
 function date(seconds: number | null) {
   return seconds ? new Date(seconds * 1000).toLocaleString() : "Never";
-}
-function rowsFor(s: Snapshot): Device[] {
-  const rows = new Map(s.records.map(r => [r.key, { ...r, addresses: [...r.addresses] }]));
-  for (const o of s.observations) {
-    const key = o.mac ? `mac:${o.mac}` : `ip:${o.ip}`;
-    const existing = rows.get(key);
-    if (existing) {
-      if (!existing.addresses.includes(o.ip)) existing.addresses.unshift(o.ip);
-      if (o.name) existing.name = o.name;
-    } else {
-      rows.set(key, { key, mac: o.mac, alias: null, name: o.name, manufacturer: null,
-        addresses: [o.ip], first_seen: 0, last_seen: 0 });
-    }
-  }
-  for (const row of rows.values()) {
-    if (!row.manufacturer && row.mac) row.manufacturer = s.manufacturers?.[row.mac] ?? null;
-  }
-  return [...rows.values()].sort((a,b) => (a.alias || a.name || a.addresses[0] || "").localeCompare(b.alias || b.name || b.addresses[0] || "", undefined, { numeric: true }));
 }
 function manufacturerLabel(device: Device) {
   if (device.manufacturer) return device.manufacturer;
@@ -132,7 +99,7 @@ export function DevicesView({ paused }: { paused: boolean }) {
       <tbody>{filtered.map(r=>{
         const local=!!r.mac && r.mac===network?.local_mac;
         const ips=[...r.addresses].sort((a,b)=>Number(a.includes(":"))-Number(b.includes(":")) || a.localeCompare(b,undefined,{numeric:true}));
-        const name=r.alias || (r.name?.toLowerCase()!=="none.local" && r.name) || ips[0];
+        const name=deviceName(r) || ips[0];
         return <tr key={r.key}>
           <td><div className="dv-name"><i>{icon(local?"M3 4h18v13H3zM12 17v4M8 21h8":"M9 3h6v6H9zM3 15h6v6H3zM15 15h6v6h-6zM12 9v3M6 15v-3h12v3")}</i><div><strong title={name}>{name}</strong>{local && <small>This computer</small>}</div></div></td>
           <td>{ips[0]}{ips.length>1 && <details><summary>+{ips.length-1} more</summary>{ips.slice(1).map(ip=><div key={ip}>{ip}</div>)}</details>}</td>
