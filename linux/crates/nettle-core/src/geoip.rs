@@ -4,7 +4,7 @@
 //!
 //! Attribution: IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -12,9 +12,16 @@ use flate2::read::GzDecoder;
 use maxminddb::{geoip2, Mmap, Reader};
 use serde::Serialize;
 
-pub const CITY_DB_FILENAME: &str = "dbip-city-lite.mmdb";
+pub const COUNTRY_DB_FILENAME: &str = "dbip-country-lite.mmdb";
 pub const ASN_DB_FILENAME: &str = "dbip-asn-lite.mmdb";
-pub const GEOIP_ATTRIBUTION: &str = "DB-IP Lite (CC BY 4.0) — https://db-ip.com";
+pub const GEOIP_ATTRIBUTION: &str = "DB-IP Lite (CC BY 4.0), https://db-ip.com";
+
+const DAY_SECS: i64 = 86_400;
+/// DB-IP publishes new files once a month.
+const MAX_AGE_SECS: i64 = 32 * DAY_SECS;
+/// The real files are about 5 MB packed and 10 MB unpacked.
+const MAX_DOWNLOAD_BYTES: u64 = 32 << 20;
+const MAX_UNPACKED_BYTES: u64 = 128 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeoIpInfo {
@@ -26,7 +33,7 @@ pub struct GeoIpInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GeoIpStatus {
-    pub city_db_date: Option<u64>,
+    pub country_db_date: Option<u64>,
     pub asn_db_date: Option<u64>,
     pub source: &'static str,
 }
@@ -36,41 +43,46 @@ pub fn default_geo_dir() -> PathBuf {
 }
 
 pub struct GeoIpReader {
-    city: Option<Reader<Mmap>>,
+    country: Option<Reader<Mmap>>,
     asn: Option<Reader<Mmap>>,
 }
 
 impl GeoIpReader {
     pub fn empty() -> Self {
         Self {
-            city: None,
+            country: None,
             asn: None,
         }
     }
 
     pub fn open_dir(dir: &Path) -> Self {
-        // SAFETY: MMDB files are only replaced via atomic temp-file swap when reloading.
-        let city = unsafe { Reader::open_mmap(dir.join(CITY_DB_FILENAME)) }.ok();
-        let asn = unsafe { Reader::open_mmap(dir.join(ASN_DB_FILENAME)) }.ok();
-        Self { city, asn }
+        let mut reader = Self::empty();
+        reader.reload(dir);
+        reader
     }
 
+    /// Opens the files again after a download. A file that cannot be opened leaves the
+    /// data already in use as it is.
     pub fn reload(&mut self, dir: &Path) {
-        self.city = None;
-        self.asn = None;
-        // SAFETY: MMDB files are only replaced via atomic temp-file swap when reloading.
-        self.city = unsafe { Reader::open_mmap(dir.join(CITY_DB_FILENAME)) }.ok();
-        self.asn = unsafe { Reader::open_mmap(dir.join(ASN_DB_FILENAME)) }.ok();
+        // SAFETY: files are only replaced by renaming a new file over them, so an open file
+        // never changes.
+        if let Ok(country) = unsafe { Reader::open_mmap(dir.join(COUNTRY_DB_FILENAME)) } {
+            self.country = Some(country);
+        }
+        // SAFETY: as above.
+        if let Ok(asn) = unsafe { Reader::open_mmap(dir.join(ASN_DB_FILENAME)) } {
+            self.asn = Some(asn);
+        }
     }
 
     pub fn lookup(&self, ip: IpAddr) -> GeoIpInfo {
         let mut info = GeoIpInfo::default();
 
-        if let Some(reader) = &self.city {
+        if let Some(reader) = &self.country {
             if let Ok(res) = reader.lookup(ip) {
-                if let Ok(Some(city)) = res.decode::<geoip2::City>() {
-                    info.country_code = city.country.iso_code.map(str::to_string);
-                    info.country_name = city.country.names.english.map(str::to_string);
+                if let Ok(Some(record)) = res.decode::<geoip2::Country>() {
+                    info.country_code = record.country.iso_code.map(str::to_string);
+                    info.country_name = record.country.names.english.map(str::to_string);
                 }
             }
         }
@@ -89,7 +101,7 @@ impl GeoIpReader {
 
     pub fn status(&self) -> GeoIpStatus {
         GeoIpStatus {
-            city_db_date: self.city.as_ref().map(|r| r.metadata().build_epoch),
+            country_db_date: self.country.as_ref().map(|r| r.metadata().build_epoch),
             asn_db_date: self.asn.as_ref().map(|r| r.metadata().build_epoch),
             source: GEOIP_ATTRIBUTION,
         }
@@ -105,32 +117,41 @@ pub fn install_mmdb_bytes_atomic(dest_path: &Path, mmdb_bytes: &[u8]) -> Result<
     }
 
     let tmp_path = dest_path.with_extension("mmdb.tmp");
-    if let Err(err) = std::fs::write(&tmp_path, mmdb_bytes) {
+    let result = write_and_verify(&tmp_path, mmdb_bytes).and_then(|()| {
+        std::fs::rename(&tmp_path, dest_path)
+            .map_err(|e| format!("Failed to replace {}: {e}", dest_path.display()))
+    });
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Failed to write {}: {err}", tmp_path.display()));
     }
+    result
+}
 
-    if let Err(err) = Reader::open_readfile(&tmp_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Downloaded MMDB failed verification: {err}"));
-    }
+fn write_and_verify(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::File::create(path)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            // Without this, a power cut could leave an empty file under the final name.
+            file.sync_all()
+        })
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    Reader::open_readfile(path)
+        .map(|_| ())
+        .map_err(|e| format!("Downloaded MMDB failed verification: {e}"))
+}
 
-    // On Windows, std::fs::rename replaces an existing file on modern NTFS,
-    // but remove-if-exists fallback ensures compatibility across filesystems.
-    if let Err(err) = std::fs::rename(&tmp_path, dest_path) {
-        if dest_path.exists() {
-            let _ = std::fs::remove_file(dest_path);
-            if let Err(err2) = std::fs::rename(&tmp_path, dest_path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(format!("Failed to swap {}: {err2}", dest_path.display()));
-            }
-        } else {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!("Failed to swap {}: {err}", dest_path.display()));
-        }
-    }
-
-    Ok(())
+/// Whether a file is missing or was downloaded more than 32 days ago.
+pub fn needs_download(dir: &Path, now_utc: i64) -> bool {
+    [COUNTRY_DB_FILENAME, ASN_DB_FILENAME].iter().any(|name| {
+        let downloaded = std::fs::metadata(dir.join(name))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        // A date in the future means that the clock was wrong during the download.
+        downloaded.is_none_or(|t| {
+            !(-DAY_SECS..=MAX_AGE_SECS).contains(&now_utc.saturating_sub(t.as_secs() as i64))
+        })
+    })
 }
 
 /// Returns `(year, month)` for a UTC unix timestamp using Howard Hinnant's civil-from-days algorithm.
@@ -157,11 +178,12 @@ pub fn download_dbip_databases(dir: &Path, now_utc: i64) -> Result<(), String> {
 
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
+        .https_only(true)
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
     for (prefix, dest_name) in [
-        ("dbip-city-lite", CITY_DB_FILENAME),
+        ("dbip-country-lite", COUNTRY_DB_FILENAME),
         ("dbip-asn-lite", ASN_DB_FILENAME),
     ] {
         let primary_url =
@@ -173,10 +195,7 @@ pub fn download_dbip_databases(dir: &Path, now_utc: i64) -> Result<(), String> {
         let gz_bytes = download_bytes(&client, &primary_url)
             .or_else(|_| download_bytes(&client, &fallback_url))?;
 
-        let mut decoder = GzDecoder::new(&gz_bytes[..]);
-        let mut mmdb_bytes = Vec::new();
-        decoder
-            .read_to_end(&mut mmdb_bytes)
+        let mmdb_bytes = read_bounded(GzDecoder::new(&gz_bytes[..]), MAX_UNPACKED_BYTES)
             .map_err(|e| format!("Failed to decompress {prefix}: {e}"))?;
 
         install_mmdb_bytes_atomic(&dir.join(dest_name), &mmdb_bytes)?;
@@ -193,9 +212,16 @@ fn download_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u
     if !resp.status().is_success() {
         return Err(format!("GET {url} returned HTTP {}", resp.status()));
     }
-    resp.bytes()
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("Failed reading {url} body: {e}"))
+    read_bounded(resp, MAX_DOWNLOAD_BYTES).map_err(|e| format!("Failed reading {url} body: {e}"))
+}
+
+fn read_bounded(source: impl Read, max: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::Error::other("the file is larger than expected"));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -204,7 +230,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     /// Builds a minimal valid MaxMind DB v2.0 (IPv4) containing `{"country":{"iso_code":"US","names":{"en":"United States"}}}` for all IPs.
-    fn build_minimal_city_mmdb() -> Vec<u8> {
+    fn build_minimal_country_mmdb() -> Vec<u8> {
         let mut data = Vec::new();
         // Data section offset 0: map of 1 pair {"country": map of 2 pairs {"iso_code": "US", "names": {"en": "United States"}}}
         // Type 7 = Map (0b111 << 5 = 0xe0), size 1 -> 0xe1
@@ -257,11 +283,11 @@ mod tests {
         mmdb.push(0x4a);
         mmdb.extend_from_slice(b"ip_version");
         mmdb.extend_from_slice(&[0xa1, 4]);
-        // 4. database_type: "DBIP-City-Lite"
+        // 4. database_type: "DBIP-Country-Lite"
         mmdb.push(0x4d);
         mmdb.extend_from_slice(b"database_type");
-        mmdb.push(0x4e);
-        mmdb.extend_from_slice(b"DBIP-City-Lite");
+        mmdb.push(0x51);
+        mmdb.extend_from_slice(b"DBIP-Country-Lite");
         // 5. languages: ["en"]
         mmdb.push(0x49);
         mmdb.extend_from_slice(b"languages");
@@ -292,17 +318,17 @@ mod tests {
         let reader = GeoIpReader::empty();
         let info = reader.lookup(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)));
         assert_eq!(info, GeoIpInfo::default());
-        assert!(reader.status().city_db_date.is_none());
+        assert!(reader.status().country_db_date.is_none());
     }
 
     #[test]
     fn fixture_mmdb_lookup_and_atomic_swap_failure_preserves_existing() {
         let dir = std::env::temp_dir().join(format!("nettle_geo_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let city_path = dir.join(CITY_DB_FILENAME);
+        let country_path = dir.join(COUNTRY_DB_FILENAME);
 
-        let valid_mmdb = build_minimal_city_mmdb();
-        install_mmdb_bytes_atomic(&city_path, &valid_mmdb).unwrap();
+        let valid_mmdb = build_minimal_country_mmdb();
+        install_mmdb_bytes_atomic(&country_path, &valid_mmdb).unwrap();
 
         let reader = GeoIpReader::open_dir(&dir);
         let info = reader.lookup(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)));
@@ -310,11 +336,26 @@ mod tests {
         assert_eq!(info.country_name.as_deref(), Some("United States"));
 
         // Corrupt bytes must fail verification and leave existing valid DB intact.
-        let err = install_mmdb_bytes_atomic(&city_path, b"not-a-valid-mmdb").unwrap_err();
+        let err = install_mmdb_bytes_atomic(&country_path, b"not-a-valid-mmdb").unwrap_err();
         assert!(err.contains("verification"));
-        assert!(!city_path.with_extension("mmdb.tmp").exists());
-        assert_eq!(std::fs::read(&city_path).unwrap(), valid_mmdb);
+        assert!(!country_path.with_extension("mmdb.tmp").exists());
+        assert_eq!(std::fs::read(&country_path).unwrap(), valid_mmdb);
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(needs_download(&dir, now), "the network list is still missing");
+        std::fs::write(dir.join(ASN_DB_FILENAME), &valid_mmdb).unwrap();
+        assert!(!needs_download(&dir, now));
+        assert!(needs_download(&dir, now + 33 * DAY_SECS));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stops_reading_a_file_that_is_too_large() {
+        assert_eq!(read_bounded(&[1u8; 4][..], 4).unwrap().len(), 4);
+        assert!(read_bounded(std::io::repeat(0), 1000).is_err());
     }
 }

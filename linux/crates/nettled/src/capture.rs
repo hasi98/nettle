@@ -24,16 +24,54 @@ use crate::enforce::{key_of, AppKey, Enforcer, APP_LEN};
 
 const PROGRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nettled.bpf.o"));
 const DRAIN_INTERVAL: Duration = Duration::from_secs(1);
-/// Credits accepted connections to the program that accepts them. Nettle works without it.
-const ACCEPT_PROGRAM: &str = "on_accept";
-const ACCEPT_WARNING: &str =
-    "This kernel cannot tell which program accepts a connection, so services started by systemd sockets are shown as systemd";
+/// Kernel programs that Nettle works without, and what is missing then.
+const OPTIONAL: [(&str, &str); 2] = [
+    ("on_accept", "This kernel cannot tell which program accepts a connection, so services started by systemd sockets are shown as systemd"),
+    ("on_mptcp", "This kernel cannot show Multipath TCP connections"),
+];
 
 pub enum Message {
-    /// Traffic during the last `seconds`, sent about every second even when empty. `lost` counts
+    /// Traffic during the `seconds` before `now`, sent every second even when empty. `lost` counts
     /// packets that did not fit in the kernel table since the service started.
-    Traffic { events: Vec<CaptureEvent>, seconds: f64, lost: u64 },
+    Traffic { flows: Vec<Flow>, now: i64, seconds: f64, lost: u64 },
     Dns(DnsAnswerEvent),
+}
+
+/// Traffic of one process with one other computer since the last reading.
+#[derive(Debug, Clone)]
+pub struct Flow {
+    /// Index in `Apps`.
+    pub app: u32,
+    pub pid: u32,
+    pub uid: u32,
+    pub cgroup: u64,
+    pub address: IpAddr,
+    /// The other computer's port, or this computer's when `incoming`.
+    pub port: u16,
+    pub incoming: bool,
+    pub proto: Protocol,
+    pub down: u64,
+    pub up: u64,
+}
+
+impl Flow {
+    /// In the form that history and totals are kept in.
+    pub fn events(&self, now: i64) -> impl Iterator<Item = CaptureEvent> + '_ {
+        [(Direction::Download, self.down), (Direction::Upload, self.up)]
+            .into_iter()
+            .filter(|(_, bytes)| *bytes > 0)
+            .map(move |(direction, bytes)| CaptureEvent {
+                pid: self.app,
+                direction,
+                bytes,
+                proto: self.proto,
+                local_addr: None,
+                local_port: self.incoming.then_some(self.port),
+                remote_addr: Some(self.address),
+                remote_port: (!self.incoming).then_some(self.port),
+                timestamp: now,
+            })
+    }
 }
 
 /// Maps kernel identities to programs. The index doubles as the `pid` in capture events, because
@@ -46,6 +84,10 @@ struct AppTable {
 
 impl AppTable {
     fn set(&mut self, key: AppKey, path: String, name: String) {
+        let known = self.ids.get(&key).map(|id| &self.apps[*id as usize]);
+        if known.is_some_and(|(known_path, _)| *known_path == path) {
+            return;
+        }
         self.ids.insert(key, self.apps.len() as u32);
         self.apps.push((path, name));
     }
@@ -61,6 +103,14 @@ impl AppTable {
 
 #[derive(Clone, Default)]
 pub struct Apps(Arc<Mutex<AppTable>>);
+
+impl Apps {
+    /// Path and name.
+    pub fn get(&self, id: u32) -> (String, String) {
+        let known = self.0.lock().unwrap().apps.get(id as usize).cloned();
+        known.unwrap_or_else(|| ("unknown:exited".into(), "unknown (exited)".into()))
+    }
+}
 
 impl ProcessInspector for Apps {
     fn probe(&self, id: u32) -> ProcessProbe {
@@ -80,7 +130,7 @@ impl ProcessInspector for Apps {
     }
 }
 
-fn exe_of(pid: u32) -> Option<(String, String)> {
+pub(crate) fn exe_of(pid: u32) -> Option<(String, String)> {
     match ProcInspector.probe(pid) {
         ProcessProbe::Alive { exe_path, name, .. } if exe_path.starts_with('/') => Some((exe_path, name)),
         _ => None,
@@ -113,7 +163,10 @@ fn on_app_event(data: &[u8], apps: &Apps, enforcer: &Enforcer, seen: &MapHandle)
             table.set(key, path, name);
         }
         None => {
-            table.set(key, format!("unknown:{comm}"), format!("{comm} (exited)"));
+            // A path found during an earlier run is better than none.
+            if !table.ids.contains_key(&key) {
+                table.set(key, format!("unknown:{comm}"), format!("{comm} (exited)"));
+            }
             // Ask to be told again the next time it runs.
             let _ = seen.delete(&key);
         }
@@ -140,6 +193,16 @@ fn local_port(socket: &OwnedFd) -> Option<u16> {
         let result = libc::getsockname(socket.as_raw_fd(), (&raw mut address).cast(), &mut len);
         let internet = matches!(i32::from(address.sin6_family), libc::AF_INET | libc::AF_INET6);
         (result == 0 && internet).then(|| u16::from_be(address.sin6_port))
+    }
+}
+
+/// The socket talks to one other computer.
+fn connected(socket: &OwnedFd) -> bool {
+    // SAFETY: as in `local_port`.
+    unsafe {
+        let mut address: libc::sockaddr_in6 = std::mem::zeroed();
+        let mut len = size_of::<libc::sockaddr_in6>() as libc::socklen_t;
+        libc::getpeername(socket.as_raw_fd(), (&raw mut address).cast(), &mut len) == 0
     }
 }
 
@@ -185,7 +248,10 @@ fn tag_existing_sockets(owners: &MapHandle, apps: &Apps, enforcer: &Enforcer) ->
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return 0;
     };
-    for pid in processes.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()) {
+    let mut pids: Vec<u32> = processes.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+    // systemd keeps a copy of the sockets it opened for services. Those belong to the service.
+    pids.sort_by_key(|pid| *pid == 1);
+    for pid in pids {
         let sockets = copy_sockets(pid, &mut done);
         if sockets.is_empty() {
             continue;
@@ -195,26 +261,35 @@ fn tag_existing_sockets(owners: &MapHandle, apps: &Apps, enforcer: &Enforcer) ->
         };
         enforcer.announce(&path, key);
         apps.0.lock().unwrap().set(key, path, name);
-        found.extend(sockets.into_iter().map(|socket| (key, socket)));
+        let uid = std::fs::metadata(format!("/proc/{pid}")).map_or(0, |m| m.uid());
+        let cgroup = crate::who::cgroup_of(pid).map_or(0, |(id, _)| id);
+        found.extend(sockets.into_iter().map(|socket| ((key, uid, cgroup, pid), socket)));
     }
 
     // A connection on a port that something listens on was accepted, not opened.
     let listening = |s: &OwnedFd| socket_option(s, libc::SO_ACCEPTCONN) == Some(1);
     let ports: HashSet<u16> = found.iter().filter(|(_, s)| listening(s)).filter_map(|(_, s)| local_port(s)).collect();
     let mut tagged = 0;
-    for (key, socket) in &found {
-        let opened = if socket_option(socket, libc::SO_TYPE) != Some(libc::SOCK_STREAM) || listening(socket) {
+    for ((key, uid, cgroup, pid), socket) in &found {
+        let tcp = socket_option(socket, libc::SO_TYPE) == Some(libc::SOCK_STREAM);
+        let undecided = if tcp { listening(socket) || local_port(socket) == Some(0) } else { !connected(socket) };
+        let opened = if undecided {
             // The kernel program works it out.
             0
+        } else if !tcp {
+            OUTGOING
         } else if local_port(socket).is_some_and(|p| ports.contains(&p)) {
             INCOMING
         } else {
             OUTGOING
         };
         // `struct owner` in bpf/nettled.bpf.c.
-        let mut value = [0u8; 24];
+        let mut value = [0u8; 40];
         value[..APP_LEN].copy_from_slice(key);
         value[APP_LEN..20].copy_from_slice(&u32::to_ne_bytes(opened));
+        value[20..24].copy_from_slice(&uid.to_ne_bytes());
+        value[24..32].copy_from_slice(&cgroup.to_ne_bytes());
+        value[32..36].copy_from_slice(&pid.to_ne_bytes());
         // Sockets tagged by the kernel since attaching keep their tag.
         let fd = socket.as_raw_fd().to_ne_bytes();
         tagged += usize::from(owners.update(&fd, &value, MapFlags::NO_EXIST).is_ok());
@@ -226,13 +301,12 @@ fn drain(
     flows: &MapHandle,
     apps: &Apps,
     loopback: bool,
-    now: i64,
     read_events: impl Fn(),
-) -> Vec<CaptureEvent> {
+) -> Vec<Flow> {
     let keys: Vec<Vec<u8>> = flows.keys().collect();
     // An app is announced before its first packet, so every app in `keys` is known after this.
     read_events();
-    let mut events = Vec::new();
+    let mut found = Vec::new();
     let mut table = apps.0.lock().unwrap();
     for key in keys {
         let Ok(Some(value)) = flows.lookup_and_delete(&key) else {
@@ -247,25 +321,27 @@ fn drain(
         if address.is_loopback() && !loopback {
             continue;
         }
-        let id = table.id(key[..APP_LEN].try_into().expect("fixed layout"));
-        for (direction, raw) in [(Direction::Download, &value[..8]), (Direction::Upload, &value[8..16])] {
-            let bytes = u64::from_ne_bytes(raw.try_into().expect("eight bytes"));
-            if bytes > 0 {
-                events.push(CaptureEvent {
-                    pid: id,
-                    direction,
-                    bytes,
-                    proto: if key[34] == 6 { Protocol::Tcp } else { Protocol::Udp },
-                    local_addr: None,
-                    local_port: None,
-                    remote_addr: Some(address),
-                    remote_port: Some(u16::from_ne_bytes([key[32], key[33]])),
-                    timestamp: now,
-                });
-            }
+        let (pid, port) = (number(&key[48..52]), u16::from_ne_bytes([key[32], key[33]]));
+        // Nettle's own device scan would show up as hundreds of connections.
+        if pid == std::process::id() && port == crate::lan::SCAN_PORT && key[34] == 17 {
+            continue;
         }
+        let id = table.id(key[..APP_LEN].try_into().expect("fixed layout"));
+        let long = |raw: &[u8]| u64::from_ne_bytes(raw.try_into().expect("eight bytes"));
+        found.push(Flow {
+            app: id,
+            pid,
+            uid: number(&key[36..40]),
+            cgroup: long(&key[40..48]),
+            address,
+            port,
+            incoming: number(&key[52..56]) != 0,
+            proto: if key[34] == 6 { Protocol::Tcp } else { Protocol::Udp },
+            down: long(&value[..8]),
+            up: long(&value[8..16]),
+        });
     }
-    events
+    found
 }
 
 fn run(
@@ -278,19 +354,28 @@ fn run(
 ) -> Result<(), String> {
     let text = |what: &'static str| move |e: libbpf_rs::Error| format!("{what}: {e:#}");
     let cgroup = File::open("/sys/fs/cgroup").map_err(|e| format!("Cannot open /sys/fs/cgroup: {e}"))?;
-    let load = |with_accept: bool| {
+    let load = |skipped: &[usize]| {
         let mut object = ObjectBuilder::default().open_memory(PROGRAM)?;
-        for mut program in object.progs_mut().filter(|p| p.name() == ACCEPT_PROGRAM) {
-            program.set_autoload(with_accept);
+        for mut program in object.progs_mut() {
+            if skipped.iter().any(|i| program.name() == OPTIONAL[*i].0) {
+                program.set_autoload(false);
+            }
         }
         object.load()
     };
-    let object = load(true)
-        .or_else(|error| {
-            tracing::warn!(%error, "{ACCEPT_WARNING}");
-            load(false)
-        })
-        .map_err(text("The kernel rejected Nettle's monitoring program"))?;
+    // One program that the kernel refuses makes all of them fail, so leave out as few as possible.
+    let mut loaded = load(&[]);
+    for skipped in [&[1][..], &[0], &[0, 1]] {
+        let Err(error) = &loaded else { break };
+        tracing::debug!(%error, "Trying again with fewer kernel programs");
+        loaded = load(skipped);
+        if loaded.is_ok() {
+            for i in skipped {
+                tracing::warn!("{}", OPTIONAL[*i].1);
+            }
+        }
+    }
+    let object = loaded.map_err(text("The kernel rejected Nettle's monitoring program"))?;
     let map = |name: &str| {
         let found = object.maps().find(|m| m.name().to_str() == Some(name));
         MapHandle::try_from(&found.expect("map is defined in nettled.bpf.c"))
@@ -322,11 +407,11 @@ fn run(
     // The kernel detaches the programs when these close, including after a crash.
     let mut links: Vec<Link> = Vec::new();
     for program in object.progs_mut() {
-        if program.name() == ACCEPT_PROGRAM {
+        if let Some((_, warning)) = OPTIONAL.iter().find(|(name, _)| program.name() == *name) {
             if program.autoload() {
                 match program.attach() {
                     Ok(link) => links.push(link),
-                    Err(error) => tracing::warn!(%error, "{ACCEPT_WARNING}"),
+                    Err(error) => tracing::warn!(%error, "{warning}"),
                 }
             }
             continue;
@@ -338,12 +423,15 @@ fn run(
     let mut last = Instant::now();
     loop {
         let stopping = stop.load(Ordering::SeqCst);
+        // Wait to just past the full second, so that graphs miss as few seconds as possible.
+        let left = DRAIN_INTERVAL.saturating_sub(last.elapsed()) + Duration::from_millis(1);
         // Being interrupted by a signal is not a failure.
-        let _ = ring.poll(Duration::from_millis(if stopping { 0 } else { 100 }));
+        let _ = ring.poll(if stopping { Duration::ZERO } else { left.min(Duration::from_millis(100)) });
         if stopping || last.elapsed() >= DRAIN_INTERVAL {
             let seconds = last.elapsed().as_secs_f64();
             last = Instant::now();
-            let events = drain(&flows, apps, loopback, crate::now_utc_secs(), || {
+            let now = crate::now_utc_secs();
+            let read = drain(&flows, apps, loopback, || {
                 let _ = ring.consume();
             });
             let lost = lost
@@ -352,7 +440,7 @@ fn run(
                 .flatten()
                 .and_then(|v| Some(u64::from_ne_bytes(v.try_into().ok()?)))
                 .unwrap_or(0);
-            if out.send(Message::Traffic { events, seconds, lost }).is_err() || stopping {
+            if out.send(Message::Traffic { flows: read, now, seconds, lost }).is_err() || stopping {
                 return Ok(());
             }
         }

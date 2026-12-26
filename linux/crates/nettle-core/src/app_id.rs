@@ -40,6 +40,17 @@ pub trait ProcessInspector: Send + Sync {
     }
 }
 
+/// The name to show for a program: its file name, unless that says nothing. Only the path identifies it.
+pub fn app_name(exe_path: &str) -> String {
+    // apt downloads with helpers that are called http, https, store and so on.
+    if exe_path.starts_with("/usr/lib/apt/methods/") {
+        return "apt".to_string();
+    }
+    Path::new(exe_path)
+        .file_name()
+        .map_or_else(|| exe_path.to_string(), |n| n.to_string_lossy().to_string())
+}
+
 /// Reads process identity from `/proc`.
 #[derive(Debug, Default)]
 pub struct ProcInspector;
@@ -70,10 +81,7 @@ impl ProcessInspector for ProcInspector {
                 let raw = path.to_string_lossy();
                 // The kernel appends this when the file was replaced, e.g. by a package update.
                 let exe_path = raw.strip_suffix(" (deleted)").unwrap_or(&raw).to_string();
-                let name = Path::new(&exe_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| exe_path.clone());
+                let name = app_name(&exe_path);
                 ProcessProbe::Alive {
                     exe_path,
                     name,
@@ -359,6 +367,12 @@ mod tests {
                 .cloned()
                 .unwrap_or(ProcessProbe::ExitedOrMissing)
         }
+    }
+
+    #[test]
+    fn helpers_have_the_name_of_their_program() {
+        let names = ["/usr/lib/apt/methods/https", "/usr/bin/apt", "/snap/bin/http", "/usr/lib/apt/methods", "/"];
+        assert_eq!(names.map(app_name), ["apt", "apt", "http", "methods", "/"]);
     }
 
     #[test]

@@ -9,6 +9,11 @@ use crate::storage::{
     ConnectionKey, ConnectionTotals, FlushBatch,
 };
 
+/// `direction` in the connections table for traffic of connections that another computer opened.
+/// Their `remote_port` is the port on this computer.
+pub const SERVED_IN: &str = "served-in";
+pub const SERVED_OUT: &str = "served-out";
+
 pub struct EventBatcher {
     identifier: AppIdentifier,
     pending: FlushBatch,
@@ -69,9 +74,13 @@ impl EventBatcher {
 
         if let Some(remote_addr) = event.remote_addr {
             let norm_addr = normalize_ip(remote_addr);
-            let dir_str = match event.direction {
-                Direction::Download => "in",
-                Direction::Upload => "out",
+            // For connections opened by the other computer only the port on this one means anything.
+            let served = event.remote_port.is_none() && event.local_port.is_some();
+            let dir_str = match (event.direction, served) {
+                (Direction::Download, false) => "in",
+                (Direction::Upload, false) => "out",
+                (Direction::Download, true) => SERVED_IN,
+                (Direction::Upload, true) => SERVED_OUT,
             };
             let key = ConnectionKey {
                 exe_path: app.exe_path.clone(),
@@ -79,7 +88,7 @@ impl EventBatcher {
                 direction: dir_str,
                 proto: event.proto.as_str(),
                 remote_addr: norm_addr,
-                remote_port: event.remote_port.unwrap_or(0),
+                remote_port: event.remote_port.or(event.local_port).unwrap_or(0),
             };
             let conn = self
                 .pending

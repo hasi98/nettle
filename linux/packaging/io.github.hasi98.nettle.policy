@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- What the desktop shows when the Nettle app runs `pkexec nettle lock ...`. The command is in the
+     message, so that the person who agrees sees what changes and which PC will manage the lock.
+     auth_admin and never auth_admin_keep: every change of the lock needs its own answer. -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Nettle</vendor>
+  <vendor_url>https://github.com/hasi98/nettle</vendor_url>
+  <action id="io.github.hasi98.nettle.lock">
+    <description>Change the lock of Nettle</description>
+    <message>Nettle wants to change its lock on this PC. Only an administrator can allow this. Command: $(command_line)</message>
+    <icon_name>changes-prevent</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/nettle</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">lock</annotate>
+  </action>
+</policyconfig>

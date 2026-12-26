@@ -3,7 +3,7 @@
 //! Ties capture, storage, name lookups, and the socket together.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -12,27 +12,39 @@ use std::time::{Duration, Instant};
 
 use nettle_core::app_id::AppIdentifier;
 use nettle_core::batcher::EventBatcher;
-use nettle_core::capture::{CaptureEvent, Direction};
+use nettle_core::capture::Direction;
 use nettle_core::config::{ApiConfig, StorageConfig};
 use nettle_core::dns::DnsMap;
-use nettle_core::geoip::{default_geo_dir, GeoIpReader};
+use nettle_core::geoip::{default_geo_dir, download_dbip_databases, needs_download, GeoIpReader};
 use nettle_core::rdns::{
     is_non_routable_ip, ReverseDnsWorker, NEGATIVE_RDNS_TTL_SECS, POSITIVE_RDNS_TTL_SECS,
 };
 use nettle_core::ring_buffer::{AppRate, LiveTick};
 use nettle_core::storage::{local_tz_offset_secs, resolve_db_path, Database, FlushBatch, HostRecord};
+use nettle_core::usage_labels::LabelUsage;
 use serde::Deserialize;
 
 use crate::api;
-use crate::capture::{self, Apps, Message};
+use crate::capture::{self, Apps, Flow, Message};
+use crate::devices::Devices;
 use crate::enforce::Enforcer;
+use crate::history::Unsaved;
+use crate::live::Live;
+use crate::lock::Lock;
+use crate::lock_file::LockFile;
 use crate::now_utc_secs;
+use crate::recent::Recent;
 use crate::rules::Rules;
+use crate::who::Who;
+use crate::{alerts, metrics};
 
 /// How soon to look again for a reverse DNS answer that is still on its way.
 const PENDING_NAME_TTL_SECS: i64 = 10;
 /// How often to end timed blocks and notice programs that were replaced on disk.
 const RULE_INTERVAL: Duration = Duration::from_secs(2);
+const ALERT_INTERVAL: Duration = Duration::from_secs(30);
+/// How soon to try again when the country data could not be downloaded.
+const DOWNLOAD_RETRY: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -41,11 +53,15 @@ pub struct Settings {
     pub reverse_dns: bool,
     /// Also record traffic between programs on this computer.
     pub include_loopback: bool,
+    /// Get the free DB-IP country and network lists once a month.
+    pub geoip_auto_download: bool,
+    /// Answer `GET /metrics` for Prometheus on this address, without a login.
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { reverse_dns: true, include_loopback: false }
+        Self { reverse_dns: true, include_loopback: false, geoip_auto_download: true, metrics_listen: None }
     }
 }
 
@@ -71,24 +87,41 @@ struct Recorder {
     geoip: GeoIpReader,
     db: Database,
     config: StorageConfig,
+    apps: Apps,
+    live: Arc<Live>,
+    unsaved_usage: Arc<Mutex<Unsaved>>,
+    /// Traffic by service and user that could not be saved yet.
+    labels: Vec<LabelUsage>,
 }
 
 impl Recorder {
-    fn record(&mut self, events: &[CaptureEvent], seconds: f64, lost: u64) -> LiveTick {
+    fn record(&mut self, flows: &[Flow], now: i64, seconds: f64, lost: u64) -> LiveTick {
         let tz = local_tz_offset_secs();
         let mut rates: HashMap<String, AppRate> = HashMap::new();
-        for event in events {
+        for event in flows.iter().flat_map(|flow| flow.events(now)) {
             let domain = event
                 .remote_addr
                 .and_then(|ip| self.dns.lookup(ip, event.timestamp))
                 .map(|entry| (entry.domain.as_str(), "dns-query"));
-            let (exe_path, name) = self.batcher.record_with_dns(event, tz, domain);
+            let (exe_path, name) = self.batcher.record_with_dns(&event, tz, domain);
             let rate = rates.entry(exe_path.clone()).or_insert(AppRate { exe_path, name, down_bps: 0, up_bps: 0 });
             match event.direction {
                 Direction::Download => rate.down_bps += event.bytes,
                 Direction::Upload => rate.up_bps += event.bytes,
             }
         }
+        {
+            let mut unsaved = self.unsaved_usage.lock().unwrap_or_else(|e| e.into_inner());
+            for app in rates.values() {
+                unsaved.add(&app.exe_path, &app.name, now, app.down_bps, app.up_bps);
+            }
+        }
+        let (dns, rdns, geoip) = (&self.dns, &self.rdns, &self.geoip);
+        self.live.update(flows, seconds, now, &self.apps, &|ip| {
+            let asked = dns.peek(ip, now).map(|entry| entry.domain.clone());
+            let name = asked.or_else(|| rdns.as_ref()?.lookup_cached(ip, now)?);
+            (name, geoip.lookup(ip).country_code)
+        });
         let per_second = |bytes: u64| (bytes as f64 / seconds.max(0.001)) as u64;
         let mut apps: Vec<AppRate> = rates.into_values().collect();
         for app in &mut apps {
@@ -99,7 +132,7 @@ impl Recorder {
             (b.down_bps + b.up_bps).cmp(&(a.down_bps + a.up_bps)).then_with(|| a.exe_path.cmp(&b.exe_path))
         });
         LiveTick {
-            ts: now_utc_secs(),
+            ts: now,
             total_down_bps: apps.iter().map(|a| a.down_bps).sum(),
             total_up_bps: apps.iter().map(|a| a.up_bps).sum(),
             dropped_events: lost,
@@ -110,11 +143,24 @@ impl Recorder {
     fn flush(&mut self) -> Result<(), String> {
         for _ in 0..2 {
             let batch = self.unsaved.take().unwrap_or_else(|| self.batcher.take_batch());
+            let mut unsaved = self.unsaved_usage.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(error) = self.db.flush_batch(&batch, self.config.max_connections_per_app_per_day) {
                 self.unsaved = Some(batch);
                 return Err(error.to_string());
             }
+            unsaved.saved(&batch);
         }
+        for new in self.live.take_labels() {
+            match self.labels.iter_mut().find(|l| l.kind == new.kind && l.label == new.label) {
+                Some(waiting) => {
+                    waiting.bytes_down += new.bytes_down;
+                    waiting.bytes_up += new.bytes_up;
+                }
+                None => self.labels.push(new),
+            }
+        }
+        self.db.add_labels(now_utc_secs(), &self.labels).map_err(|e| e.to_string())?;
+        self.labels.clear();
         Ok(())
     }
 
@@ -155,11 +201,42 @@ impl Recorder {
         self.db.upsert_hosts(&records).map_err(|e| e.to_string())
     }
 
+    /// Uses newly downloaded country data, also for addresses seen before it.
+    fn reload_geoip(&mut self) {
+        self.geoip.reload(&default_geo_dir());
+        let again = "UPDATE hosts SET expires_at = 0 WHERE country_code IS NULL AND expires_at > 0";
+        if let Err(error) = self.db.connection().execute_batch(again) {
+            tracing::warn!(%error, "Could not add countries to known addresses");
+        }
+    }
+
     fn maintain(&mut self, now: i64) {
         self.dns.prune_expired(now);
         if let Err(error) = self.db.run_maintenance(now, local_tz_offset_secs(), &self.config.retention) {
             tracing::warn!(%error, "Database maintenance failed");
         }
+        if let Err(error) = self.db.prune_labels(now - self.config.retention.usage_1h_days * 86_400) {
+            tracing::warn!(%error, "Database maintenance failed");
+        }
+    }
+}
+
+/// Downloads the country data when it is due. Sets `ready` when there is something new.
+fn keep_geoip_fresh(stop: &AtomicBool, ready: &AtomicBool) {
+    let mut last_try: Option<Instant> = None;
+    while !stop.load(Ordering::SeqCst) {
+        let due = last_try.is_none_or(|at| at.elapsed() >= DOWNLOAD_RETRY);
+        if due && needs_download(&default_geo_dir(), now_utc_secs()) {
+            last_try = Some(Instant::now());
+            match download_dbip_databases(&default_geo_dir(), now_utc_secs()) {
+                Ok(()) => {
+                    tracing::info!("Country data updated (IP Geolocation by DB-IP)");
+                    ready.store(true, Ordering::SeqCst);
+                }
+                Err(error) => tracing::warn!(%error, "Could not download country data; will retry"),
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
@@ -181,6 +258,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let db_path = resolve_db_path(&config);
     let db = Database::open(&db_path).map_err(|e| format!("Cannot open {}: {e}", db_path.display()))?;
     let apps = Apps::default();
+    db.prepare_labels().map_err(|e| e.to_string())?;
+    let live = Arc::new(Live::new());
+    let unsaved_usage = Arc::new(Mutex::new(Unsaved::default()));
     let mut recorder = Recorder {
         batcher: EventBatcher::new(AppIdentifier::with_inspector(Box::new(apps.clone()))),
         unsaved: None,
@@ -189,6 +269,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         geoip: GeoIpReader::open_dir(&default_geo_dir()),
         db,
         config,
+        apps: apps.clone(),
+        live: Arc::clone(&live),
+        unsaved_usage: Arc::clone(&unsaved_usage),
+        labels: Vec::new(),
     };
     recorder.maintain(now_utc_secs());
 
@@ -197,34 +281,63 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let limits_path = nettle_core::paths::data_dir().join("speed-limits.json");
     let rules = Rules::load(&db_path, limits_path, Arc::clone(&enforcer))?;
 
+    let metrics_listener = match settings.metrics_listen {
+        Some(address) => Some(TcpListener::bind(address).map_err(|e| format!("Cannot answer metrics on {address}: {e}"))?),
+        None => None,
+    };
+    let geoip_ready = Arc::new(AtomicBool::new(false));
+    if settings.geoip_auto_download {
+        let (stop, ready) = (Arc::clone(&stop), Arc::clone(&geoip_ready));
+        std::thread::Builder::new()
+            .name("nettle-geoip".into())
+            .spawn(move || keep_geoip_fresh(&stop, &ready))
+            .map_err(|e| e.to_string())?;
+    }
+    let shared_db = Database::open(&db_path).map_err(|e| format!("Cannot open {}: {e}", db_path.display()))?;
+    let shared_db = Arc::new(Mutex::new(shared_db));
+
     let capture = capture::start(Arc::clone(&stop), apps, Arc::clone(&enforcer), settings.include_loopback)?;
     tracing::info!(existing_sockets = capture.existing_sockets, "Monitoring started");
 
     let state = Arc::new(api::State {
-        live: Mutex::new(LiveTick {
+        recent: Mutex::new(Recent::new(LiveTick {
             ts: now_utc_secs(),
             total_down_bps: 0,
             total_up_bps: 0,
             dropped_events: 0,
             apps: Vec::new(),
-        }),
+        })),
+        live,
+        unsaved_usage,
+        devices: Devices::new(Arc::clone(&shared_db)),
+        db: shared_db,
+        who: Mutex::new(Who::default()),
+        geoip_date: Mutex::new(recorder.geoip.status().country_db_date),
         started_at: now_utc_secs(),
         db_path,
         settings,
         rules,
+        lock: Lock::new(Box::new(LockFile::new(nettle_core::paths::data_dir().join("lock.json")))),
     });
     api::serve(listener, Arc::clone(&state)).map_err(|e| format!("Cannot start the socket thread: {e}"))?;
 
+    if let Some(listener) = metrics_listener {
+        let state = Arc::clone(&state);
+        metrics::serve(listener, move || api::metrics_text(&state)).map_err(|e| format!("Cannot answer metrics: {e}"))?;
+    }
+
     let flush_every = Duration::from_secs(recorder.config.flush_interval_secs);
     let maintain_every = Duration::from_secs(recorder.config.maintenance_interval_secs);
-    let (mut last_flush, mut last_maintenance, mut last_rules) = (Instant::now(), Instant::now(), Instant::now());
+    let started = Instant::now();
+    let (mut last_flush, mut last_maintenance, mut last_rules, mut last_alerts) = (started, started, started, started);
     loop {
         match capture.messages.recv_timeout(Duration::from_secs(1)) {
             Ok(Message::Dns(answer)) => {
                 recorder.dns.record_answer(&answer);
             }
-            Ok(Message::Traffic { events, seconds, lost }) => {
-                *state.live.lock().unwrap() = recorder.record(&events, seconds, lost);
+            Ok(Message::Traffic { flows, now, seconds, lost }) => {
+                let tick = recorder.record(&flows, now, seconds, lost);
+                state.recent.lock().unwrap().push(tick);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -234,6 +347,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
             if let Err(error) = state.rules.expire() {
                 tracing::error!(%error, "Could not update rules");
             }
+            state.devices.tick();
         }
         if last_flush.elapsed() >= flush_every {
             last_flush = Instant::now();
@@ -241,8 +355,22 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
                 tracing::warn!(%error, "Could not save traffic; will retry");
             }
         }
+        if geoip_ready.swap(false, Ordering::SeqCst) {
+            recorder.reload_geoip();
+            *state.geoip_date.lock().unwrap() = recorder.geoip.status().country_db_date;
+        }
+        if last_alerts.elapsed() >= ALERT_INTERVAL {
+            last_alerts = Instant::now();
+            if let Err(error) = alerts::evaluate(&mut recorder.db, now_utc_secs(), local_tz_offset_secs()) {
+                tracing::warn!(%error, "Could not check for alerts");
+            }
+        }
         if last_maintenance.elapsed() >= maintain_every {
             last_maintenance = Instant::now();
+            // Totals per hour are made from what is saved.
+            if let Err(error) = recorder.flush() {
+                tracing::warn!(%error, "Could not save traffic; will retry");
+            }
             recorder.maintain(now_utc_secs());
         }
     }

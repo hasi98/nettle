@@ -1,0 +1,61 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Sets up the group and the service. A computer that cannot run the service (a container, an image
+# being built, an old kernel) must not make the installation fail, so it only gets a message.
+set -e
+case "$1" in
+    configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
+    *) exit 0 ;;
+esac
+
+# Members can use Nettle without sudo. The service looks the group up when it starts.
+getent group nettle > /dev/null || groupadd --system nettle ||
+    echo "nettle-monitor: could not create the group nettle, so only root can use Nettle"
+
+# A unit in /etc hides the one in this package. Remove it if it is one of those that came with a
+# tar.gz download; anything else was changed by you and stays.
+old=/etc/systemd/system/nettled.service
+if [ -f "$old" ] && [ ! -L "$old" ]; then
+    sum=$(sha256sum "$old" | cut -d' ' -f1)
+    case " @OLD_UNITS@ " in
+        *" $sum "*)
+            rm -f "$old" /etc/systemd/system/multi-user.target.wants/nettled.service
+            echo "nettle-monitor: replaced the service of an earlier tar.gz install"
+            ;;
+        *) echo "nettle-monitor: keeping your own $old, which is used instead of the packaged service" ;;
+    esac
+fi
+
+if [ -d /run/systemd/system ] && ! result=$(/usr/bin/nettled check 2>&1); then
+    echo "nettle-monitor: this system cannot run Nettle, so the service was not started:"
+    echo "$result" | grep -v '^\[ ok' | sed 's/^/  /' || true
+    echo "  After fixing this, run: sudo systemctl enable --now nettled"
+    exit 0
+fi
+
+# The same steps as Debian's own packages: on by default, and a service that you turned off stays off.
+if deb-systemd-helper --quiet was-enabled nettled.service; then
+    deb-systemd-helper enable nettled.service > /dev/null || true
+else
+    deb-systemd-helper update-state nettled.service > /dev/null || true
+fi
+if [ ! -d /run/systemd/system ]; then
+    echo "nettle-monitor: systemd is not running here, so the service was not started"
+    exit 0
+fi
+systemctl daemon-reload || true
+systemctl is-enabled --quiet nettled || exit 0
+# Also for a first installation: a copy from a tar.gz install may be running.
+deb-systemd-invoke restart nettled.service > /dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    ! nettle status > /dev/null 2>&1 || break
+    sleep 0.5
+done
+if ! nettle status > /dev/null 2>&1; then
+    echo "nettle-monitor: the service did not start. See: sudo journalctl -u nettled"
+elif [ -z "$2" ]; then
+    echo "Nettle is running. Try: sudo nettle top"
+    echo "To use it without sudo, run this and log in again: sudo usermod -aG nettle USER"
+    echo "Members of this group can see every user's traffic and block any app."
+fi
+exit 0

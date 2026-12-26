@@ -3,6 +3,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("This workspace is Linux-only. The Windows version is in the repository root.");
 
+pub mod accounts;
 pub mod aggregator;
 pub mod alerts;
 pub mod app_id;
@@ -18,3 +19,4 @@ pub mod ports;
 pub mod rdns;
 pub mod ring_buffer;
 pub mod storage;
+pub mod usage_labels;

@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Linux desktop app
+
+on:
+  workflow_dispatch:
+  workflow_call: # From release-linux.yml.
+    inputs:
+      require_appimage:
+        description: Fail when the AppImage cannot be built
+        type: boolean
+        default: false
+  push:
+    branches: [master, "linux-**"]
+    paths: ["linux/gui/**", ".github/workflows/linux-gui.yml"]
+  pull_request:
+    paths: ["linux/gui/**", ".github/workflows/linux-gui.yml"]
+
+env:
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: linux/gui
+
+jobs:
+  front-end:
+    name: Front end
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: linux/gui/package-lock.json
+
+      - name: Install packages
+        run: bash src-tauri/ci/step.sh "npm ci"
+
+      - name: Types
+        run: bash src-tauri/ci/step.sh "npx tsc --noEmit -p . --pretty false"
+
+      - name: Tests
+        if: success() || failure()
+        run: bash src-tauri/ci/step.sh "npm test"
+
+      - name: Build
+        if: success() || failure()
+        run: bash src-tauri/ci/step.sh "npm run build"
+
+  rust:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Rust tests
+            run: cargo test --locked
+          - name: Clippy
+            run: cargo clippy --all-targets --locked --message-format short -- -D warnings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+
+      - name: Install WebKitGTK
+        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+        with:
+          workspaces: linux/gui/src-tauri
+          key: ${{ matrix.name }}
+
+      - name: ${{ matrix.name }}
+        # Tauri wants the built page to exist. Its content does not matter here.
+        run: |
+          mkdir -p dist && touch dist/index.html
+          bash src-tauri/ci/step.sh "cd src-tauri && ${{ matrix.run }}"
+
+  package:
+    name: Packages (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-22.04
+          - arch: arm64
+            os: ubuntu-22.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: linux/gui/package-lock.json
+
+      - name: Install build tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf file xdg-utils
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+        with:
+          workspaces: linux/gui/src-tauri
+          key: package-${{ matrix.arch }}
+
+      - name: Install packages
+        run: bash src-tauri/ci/step.sh "npm ci"
+
+      - name: Build the .deb
+        run: bash src-tauri/ci/step.sh "npx tauri build --ci --bundles deb -- --locked"
+
+      - name: Check the .deb
+        run: |
+          deb=$(ls src-tauri/target/release/bundle/deb/*.deb)
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          for line in "Package: nettle-monitor-gui" "Recommends: nettle-monitor, openssh-client, pkexec | policykit-1" "Architecture: ${{ matrix.arch }}"; do
+            dpkg-deb --field "$deb" | grep -qx "$line" || { echo "::error::The .deb has no line \"$line\""; exit 1; }
+          done
+          for library in libwebkit2gtk-4.1-0 libgtk-3-0 appindicator3-1; do
+            dpkg-deb --field "$deb" Depends | grep -q "$library" || { echo "::error::The .deb does not depend on $library"; exit 1; }
+          done
+          echo "::notice::$(basename "$deb"), $(stat -c %s "$deb") bytes, needs $(objdump -T src-tauri/target/release/nettle-gui | grep -o "GLIBC_[0-9.]*" | sort -Vu | tail -1)"
+
+      - name: Upload the .deb
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nettle-gui-deb-${{ matrix.arch }}
+          path: linux/gui/src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          overwrite: true # When the job runs again because the AppImage failed.
+
+      # An extra. It downloads tools while it runs, and must not stop the .deb, except in a release.
+      - name: Build the AppImage
+        id: appimage
+        continue-on-error: ${{ !inputs.require_appimage }}
+        run: bash src-tauri/ci/step.sh "npx tauri bundle --ci --verbose --bundles appimage"
+
+      - name: Upload the AppImage
+        if: steps.appimage.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nettle-gui-appimage-${{ matrix.arch }}
+          path: linux/gui/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  smoke:
+    name: Start the app (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: amd64 }
+          - { os: ubuntu-24.04, arch: amd64 }
+          - { os: ubuntu-22.04-arm, arch: arm64 }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Download the .deb
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nettle-gui-deb-${{ matrix.arch }}
+          path: ${{ runner.temp }}/deb
+
+      - name: Install the .deb
+        run: |
+          sudo apt-get update -q
+          bash src-tauri/ci/step.sh "sudo apt-get install -y -q --no-install-recommends '$RUNNER_TEMP'/deb/*.deb"
+          sudo apt-get install -y -q --no-install-recommends xvfb xauth openbox wmctrl xdotool iproute2 imagemagick dbus dbus-x11 python3 desktop-file-utils appstream fonts-dejavu-core
+
+      - name: Desktop file and metadata
+        run: |
+          bash src-tauri/ci/step.sh "desktop-file-validate /usr/share/applications/nettle-monitor-gui.desktop"
+          grep -qx "Exec=nettle-gui" /usr/share/applications/nettle-monitor-gui.desktop
+          test -f /usr/share/icons/hicolor/128x128/apps/nettle-gui.png
+          appstreamcli validate --no-net /usr/share/metainfo/io.github.hasi98.Nettle.metainfo.xml || echo "::warning::appstreamcli has remarks about the metadata"
+
+      - name: Start the app
+        run: bash src-tauri/ci/step.sh "bash src-tauri/ci/smoke.sh '$RUNNER_TEMP/shots'"
+
+      - name: Upload screenshots
+        if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: warn

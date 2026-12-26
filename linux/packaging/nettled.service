@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 [Unit]
 Description=Nettle network monitor
 Documentation=https://github.com/hasi98/nettle
@@ -7,23 +8,35 @@ After=network.target
 ExecStart=/usr/bin/nettled run
 Restart=on-failure
 RestartSec=5
+# The only two places the service can write to: /var/lib/nettle (history, rules, the monthly
+# country and network lists) and /run/nettle (the socket). "strict" below makes the rest read-only.
 StateDirectory=nettle
 StateDirectoryMode=0700
 RuntimeDirectory=nettle
 
 # BPF, PERFMON, NET_ADMIN: load and attach the monitoring programs.
-# SYS_PTRACE, DAC_READ_SEARCH: see which program owns a connection. CHOWN: share the socket.
+# SYS_PTRACE, DAC_READ_SEARCH: see which program owns a connection, and read the names of
+# containers in /var/lib/docker and /var/lib/containers, which only root can open.
+# CHOWN: share the socket.
+# Left out on purpose: NET_BIND_SERVICE, so metrics_listen needs a port of 1024 or higher, and
+# NET_RAW, because the device scan uses ordinary UDP and lets the kernel do the ARP requests.
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_CHOWN
 NoNewPrivileges=yes
 ProtectSystem=strict
+# Read-only and not "yes": a program in /home must be found when someone blocks it by its path.
 ProtectHome=read-only
 PrivateTmp=yes
 ProtectKernelModules=yes
 ProtectClock=yes
+# INET and INET6: the metrics listener, HTTPS downloads, reverse DNS, and UDP and mDNS to the
+# local network. NETLINK: interfaces, neighbors, and open ports.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Ports inside containers are read from /proc/PID/net, so the service never enters a namespace.
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+# Not set, because each would hide what Nettle has to see: PrivateNetwork, IPAddressDeny,
+# ProtectProc, ProcSubset, PrivateUsers.
 
 [Install]
 WantedBy=multi-user.target

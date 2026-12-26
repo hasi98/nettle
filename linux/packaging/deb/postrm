@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = remove ]; then
+    [ ! -d /run/systemd/system ] || systemctl daemon-reload || true
+    echo "nettle-monitor: your history is still in /var/lib/nettle. To erase it: sudo apt purge nettle-monitor"
+fi
+if [ "$1" = purge ]; then
+    # Removes the links that turned the service on.
+    [ ! -x /usr/bin/deb-systemd-helper ] || deb-systemd-helper purge nettled.service > /dev/null || true
+    # The group stays: files or accounts of yours may still use it.
+    rm -rf /var/lib/nettle /etc/nettle
+fi
+exit 0
