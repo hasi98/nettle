@@ -131,6 +131,13 @@ Your history stays in a database on your own computer. There is no Nettle accoun
 
 Nettle contacts others only to look up the name of an address, to download the country lists each month, and to check for a new version. You can turn off each of these in **Settings**. [Everything Nettle for Windows sends and changes](Docs/how-it-works.md)
 
+## Code signing policy
+
+The downloads are not signed yet. We are applying for free code signing for the Windows installer: *Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).*
+
+- **Committers, reviewers and approvers:** [hasi98](https://github.com/hasi98)
+- **Privacy:** [Privacy policy](PRIVACY.md)
+
 ## Questions
 
 <details>
