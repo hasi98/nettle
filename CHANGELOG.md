@@ -2,7 +2,7 @@
 
 All notable changes to Nettle are documented in this file.
 
-## [1.2.0] - Unreleased
+## [1.2.0] - 2026-12-26
 
 ### Added
 - **Remote tab:** see and control other computers from one window. Linux servers connect through SSH with your own key. Desktop PCs on the same network pair with an 8-digit code: Windows PCs, and Linux PCs with the desktop app of Nettle for Linux 0.2. Remote control of your PC is off by default, and you choose whether the other side can only look or also make changes. See [the guide](Docs/remote.md).
