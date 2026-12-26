@@ -1,6 +1,6 @@
 # How Nettle for Windows works
 
-What Nettle sends, what it changes on your PC, how updates and uninstalling work, and what protects it. For Linux, see the [Linux guide](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md).
+What Nettle sends, what it changes on your PC, how updates and uninstalling work, and what protects it. For Linux, see the [Linux guide](https://github.com/hasi98/nettle/blob/master/linux/README.md).
 
 ## What Nettle sends
 

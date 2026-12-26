@@ -6,7 +6,7 @@ There is no Nettle account and no Nettle server in between. Linux servers are re
 
 ## Linux server
 
-You need Nettle on the server ([install it](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md)) and an SSH key that logs in without asking for a password.
+You need Nettle on the server ([install it](https://github.com/hasi98/nettle/blob/master/linux/README.md)) and an SSH key that logs in without asking for a password.
 
 1. On the server, let your user use Nettle, then log out and in again:
 
@@ -23,11 +23,11 @@ You need Nettle on the server ([install it](https://github.com/hasi98/nettle/blo
 
 The server needs no extra open port. Nettle runs `nettle bridge` through Windows' own SSH client and never asks for or stores your server password.
 
-To hand out a key that can only look, see [Use it from the Windows app](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md#use-it-from-the-windows-app).
+To hand out a key that can only look, see [From another computer](https://github.com/hasi98/nettle/blob/master/linux/README.md#from-another-computer).
 
 ## Desktop PC on the same network
 
-Windows and Linux PCs can pair with each other. A Windows PC needs Nettle 1.2 or newer. A Linux PC needs Nettle 0.2 or newer with its [desktop app](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md).
+Windows and Linux PCs can pair with each other. A Windows PC needs Nettle 1.2 or newer. A Linux PC needs Nettle 0.2 or newer with its [desktop app](https://github.com/hasi98/nettle/blob/master/linux/README.md).
 
 1. On the PC you want to control, open **Remote**, then **This PC**. Turn on **Allow remote control of this PC** and choose **Show code**.
 2. On your own PC, choose **Add computer**, then **Desktop PC**. Pick the other PC and type the code.

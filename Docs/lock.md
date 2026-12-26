@@ -5,7 +5,7 @@ With the lock on, everyone who uses the PC can still look at everything in Nettl
 ## Before you start
 
 - **Windows:** install Nettle 1.2 or newer with the installer. The portable version cannot be locked.
-- **Linux:** install Nettle 0.2 or newer with its [desktop app](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md).
+- **Linux:** install Nettle 0.2 or newer with its [desktop app](https://github.com/hasi98/nettle/blob/master/linux/README.md).
 - Give the person a normal account, not an administrator. An administrator can always remove the lock, and Nettle warns you if the account in use is one.
   - Windows: a **standard account**, under **Settings > Accounts > Family & other users**.
   - Linux: an account without `sudo`. It must not be in the group `sudo`, `wheel` or `admin`. To use Nettle, it must be in the group `nettle`.

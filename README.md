@@ -5,7 +5,7 @@
   <p>A free, open-source network monitor and app firewall for <strong>Windows</strong> and <strong>Linux</strong>.<br />No account. No cloud. No telemetry.</p>
   <p>
     <a href="https://github.com/hasi98/nettle/releases/latest"><img src="https://img.shields.io/badge/Download-Windows-2ea44f?style=for-the-badge" alt="Download for Windows" /></a>
-    <a href="#linux"><img src="https://img.shields.io/badge/Linux-coming%20next-e8a33d?style=for-the-badge" alt="Linux: coming next" /></a>
+    <a href="https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0"><img src="https://img.shields.io/badge/Download-Linux-2ea44f?style=for-the-badge" alt="Download for Linux" /></a>
   </p>
   <p>
     <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2c6fb3?style=flat-square" alt="Windows 10 and 11" />
@@ -81,7 +81,27 @@ The person using the PC sees everything but cannot change it. You make changes f
 
 ### Linux
 
-Nettle for Linux is a background service, the `nettle` command and a desktop app. **Version 0.2.0 is not released yet and comes next.** Until then, you can build it from the [`linux-cli` branch](https://github.com/hasi98/nettle/tree/linux-cli/linux).
+Nettle for Linux is a background service, the `nettle` command and a desktop app. **Version 0.2 is new. Try it first on a computer you can reach in another way.**
+
+You need Linux 5.15 or newer, on 64-bit Intel/AMD or ARM. RHEL 9, Rocky Linux 9 and AlmaLinux 9 have an older kernel and do not work.
+
+On **Ubuntu 22.04, Debian 12 or newer**:
+
+1. Download `nettle-monitor_0.2.0_amd64.deb` (the service) and `nettle-monitor-gui_0.2.0_amd64.deb` (the desktop app) from the [Linux release](https://github.com/hasi98/nettle/releases/tag/linux-v0.2.0). For ARM, take the two files that end in `arm64.deb`.
+2. Install the service, then the app:
+   ```bash
+   sudo apt install ./nettle-monitor_0.2.0_*.deb
+   sudo apt install ./nettle-monitor-gui_0.2.0_*.deb
+   ```
+3. Allow yourself to use Nettle, then log out and in again:
+   ```bash
+   sudo usermod -aG nettle $USER
+   ```
+   Everyone in the group `nettle` can see the traffic of all users and block any app.
+
+**On a server**, install only the service. **On other distributions**, use the `.tar.gz` for the service and the AppImage for the app. The [Linux guide](https://github.com/hasi98/nettle/blob/master/linux/README.md#install) has the steps.
+
+The `nettle` command comes with the service:
 
 ```bash
 nettle top                       # who is using the network right now
@@ -90,7 +110,7 @@ nettle limit steam --down 2M     # at most 2 MB per second
 nettle ports --public            # what can other computers reach?
 ```
 
-It also works on servers without a desktop, and shows traffic by service, container and user. You need Linux 5.15 or newer, on 64-bit Intel/AMD or ARM, for example Ubuntu 22.04 or Debian 12. RHEL 9, Rocky Linux 9 and AlmaLinux 9 have an older kernel and do not work.
+It also shows traffic by service, container and user.
 
 ### Windows and Linux compared
 
@@ -151,7 +171,7 @@ No. Nettle uses parts of Windows and Linux that macOS does not have.
 
 ## Guides
 
-[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/linux-cli/linux/README.md)
+[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/master/linux/README.md)
 
 ## Help and contribute
 
