@@ -14,8 +14,9 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # fixed, so that a new Rust cannot break a release
         with:
+          toolchain: 1.93.1
           components: clippy
 
       - name: Cache Cargo workspace
