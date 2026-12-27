@@ -99,6 +99,11 @@ enum Request {
     Rules,
     Limit { app: String, down: Option<u64>, up: Option<u64>, off: bool, #[serde(default)] replace: bool },
     Limits,
+    ComputerLimit,
+    ComputerLimitSet { down: Option<u64>, up: Option<u64> },
+    AutoRules,
+    AutoRuleSave { rule: Value },
+    AutoRuleDelete { id: i64 },
     Panic,
     Lock,
     LockChallenge,
@@ -120,7 +125,7 @@ fn works_while_locked(request: &Request) -> bool {
         request,
         Status | Live | Recent | Flows | Feed { .. } | Ports | Metrics | Breakdown { .. } | Log { .. } | Alerts { .. }
             | AlertsRead { .. } | Plan | Devices | DeviceScan { .. } | Apps | Usage { .. } | History { .. }
-            | Connections { .. } | Rules | Limits | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
+            | Connections { .. } | Rules | Limits | ComputerLimit | AutoRules | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
             | LockRemove { .. } | LockSetPasscode { .. } | LockOn { .. } | LockGrant
     )
 }
@@ -344,6 +349,7 @@ pub fn metrics_text(state: &State) -> String {
     metrics::render(&state.live, &Gauges {
         blocked_apps,
         limited_apps,
+        active_auto_rules: state.rules.automatic_summary().1,
         uncounted_packets: state.recent.lock().unwrap().latest().dropped_events,
         unread_alerts: unread.unwrap_or(0),
         started_at: state.started_at,
@@ -369,6 +375,11 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
         Request::Rules => state.rules.list(),
         Request::Limit { app, down, up, off, replace } => state.rules.limit(&app, down, up, off, replace),
         Request::Limits => state.rules.limits(),
+        Request::ComputerLimit => Ok(state.rules.computer_limit()),
+        Request::ComputerLimitSet { down, up } => state.rules.set_computer_limit(down, up),
+        Request::AutoRules => Ok(state.rules.automatic_rules()),
+        Request::AutoRuleSave { rule } => state.rules.save_automatic_rule(rule),
+        Request::AutoRuleDelete { id } => state.rules.delete_automatic_rule(id),
         Request::Panic => state.rules.panic(),
         Request::Lock => lock_requests::status(state, asker),
         Request::LockChallenge => lock_requests::challenge(state),
@@ -406,6 +417,7 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
         Request::DeviceWatch { on, every_minutes } => state.devices.watch(on, every_minutes),
         Request::Status => {
             let (blocked, limited) = state.rules.counts();
+            let ((limit_down, limit_up), auto_rules) = state.rules.automatic_summary();
             let live = state.recent.lock().unwrap().latest();
             let db = open()?;
             let apps = db.read_apps_with_today_totals(now, tz).map_err(text)?;
@@ -418,6 +430,9 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
                 "up_bps": live.total_up_bps,
                 "blocked_apps": blocked,
                 "limited_apps": limited,
+                "computer_limit_down": limit_down,
+                "computer_limit_up": limit_up,
+                "active_auto_rules": auto_rules,
                 "uncounted_packets": live.dropped_events,
                 "reverse_dns": state.settings.reverse_dns,
                 "include_loopback": state.settings.include_loopback,
@@ -526,7 +541,7 @@ mod tests {
     }
 
     /// Every request, and whether everyone may send it while Nettle is locked.
-    const REQUESTS: [(&str, bool); 40] = [
+    const REQUESTS: [(&str, bool); 45] = [
         (r#"{"cmd":"status"}"#, true),
         (r#"{"cmd":"live"}"#, true),
         (r#"{"cmd":"recent"}"#, true),
@@ -539,6 +554,11 @@ mod tests {
         (r#"{"cmd":"rules"}"#, true),
         (r#"{"cmd":"limit","app":"curl","down":65536,"up":null,"off":false}"#, false),
         (r#"{"cmd":"limits"}"#, true),
+        (r#"{"cmd":"computer_limit"}"#, true),
+        (r#"{"cmd":"computer_limit_set","down":65536,"up":null}"#, false),
+        (r#"{"cmd":"auto_rules"}"#, true),
+        (r#"{"cmd":"auto_rule_save","rule":{"id":null}}"#, false),
+        (r#"{"cmd":"auto_rule_delete","id":1}"#, false),
         (r#"{"cmd":"panic"}"#, false),
         (r#"{"cmd":"flows"}"#, true),
         (r#"{"cmd":"feed","after":null}"#, true),

@@ -11,6 +11,7 @@ libbpf-rs = "0.25"
 libc = "0.2"
 nettle-core = { path = "../nettle-core" }
 nettle-lock = { path = "../nettle-lock" }
+nettle-rules = { path = "../nettle-rules" }
 rand = "0.8"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

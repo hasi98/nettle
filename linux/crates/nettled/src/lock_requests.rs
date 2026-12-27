@@ -144,6 +144,9 @@ enum Command {
     Block { app: String, directions: Vec<String>, seconds: Option<i64>, #[serde(default)] replace: bool },
     Unblock { app: String },
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool, #[serde(default)] replace: bool },
+    ComputerLimitSet { down: Option<u64>, up: Option<u64> },
+    AutoRuleSave { rule: Value },
+    AutoRuleDelete { id: i64 },
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -198,9 +201,28 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
             sent(if off { "delete" } else { "create" }, &format!("speed limit of {app}"));
             Ok(answer)
         }
+        Command::ComputerLimitSet { down, up } => {
+            let answer = state.rules.set_computer_limit(down, up)?;
+            let action = if down.or(up).is_some() { "create" } else { "delete" };
+            sent(action, "speed limit of the whole computer");
+            Ok(answer)
+        }
+        Command::AutoRuleSave { rule } => {
+            for app in rule["target"]["apps"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                check_app(state, app)?;
+            }
+            let answer = state.rules.save_automatic_rule(rule)?;
+            sent("create", &format!("automatic rule {}", answer["id"]));
+            Ok(answer)
+        }
+        Command::AutoRuleDelete { id } => {
+            let answer = state.rules.delete_automatic_rule(id)?;
+            sent("delete", &format!("automatic rule {id}"));
+            Ok(answer)
+        }
         Command::Panic => {
             let answer = state.rules.panic()?;
-            sent("panic", "remove every block and limit");
+            sent("panic", "turn off every block, limit and automatic rule");
             Ok(answer)
         }
         Command::LockPasscode { sealed } => {
@@ -239,6 +261,9 @@ mod tests {
             r#"{"cmd":"block","app":"/usr/bin/curl","directions":["in"],"seconds":null,"replace":true}"#,
             r#"{"cmd":"unblock","app":"/usr/bin/curl"}"#,
             r#"{"cmd":"limit","app":"/usr/bin/curl","down":65536,"up":null,"off":false}"#,
+            r#"{"cmd":"computer_limit_set","down":65536,"up":null}"#,
+            r#"{"cmd":"auto_rule_save","rule":{"id":null,"target":{"kind":"computer"}}}"#,
+            r#"{"cmd":"auto_rule_delete","id":1}"#,
             r#"{"cmd":"panic"}"#,
             r#"{"cmd":"lock_passcode","sealed":null}"#,
             r#"{"cmd":"lock_passcode","sealed":{"key":"00","data":"00"}}"#,
@@ -249,6 +274,7 @@ mod tests {
         for bad in [
             "", "x", r#"{"cmd":"plan_off"}"#, r#"{"cmd":"lock_on","owner":null}"#, r#"{"cmd":"signed"}"#,
             r#"{"cmd":"lock_open","passcode":null}"#, r#"{"cmd":"block","app":"/x"}"#,
+            r#"{"cmd":"auto_rules"}"#, r#"{"cmd":"auto_rule_save"}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

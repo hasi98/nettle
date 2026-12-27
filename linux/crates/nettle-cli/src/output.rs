@@ -39,6 +39,14 @@ pub fn status(v: &Value) -> String {
     if blocked + limited > 0 {
         out.push_str(&format!("\nBlocked apps: {blocked}, limited apps: {limited}\n"));
     }
+    if v["computer_limit_down"].is_number() || v["computer_limit_up"].is_number() {
+        let (down, up) = (limit_speed(&v["computer_limit_down"]), limit_speed(&v["computer_limit_up"]));
+        out.push_str(&format!("\nLimit of the whole computer: down {down}, up {up}\n"));
+    }
+    let rules = number(&v["active_auto_rules"]);
+    if rules > 0 {
+        out.push_str(&format!("\nActive automatic rules: {rules}. See them with: nettle auto\n"));
+    }
     let unread = number(&v["unread_alerts"]);
     if unread > 0 {
         out.push_str(&format!("\nUnread alerts: {unread}. See them with: nettle alerts --unread\n"));
@@ -634,7 +642,13 @@ pub fn blocked(v: &Value) -> String {
 }
 
 pub fn unblocked(v: &Value) -> String {
-    format!("Unblocked {} ({})\n", text(&v["app"]), text(&v["exe_path"]))
+    let mut out = format!("Unblocked {} ({})\n", text(&v["app"]), text(&v["exe_path"]));
+    let rule = &v["still_blocked_by"];
+    if rule.is_object() {
+        let id = text(&rule["id"]);
+        out.push_str(&format!("Automatic rule {id} still blocks it. Turn that off with: nettle auto off {id}\n"));
+    }
+    out
 }
 
 pub fn rules(v: &Value) -> String {
@@ -664,6 +678,125 @@ pub fn limited(v: &Value) -> String {
     format!("Limited {app} ({path}): down {}, up {}\n", limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]))
 }
 
+pub fn computer_limited(v: &Value) -> String {
+    let mut out = if v["download_bps"].is_null() && v["upload_bps"].is_null() {
+        "Removed the speed limit of the whole computer\n".to_string()
+    } else {
+        let (down, up) = (limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]));
+        format!("Limited the whole computer: down {down}, up {up}\n")
+    };
+    if v["source"] == "auto" {
+        let (down, up) = (limit_speed(&v["active_download_bps"]), limit_speed(&v["active_upload_bps"]));
+        out.push_str(&format!("An automatic rule is active too. Together: down {down}, up {up}\n"));
+    }
+    out.push_str(&warning(&v["error"]));
+    out
+}
+
+fn warning(error: &Value) -> String {
+    if error.is_string() { format!("\nWarning: {}\n", text(error)) } else { String::new() }
+}
+
+const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// Such as `Mon-Fri` or `Mon, Wed, Sat-Sun`.
+fn day_names(days: &Value) -> String {
+    let on = |day: usize| rows(days).iter().any(|d| d.as_u64() == Some(day as u64 + 1));
+    if (0..7).all(on) {
+        return "Every day".into();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut day = 0;
+    while day < 7 {
+        let end = (day..7).take_while(|d| on(*d)).last();
+        match end {
+            Some(end) if end > day => parts.push(format!("{}-{}", DAYS[day], DAYS[end])),
+            Some(_) => parts.push(DAYS[day].into()),
+            None => {}
+        }
+        day = end.unwrap_or(day) + 1;
+    }
+    parts.join(", ")
+}
+
+/// What a rule does, to what, and when.
+pub fn auto_rule_parts(rule: &Value) -> [String; 3] {
+    let then = &rule["then"];
+    let does = if then["kind"] == "block" {
+        "block".into()
+    } else {
+        let part = |name: &str, bps: &Value| (!bps.is_null()).then(|| format!("{name} {}", speed(bps)));
+        [part("down", &then["down"]), part("up", &then["up"])].into_iter().flatten().collect::<Vec<_>>().join(", ")
+    };
+    let target = if rule["target"]["kind"] == "computer" {
+        "whole computer".into()
+    } else {
+        rows(&rule["app_names"]).iter().map(text).collect::<Vec<_>>().join(", ")
+    };
+    let when = &rule["when"];
+    let when = if when["kind"] == "allowance" {
+        format!("after {} per {}", size(&when["bytes"]), text(&when["period"]))
+    } else if when["from"] == when["to"] {
+        day_names(&when["days"])
+    } else {
+        format!("{} {}-{}", day_names(&when["days"]), text(&when["from"]), text(&when["to"]))
+    };
+    [does, target, when]
+}
+
+fn auto_rule_state(rule: &Value) -> Cell {
+    let until = |start: &str| match rule["next_change"].is_i64() {
+        true => format!("{start} {}", date_time(&rule["next_change"])),
+        false => String::new(),
+    };
+    if rule["enabled"] == false {
+        Cell::from("off").color(Color::Dim)
+    } else if rule["error"].is_string() {
+        Cell::from("error").color(Color::Red)
+    } else if rule["active"] == true {
+        Cell::from(format!("active {}", until("until")).trim_end()).color(Color::Yellow)
+    } else if rule["used_bytes"].is_number() {
+        Cell::from(format!("{} used", size(&rule["used_bytes"])))
+    } else {
+        Cell::from(until("starts"))
+    }
+}
+
+pub fn auto_rules(v: &Value) -> String {
+    let list = rows(&v["rules"]);
+    let cells: Vec<_> = list
+        .iter()
+        .map(|rule| {
+            let [does, target, when] = auto_rule_parts(rule).map(Cell::from);
+            vec![text(&rule["id"]).into(), does, target, when, auto_rule_state(rule), text_or(&rule["name"], "").into()]
+        })
+        .collect();
+    let mut out = if cells.is_empty() {
+        "There are no automatic rules. See: nettle auto add --help\n".into()
+    } else {
+        table(&[">ID", "RULE", "~FOR", "WHEN", "NOW", "~NAME"], &cells)
+    };
+    for rule in list.iter().filter(|rule| rule["error"].is_string()) {
+        out.push_str(&format!("\nRule {}: {}\n", text(&rule["id"]), text(&rule["error"])));
+    }
+    out.push_str(&warning(&v["error"]));
+    out
+}
+
+pub fn auto_rule_saved(rule: &Value) -> String {
+    let [does, target, when] = auto_rule_parts(rule);
+    let state = match (rule["enabled"] == false, rule["active"] == true) {
+        (true, _) => "off",
+        (_, true) => "active now",
+        _ => "on",
+    };
+    format!("Rule {} is {state}: {does}, {target}, {when}\n{}", text(&rule["id"]), warning(&rule["error"]))
+}
+
+pub fn auto_rule_removed(_: &Value) -> String {
+    "Removed the rule\n".into()
+}
+
 pub fn limits(v: &Value) -> String {
     let list: Vec<_> = rows(&v["limits"])
         .iter()
@@ -678,14 +811,27 @@ pub fn limits(v: &Value) -> String {
     } else {
         table(&[">DOWN", ">UP", "~APP", "^PATH"], &list)
     };
-    if v["error"].is_string() {
-        out.push_str(&format!("\nWarning: {}\n", text(&v["error"])));
+    let computer = &v["computer"];
+    if computer["source"].is_string() {
+        let (down, up) = (limit_speed(&computer["active_download_bps"]), limit_speed(&computer["active_upload_bps"]));
+        out.push_str(&format!("\nWhole computer: down {down}, up {up}\n"));
     }
+    out.push_str(&warning(&v["error"]));
+    out.push_str(&warning(&computer["error"]));
     out
 }
 
 pub fn panic(v: &Value) -> String {
-    format!("Removed {} blocks and {} speed limits. Nothing is restricted now.\n", number(&v["blocks"]), number(&v["limits"]))
+    let mut out = format!("Removed {} blocks and {} speed limits. ", number(&v["blocks"]), number(&v["limits"]));
+    if v["computer_limit"] == true {
+        out.push_str("Removed the limit of the whole computer. ");
+    }
+    let rules = number(&v["auto_rules"]);
+    if rules > 0 {
+        out.push_str(&format!("Turned off {}. ", count(rules, "automatic rule", "automatic rules")));
+    }
+    out.push_str("Nothing is restricted now.\n");
+    out
 }
 
 #[cfg(test)]
@@ -809,6 +955,27 @@ mod tests {
         assert!(lock_for(&v, false).starts_with("The lock is open until"));
         assert_eq!(admins_warning(&[]), None);
         assert!(admins_warning(&["anna".into(), "ben".into()]).unwrap().ends_with(": anna, ben"));
+    }
+
+    #[test]
+    fn automatic_rules_are_told_in_words() {
+        let days = |days: &[u8]| day_names(&json!(days));
+        assert_eq!((days(&[1, 2, 3, 4, 5]).as_str(), days(&[1, 3, 6, 7]).as_str()), ("Mon-Fri", "Mon, Wed, Sat-Sun"));
+        assert_eq!(days(&[7, 6, 5, 4, 3, 2, 1]), "Every day");
+        let rule = json!({
+            "id": 2, "name": "Night\u{1b}", "enabled": true, "active": false, "app_names": ["steam", "discord"],
+            "target": { "kind": "apps", "apps": [] }, "then": { "kind": "limit", "down": 500_000, "up": null },
+            "when": { "kind": "allowance", "bytes": 5_000_000_000u64, "period": "month", "reset_day": 1 },
+            "used_bytes": 3_100_000_000u64, "next_change": null, "error": null,
+        });
+        let out = auto_rules(&json!({ "rules": [rule], "error": "Damaged" }));
+        for part in ["steam, discord", "after 5.00 GB per month", "3.10 GB used", "Night", "Warning: Damaged"] {
+            assert!(out.contains(part), "{part} in {out}");
+        }
+        assert!(!out.contains('\u{1b}'));
+        let limited = computer_limited(&json!({ "download_bps": 1_000_000, "source": "manual" }));
+        assert_eq!(limited, "Limited the whole computer: down 1.00 MB/s, up no limit\n");
+        assert!(panic(&json!({ "blocks": 0, "limits": 0, "auto_rules": 1 })).contains("Turned off 1 automatic rule. "));
     }
 
     #[test]

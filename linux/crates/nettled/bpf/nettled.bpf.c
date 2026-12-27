@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Counts traffic per executable and remote endpoint, enforces blocks and speed limits, and copies
-// DNS answers to the service. Packets are only dropped for executables listed in `rules`.
-// Traffic inside this computer is never dropped.
+// DNS answers to the service. Packets are only dropped for executables listed in `rules`, or for all
+// when the whole computer has a limit. Traffic inside this computer is never dropped.
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/in.h>
@@ -19,6 +19,8 @@
 #define NSEC 1000000000ULL
 #define MIN_BURST (128 * 1024ULL)
 #define LOOPBACK_IFINDEX 1
+// Acknowledgements, and the start of a connection. They keep a slow connection responsive.
+#define SMALL_PACKET 128
 
 // Who opened a connection. UNKNOWN on TCP means accepted by a listening socket.
 #define UNKNOWN 0
@@ -32,17 +34,30 @@ struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index
 struct kernfs_node { __u64 id; } __attribute__((preserve_access_index));
 struct cgroup { struct kernfs_node *kn; } __attribute__((preserve_access_index));
 struct css_set { struct cgroup *dfl_cgrp; } __attribute__((preserve_access_index));
-struct task_struct { struct mm_struct *mm; struct css_set *cgroups; } __attribute__((preserve_access_index));
+struct ns_common { unsigned int inum; } __attribute__((preserve_access_index));
+struct net { struct ns_common ns; } __attribute__((preserve_access_index));
+struct nsproxy { struct net *net_ns; } __attribute__((preserve_access_index));
+struct task_struct {
+	struct mm_struct *mm; struct css_set *cgroups; struct nsproxy *nsproxy;
+} __attribute__((preserve_access_index));
 struct sock;
 struct socket { struct sock *sk; } __attribute__((preserve_access_index));
 
 // The generation tells a new file apart from a deleted one whose inode number was reused.
 struct app { __u64 ino; __u32 dev; __u32 gen; };
-// The control group tells services and containers apart.
-struct owner { struct app app; __u32 opened; __u32 uid; __u64 cgroup; __u32 pid; __u32 pad; };
+// The control group tells services and containers apart. `netns` is the network the socket was
+// opened in.
+struct owner { struct app app; __u32 opened; __u32 uid; __u64 cgroup; __u32 pid; __u32 netns; };
 // Rates are bytes per second; 0 means unlimited. Executables with the same bucket share a limit.
-struct rule { __u64 rx_rate, tx_rate; __u32 bucket; __u16 block_in, block_out; };
+// `exempt` keeps an executable out of the limit of the whole computer.
+struct rule {
+	__u64 rx_rate, tx_rate; __u32 rx_bucket, tx_bucket;
+	__u8 block_in, block_out, exempt, pad[5];
+};
 struct bucket { struct bpf_spin_lock lock; __u32 pad; __u64 due; };
+// The limit of the whole computer. `netns` is the network of the host.
+struct computer { __u64 rx_rate, tx_rate; __u32 netns; __u32 pad; };
+struct computer_bucket { struct bpf_spin_lock lock; __u32 pad; __u64 due, reserve; };
 // `port` is the one that says what the connection is for: the other computer's when this one
 // connected, and this computer's when it was contacted.
 struct flow {
@@ -52,6 +67,11 @@ struct flow {
 struct bytes { __u64 rx, tx; };
 struct app_event { struct app app; __u32 pid; char comm[16]; __u32 pad; };
 struct dns_event { __u32 len; __u8 data[DNS_MAX]; };
+
+// The service writes these byte by byte, in enforce.rs and capture.rs.
+_Static_assert(sizeof(struct owner) == 40, "struct owner");
+_Static_assert(sizeof(struct rule) == 32, "struct rule");
+_Static_assert(sizeof(struct computer) == 24, "struct computer");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
@@ -82,6 +102,29 @@ struct {
 	__type(key, __u64);
 	__type(value, struct bucket);
 } buckets SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct computer);
+} computer SEC(".maps");
+
+// 0 is for downloads, 1 for uploads.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 2);
+	__type(key, __u32);
+	__type(value, struct computer_bucket);
+} computer_buckets SEC(".maps");
+
+// Interfaces of the host whose packets a VPN program sends on in packets of its own.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 256);
+	__type(key, __u32);
+	__type(value, __u8);
+} tunnels SEC(".maps");
 
 // Executables already announced to the service.
 struct {
@@ -143,6 +186,9 @@ static __always_inline void set_owner(struct owner *owner, struct app *app)
 	owner->uid = bpf_get_current_uid_gid();
 	owner->pid = bpf_get_current_pid_tgid() >> 32;
 	owner->cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp, kn, id);
+	// A socket stays in its network, whoever uses it later.
+	if (!owner->netns)
+		owner->netns = BPF_CORE_READ(task, nsproxy, net_ns, ns.inum);
 }
 
 SEC("cgroup/sock_create")
@@ -228,27 +274,35 @@ static __always_inline void copy_dns(struct __sk_buff *skb, __u32 offset)
 	bpf_ringbuf_submit(event, 0);
 }
 
-// A bucket is a clock that runs ahead by the time each packet costs at the allowed rate. Falling
-// half a second behind lets TCP catch up after it backs off, so the average reaches the limit.
-static __always_inline int over_limit(__u32 bucket, int egress, __u64 len, __u64 rate)
+static __always_inline struct bucket *find_bucket(__u32 number, int egress)
 {
-	__u64 key = (__u64)bucket * 2 + (egress ? 1 : 0);
-	__u64 now = bpf_ktime_get_ns(), burst = rate / 2, cost, slack, floor, next;
-	struct bucket fresh = {}, *b;
-	int over;
+	__u64 key = (__u64)number * 2 + (egress ? 1 : 0);
+	struct bucket fresh = {}, *b = bpf_map_lookup_elem(&buckets, &key);
+
+	if (b)
+		return b;
+	bpf_map_update_elem(&buckets, &key, &fresh, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&buckets, &key);
+}
+
+// How far a bucket may fall behind, in nanoseconds: the time of half a second of data, or longer
+// at low rates.
+static __always_inline __u64 slack_of(__u64 rate)
+{
+	__u64 burst = rate / 2;
 
 	if (burst < MIN_BURST)
 		burst = MIN_BURST;
-	cost = len * NSEC / rate;
-	slack = burst * NSEC / rate;
-	floor = now > slack ? now - slack : 0;
-	b = bpf_map_lookup_elem(&buckets, &key);
-	if (!b) {
-		bpf_map_update_elem(&buckets, &key, &fresh, BPF_NOEXIST);
-		b = bpf_map_lookup_elem(&buckets, &key);
-		if (!b)
-			return 0;
-	}
+	return burst * NSEC / rate;
+}
+
+// A bucket is a clock that runs ahead by the time each packet costs at the allowed rate. Falling
+// half a second behind lets TCP catch up after it backs off, so the average reaches the limit.
+static __always_inline int over_limit(struct bucket *b, __u64 cost, __u64 slack)
+{
+	__u64 now = bpf_ktime_get_ns(), floor = now > slack ? now - slack : 0, next;
+	int over;
+
 	bpf_spin_lock(&b->lock);
 	next = (b->due > floor ? b->due : floor) + cost;
 	over = next > now;
@@ -258,13 +312,93 @@ static __always_inline int over_limit(__u32 bucket, int egress, __u64 len, __u64
 	return over;
 }
 
+// For a packet that was dropped after all.
+static __always_inline void give_back(struct bucket *b, __u64 cost)
+{
+	bpf_spin_lock(&b->lock);
+	if (b->due > cost)
+		b->due -= cost;
+	bpf_spin_unlock(&b->lock);
+}
+
+// Small packets always pass and are charged, so they can put the bucket into debt. When they alone
+// need more than the limit, as the acknowledgements of a fast download can, larger packets would
+// never pass again. `reserve` lets those have a quarter of the rate. They are charged in full, so
+// the total stays at the limit whenever that is possible.
+static __always_inline int over_computer_limit(struct __sk_buff *skb, struct owner *owner, int egress)
+{
+	__u32 zero = 0, direction = egress ? 1 : 0, ifindex = skb->ifindex, len = skb->len;
+	__u64 rate, cost, slack, now, floor, next, reserve;
+	struct computer *limit = bpf_map_lookup_elem(&computer, &zero);
+	struct computer_bucket *b;
+	int over;
+
+	if (!limit)
+		return 0;
+	rate = egress ? limit->tx_rate : limit->rx_rate;
+	if (!rate)
+		return 0;
+	// The number of an interface only means something in its own network.
+	if (owner->netns == limit->netns && bpf_map_lookup_elem(&tunnels, &ifindex))
+		return 0;
+	b = bpf_map_lookup_elem(&computer_buckets, &direction);
+	if (!b)
+		return 0;
+	cost = len * NSEC / rate;
+	slack = slack_of(rate);
+	now = bpf_ktime_get_ns();
+	floor = now > slack ? now - slack : 0;
+	bpf_spin_lock(&b->lock);
+	next = (b->due > floor ? b->due : floor) + cost;
+	over = 0;
+	if (next > now && len > SMALL_PACKET) {
+		reserve = (b->reserve > floor ? b->reserve : floor) + cost * 4;
+		over = reserve > now;
+		if (!over)
+			b->reserve = reserve;
+	}
+	if (!over)
+		b->due = next < now + slack ? next : now + slack;
+	bpf_spin_unlock(&b->lock);
+	return over;
+}
+
+// The local network, as in `is_local_or_lan_ip` of the service.
+static __always_inline int is_local(struct flow *flow)
+{
+	__u32 a[4], ip;
+
+	__builtin_memcpy(a, flow->remote, sizeof(a));
+	ip = bpf_ntohl(a[0]);
+	if (flow->family == 6) {
+		if ((ip >> 24) == 0xff || (ip & 0xfe000000) == 0xfc000000 || (ip & 0xffc00000) == 0xfe800000)
+			return 1;
+		if (a[0] || a[1])
+			return 0;
+		ip = bpf_ntohl(a[3]);
+		if (!a[2])
+			return ip <= 1;
+		if (a[2] != bpf_htonl(0xffff))
+			return 0;
+	}
+	return (ip >> 24) == 10 || (ip >> 24) == 127 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8 ||
+	       (ip >> 16) == 0xa9fe || (ip >> 28) == 0xe || ip == 0xffffffff || !ip;
+}
+
+static __always_inline int is_dhcp(__u16 port)
+{
+	return port == 67 || port == 68 || port == 546 || port == 547;
+}
+
 // Returns the program's verdict: 1 allows, 0 drops, 2 drops and tells TCP to slow down.
+// `internet` is true for packets that the limit of the whole computer is about.
 static __always_inline int allowed(struct __sk_buff *skb, __u32 state, struct owner *owner,
-				   int egress, int tcp)
+				   int egress, int tcp, int internet)
 {
 	int incoming = owner->opened == INCOMING;
+	struct bucket *bucket = 0;
+	__u64 rate, cost = 0;
 	struct rule *rule;
-	__u64 rate;
 
 	if (owner->opened == UNKNOWN) {
 		if (tcp && !(egress && state == BPF_TCP_SYN_SENT))
@@ -280,8 +414,20 @@ static __always_inline int allowed(struct __sk_buff *skb, __u32 state, struct ow
 			if (incoming ? rule->block_in : rule->block_out)
 				return 0;
 			rate = egress ? rule->tx_rate : rule->rx_rate;
-			if (rate && over_limit(rule->bucket, egress, skb->len, rate))
-				return egress ? 2 : 0;
+			if (rate) {
+				cost = skb->len * NSEC / rate;
+				bucket = find_bucket(egress ? rule->tx_bucket : rule->rx_bucket, egress);
+				if (bucket && over_limit(bucket, cost, slack_of(rate)))
+					return egress ? 2 : 0;
+			}
+			if (rule->exempt)
+				internet = 0;
+		}
+		if (internet && over_computer_limit(skb, owner, egress)) {
+			// Otherwise an app near its own limit pays for packets that never arrive.
+			if (bucket)
+				give_back(bucket, cost);
+			return egress ? 2 : 0;
 		}
 	}
 	// UDP has no connections: the first packet that gets through decides.
@@ -333,7 +479,7 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	struct owner *owner;
 	__u32 zero = 0, offset;
 	__u16 ports[2] = {}, local, remote;
-	int first_fragment = 1, verdict;
+	int first_fragment = 1, internet, verdict;
 	__u64 *missed;
 
 	if (!sk)
@@ -380,7 +526,9 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	if (!egress && flow.proto == IPPROTO_UDP && remote == 53)
 		copy_dns(skb, offset + 8);
 
-	verdict = allowed(skb, sk->state, owner, egress, flow.proto == IPPROTO_TCP);
+	internet = !is_local(&flow) && local != 53 && remote != 53 &&
+		   !(flow.proto == IPPROTO_UDP && is_dhcp(local) && is_dhcp(remote));
+	verdict = allowed(skb, sk->state, owner, egress, flow.proto == IPPROTO_TCP, internet);
 	if (verdict != 1)
 		return verdict;
 	flow.incoming = owner->opened != OUTGOING;

@@ -19,6 +19,7 @@ const MAX_CLIENTS: usize = 8;
 pub struct Gauges {
     pub blocked_apps: usize,
     pub limited_apps: usize,
+    pub active_auto_rules: usize,
     pub uncounted_packets: u64,
     pub unread_alerts: usize,
     /// Unix time.
@@ -76,6 +77,13 @@ pub fn render(live: &Live, gauges: &Gauges) -> String {
     for (name, kind, help, labels, value) in [
         ("nettle_blocked_apps", "gauge", "Apps with a block.", String::new(), gauges.blocked_apps.to_string()),
         ("nettle_limited_apps", "gauge", "Apps with a speed limit.", String::new(), gauges.limited_apps.to_string()),
+        (
+            "nettle_active_auto_rules",
+            "gauge",
+            "Automatic rules that are in effect now.",
+            String::new(),
+            gauges.active_auto_rules.to_string(),
+        ),
         (
             "nettle_uncounted_packets_total",
             "counter",
@@ -200,14 +208,21 @@ mod tests {
     fn text_follows_the_format() {
         let live = Live::new();
         traffic(&live, "we\"b\\\n", 42);
-        let gauges =
-            Gauges { blocked_apps: 1, limited_apps: 2, uncounted_packets: 3, unread_alerts: 4, started_at: 1000 };
+        let gauges = Gauges {
+            blocked_apps: 1,
+            limited_apps: 2,
+            active_auto_rules: 5,
+            uncounted_packets: 3,
+            unread_alerts: 4,
+            started_at: 1000,
+        };
         let text = render(&live, &gauges);
         assert!(text.contains(
             "# TYPE nettle_app_receive_bytes_total counter\n\
              nettle_app_receive_bytes_total{app=\"we\\\"b\\\\\\n\",path=\"/bin/we\\\"b\\\\\\n\"} 42\n"
         ));
         assert!(text.contains("\nnettle_uncounted_packets_total 3\n"));
+        assert!(text.contains("\nnettle_active_auto_rules 5\n"));
         assert!(text.contains("\nnettle_start_time_seconds 1000\n"));
         assert!(text.ends_with("\"} 1\n"));
         for line in text.lines() {

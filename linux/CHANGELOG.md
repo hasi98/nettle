@@ -1,6 +1,22 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog of Nettle for Linux
 
+## [0.3.0] - unreleased
+
+### Added
+- `nettle limit --computer`: one speed limit for the whole computer. The local network, DNS, DHCP and the SSH server are not slowed.
+- `nettle auto`: rules that block or limit apps, or limit the whole computer, by time or when an amount of data is used up.
+- A `data-plan` alert when the data of a rule is used up.
+- `nettle status` and `nettle report` show the limit of the computer and the active rules, and `nettle metrics` has `nettle_active_auto_rules`.
+- Another PC that manages the lock can set all of this too.
+
+### Changed
+- `nettle panic` also removes the limit of the whole computer, and turns automatic rules off. It does not delete them.
+- `nettle unblock` says when an automatic rule still blocks the app.
+
+### Fixed
+- A new time zone is used at once. Before, the service kept the one it started with until a restart.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

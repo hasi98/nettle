@@ -1,6 +1,6 @@
 # Nettle for Linux
 
-Nettle shows which program, service, container or user is using the network, with whom it talks, and how much data it moved, live and for the past year. It can also block an app, limit its speed, and warn about things that are new or unusual.
+Nettle shows which program, service, container or user is using the network, with whom it talks, and how much data it moved, live and for the past year. It can also block an app, limit its speed or that of the whole computer, do so by time or by amount of data, and warn about things that are new or unusual.
 
 It has two parts: `nettled`, a systemd service that counts traffic inside the kernel with eBPF, and `nettle`, the command that shows the results. Everything stays on the computer. There is no account and no cloud.
 
@@ -133,7 +133,7 @@ nettle usage firefox --by host --days 7
 | 7 days | Traffic per minute |
 | 30 days | Hosts, countries, networks and ports |
 | 90 days | Alerts |
-| 180 days | Changes to blocks, limits and the lock |
+| 180 days | Changes to blocks, limits, automatic rules and the lock |
 | 1 year | Traffic per hour, and per service and user |
 | Always | Daily totals per app |
 
@@ -146,16 +146,48 @@ nettle limit steam --down 2M --up 512K  # bytes per second; --off removes it
 nettle rules
 nettle limits
 nettle log                              # what was changed
-nettle panic                            # remove every block and limit
+nettle panic                            # remove every block and limit, turn off automatic rules
 ```
 
 APP is a path, a name, or part of a name. If it fits several programs, nothing happens and Nettle lists their paths. This is normal for `apt`, which downloads with several small programs, and for a program that is installed twice. Blocks and limits return after a restart. They end when the service stops, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited. SSH, systemd and network managers are refused, so you cannot lock yourself out that way.
 
 A rule applies to a program file. Blocking `python3` blocks every Python script. Use a normal firewall for rules about ports and addresses; Nettle does not replace one.
 
+### The whole computer
+
+```bash
+nettle limit --computer --down 2M --up 500K
+nettle limit --computer --off
+```
+
+All apps share this limit, also those in containers. A limit of one app works inside it.
+
+- The local network, DNS and DHCP are never slowed, and neither is traffic inside the computer.
+- The SSH server is not slowed, so that you can always reach the computer. This includes `scp` and `sftp` to it.
+- Packets of up to 128 bytes, such as acknowledgements, always pass. They count, but with a low limit and a very fast transfer in the other direction the total can go above the limit.
+- Through a VPN, traffic counts once.
+
+## Automatic rules
+
+A rule blocks or limits by time, or when an amount of data is used up.
+
+```bash
+nettle auto                             # list them
+nettle auto add block steam --days mon-fri --from 22:00 --to 07:00
+nettle auto add limit firefox --down 500K --after 5G --per month
+nettle auto add limit --computer --down 1M --after 100G --per month --reset-day 15
+nettle auto off 2                       # or on, rm
+```
+
+- When `--to` is earlier than `--from`, the rule ends on the next day. Without times it lasts all day, without `--days` it applies every day.
+- Data is download and upload together, for all apps of the rule, without the local network. When it is used up you get one alert, and the rule stays active until the next period.
+- Rules work together with your own blocks and limits, and never change them. The strictest one applies.
+- Changes of the clock and the time zone are noticed within a few seconds. Someone who may change them can shift a schedule.
+- `nettle panic` turns all rules off and keeps them, so `nettle auto on` brings them back.
+
 ## Lock
 
-With the lock on, members of the `nettle` group can still look at everything, but blocks, limits and settings can only be changed with permission. This is useful for a child's computer, or one that several people share.
+With the lock on, members of the `nettle` group can still look at everything, but blocks, limits, automatic rules and settings can only be changed with permission. Automatic rules keep working. This is useful for a child's computer, or one that several people share.
 
 ```bash
 sudo nettle lock on --passcode          # asks for a passcode that opens the lock
@@ -194,7 +226,7 @@ nettle alerts --disable spike           # --enable
 | `new-app` | a program used the network for the first time |
 | `new-hosts` | an app contacted hosts it never contacted before |
 | `spike` | an app moved much more than it usually does |
-| `data-plan` | 75, 90 or 100 percent of the data plan is used |
+| `data-plan` | 75, 90 or 100 percent of the data plan is used, or all data of an automatic rule |
 | `new-device` | an unknown device joined the network |
 
 Nettle learns first: apps from the first hour are not reported, and `new-hosts` needs a week of history. It looks for alerts every 30 seconds.
@@ -240,7 +272,7 @@ nettle usage --by day --days 30 --csv > month.csv
 
 ## Prometheus
 
-`nettle metrics` prints counters per app and per service, uncounted packets, blocks, limits and unread alerts.
+`nettle metrics` prints counters per app and per service, uncounted packets, blocks, limits, active automatic rules and unread alerts.
 
 **Let Prometheus fetch them.** Set `"metrics_listen": "127.0.0.1:9477"` in the settings below, restart the service, and add:
 
@@ -318,6 +350,8 @@ Nettle never reads what is inside connections, except DNS answers, which it need
 - Some kernels cannot tell who accepts a connection, or cannot show Multipath TCP. The service then says so in `journalctl -u nettled`.
 - Programs that use encrypted DNS hide host names. Nettle then uses reverse DNS, which is less exact.
 - Download limits drop packets that already arrived, so they are less exact than upload limits.
+- Limits hold on average. A short burst can be faster, and not every packet is slowed.
+- With rootless containers, traffic can count twice towards the limit of the whole computer, because a program of the host passes it on. The encrypted packets of IPsec are not counted.
 - The Windows app has a map, firewall presets with the DISA STIG check, and app icons. These commands do not.
 
 ## Problems
@@ -354,6 +388,7 @@ This folder is a Cargo workspace of its own, with its own copy of the shared cod
 | --- | --- |
 | `crates/nettle-core` | Storage, alerts, data plan, DNS and GeoIP, app identity |
 | `crates/nettle-lock` | What a locked computer and the PC that manages it agree on |
+| `crates/nettle-rules` | When an automatic rule applies, and which limit wins |
 | `crates/nettled` | The service and its kernel programs |
 | `crates/nettle-cli` | The `nettle` command |
 | `gui` | The desktop app, a separate package |

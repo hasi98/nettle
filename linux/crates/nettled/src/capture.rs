@@ -20,7 +20,7 @@ use nettle_core::capture::{CaptureEvent, Direction, Protocol};
 use nettle_core::dns::DnsAnswerEvent;
 
 use crate::dns_packet;
-use crate::enforce::{key_of, AppKey, Enforcer, APP_LEN};
+use crate::enforce::{key_of, network_of, AppKey, Enforcer, KernelMaps, APP_LEN, OWNER_LEN};
 
 const PROGRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nettled.bpf.o"));
 const DRAIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -263,14 +263,15 @@ fn tag_existing_sockets(owners: &MapHandle, apps: &Apps, enforcer: &Enforcer) ->
         apps.0.lock().unwrap().set(key, path, name);
         let uid = std::fs::metadata(format!("/proc/{pid}")).map_or(0, |m| m.uid());
         let cgroup = crate::who::cgroup_of(pid).map_or(0, |(id, _)| id);
-        found.extend(sockets.into_iter().map(|socket| ((key, uid, cgroup, pid), socket)));
+        let network = network_of(pid);
+        found.extend(sockets.into_iter().map(|socket| ((key, uid, cgroup, pid, network), socket)));
     }
 
     // A connection on a port that something listens on was accepted, not opened.
     let listening = |s: &OwnedFd| socket_option(s, libc::SO_ACCEPTCONN) == Some(1);
     let ports: HashSet<u16> = found.iter().filter(|(_, s)| listening(s)).filter_map(|(_, s)| local_port(s)).collect();
     let mut tagged = 0;
-    for ((key, uid, cgroup, pid), socket) in &found {
+    for ((key, uid, cgroup, pid, network), socket) in &found {
         let tcp = socket_option(socket, libc::SO_TYPE) == Some(libc::SOCK_STREAM);
         let undecided = if tcp { listening(socket) || local_port(socket) == Some(0) } else { !connected(socket) };
         let opened = if undecided {
@@ -284,12 +285,13 @@ fn tag_existing_sockets(owners: &MapHandle, apps: &Apps, enforcer: &Enforcer) ->
             OUTGOING
         };
         // `struct owner` in bpf/nettled.bpf.c.
-        let mut value = [0u8; 40];
+        let mut value = [0u8; OWNER_LEN];
         value[..APP_LEN].copy_from_slice(key);
         value[APP_LEN..20].copy_from_slice(&u32::to_ne_bytes(opened));
         value[20..24].copy_from_slice(&uid.to_ne_bytes());
         value[24..32].copy_from_slice(&cgroup.to_ne_bytes());
         value[32..36].copy_from_slice(&pid.to_ne_bytes());
+        value[36..].copy_from_slice(&network.to_ne_bytes());
         // Sockets tagged by the kernel since attaching keep their tag.
         let fd = socket.as_raw_fd().to_ne_bytes();
         tagged += usize::from(owners.update(&fd, &value, MapFlags::NO_EXIST).is_ok());
@@ -403,7 +405,7 @@ fn run(
         .map_err(text("Cannot read DNS events"))?;
     let ring = builder.build().map_err(text("Cannot create the event reader"))?;
 
-    enforcer.connect(map("rules")?)?;
+    enforcer.connect(KernelMaps { rules: map("rules")?, computer: map("computer")?, tunnels: map("tunnels")? })?;
     // The kernel detaches the programs when these close, including after a crash.
     let mut links: Vec<Link> = Vec::new();
     for program in object.progs_mut() {

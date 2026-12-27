@@ -42,6 +42,7 @@ use crate::{alerts, metrics};
 const PENDING_NAME_TTL_SECS: i64 = 10;
 /// How often to end timed blocks and notice programs that were replaced on disk.
 const RULE_INTERVAL: Duration = Duration::from_secs(2);
+const AUTOMATIC_INTERVAL: Duration = Duration::from_secs(5);
 const ALERT_INTERVAL: Duration = Duration::from_secs(30);
 /// How soon to try again when the country data could not be downloaded.
 const DOWNLOAD_RETRY: Duration = Duration::from_secs(6 * 3600);
@@ -98,12 +99,16 @@ impl Recorder {
     fn record(&mut self, flows: &[Flow], now: i64, seconds: f64, lost: u64) -> LiveTick {
         let tz = local_tz_offset_secs();
         let mut rates: HashMap<String, AppRate> = HashMap::new();
+        let mut internet: HashMap<String, u64> = HashMap::new();
         for event in flows.iter().flat_map(|flow| flow.events(now)) {
             let domain = event
                 .remote_addr
                 .and_then(|ip| self.dns.lookup(ip, event.timestamp))
                 .map(|entry| (entry.domain.as_str(), "dns-query"));
             let (exe_path, name) = self.batcher.record_with_dns(&event, tz, domain);
+            if event.remote_addr.is_some_and(|ip| !is_non_routable_ip(ip.to_canonical())) {
+                *internet.entry(exe_path.clone()).or_default() += event.bytes;
+            }
             let rate = rates.entry(exe_path.clone()).or_insert(AppRate { exe_path, name, down_bps: 0, up_bps: 0 });
             match event.direction {
                 Direction::Download => rate.down_bps += event.bytes,
@@ -114,6 +119,9 @@ impl Recorder {
             let mut unsaved = self.unsaved_usage.lock().unwrap_or_else(|e| e.into_inner());
             for app in rates.values() {
                 unsaved.add(&app.exe_path, &app.name, now, app.down_bps, app.up_bps);
+            }
+            for (exe_path, bytes) in &internet {
+                unsaved.internet.add(exe_path, *bytes);
             }
         }
         let (dns, rdns, geoip) = (&self.dns, &self.rdns, &self.geoip);
@@ -279,7 +287,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     // Rules are ready before monitoring starts, so a blocked app gets no head start.
     let enforcer = Arc::new(Enforcer::default());
     let limits_path = nettle_core::paths::data_dir().join("speed-limits.json");
-    let rules = Rules::load(&db_path, limits_path, Arc::clone(&enforcer))?;
+    let automatic_path = nettle_core::paths::data_dir().join("auto-rules.json");
+    let rules =
+        Rules::load(&db_path, limits_path, automatic_path, Arc::clone(&enforcer), Arc::clone(&unsaved_usage))?;
 
     let metrics_listener = match settings.metrics_listen {
         Some(address) => Some(TcpListener::bind(address).map_err(|e| format!("Cannot answer metrics on {address}: {e}"))?),
@@ -329,7 +339,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let flush_every = Duration::from_secs(recorder.config.flush_interval_secs);
     let maintain_every = Duration::from_secs(recorder.config.maintenance_interval_secs);
     let started = Instant::now();
-    let (mut last_flush, mut last_maintenance, mut last_rules, mut last_alerts) = (started, started, started, started);
+    let (mut last_flush, mut last_maintenance, mut last_alerts) = (started, started, started);
+    let (mut last_rules, mut last_automatic) = (started, started);
     loop {
         match capture.messages.recv_timeout(Duration::from_secs(1)) {
             Ok(Message::Dns(answer)) => {
@@ -348,6 +359,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
                 tracing::error!(%error, "Could not update rules");
             }
             state.devices.tick();
+        }
+        if last_automatic.elapsed() >= AUTOMATIC_INTERVAL {
+            last_automatic = Instant::now();
+            state.rules.evaluate();
         }
         if last_flush.elapsed() >= flush_every {
             last_flush = Instant::now();

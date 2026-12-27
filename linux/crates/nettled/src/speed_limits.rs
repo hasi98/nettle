@@ -52,7 +52,7 @@ pub struct SpeedManager {
     state: Mutex<State>,
 }
 
-fn validate_rate(rate: Option<u64>) -> bool {
+pub(crate) fn validate_rate(rate: Option<u64>) -> bool {
     rate.is_none_or(|r| (MIN_RATE..=MAX_RATE).contains(&r))
 }
 
@@ -73,7 +73,7 @@ fn start(enforcer: &Arc<Enforcer>, rules: &BTreeMap<i64, (SpeedLimit, String)>) 
         .values()
         .map(|(r, path)| EngineRule {
             exe_path: path.clone(),
-            group_id: r.group_id,
+            owner: r.group_id.unwrap_or(r.app_id),
             upload_bps: r.upload_bps,
             download_bps: r.download_bps,
         })

@@ -12,6 +12,8 @@ use nettle_core::storage::{
 };
 use serde_json::{json, Value};
 
+use crate::allowance::Internet;
+
 const DAY: i64 = 86_400;
 /// Makes an answer of about 2 MB. Nettle on another computer refuses more than 4 MB.
 const MAX_POINTS: usize = 50_000;
@@ -36,16 +38,20 @@ impl App {
     }
 }
 
-/// Traffic that was counted but is not in the database yet, by path.
+/// Traffic that was counted but is not in the database yet.
 #[derive(Default)]
-pub struct Unsaved(HashMap<String, App>);
+pub struct Unsaved {
+    /// By path.
+    apps: HashMap<String, App>,
+    pub internet: Internet,
+}
 
 impl Unsaved {
     pub fn add(&mut self, exe_path: &str, name: &str, ts: i64, down: u64, up: u64) {
-        if !self.0.contains_key(exe_path) {
-            self.0.insert(exe_path.into(), App { name: name.into(), points: Points::new() });
+        if !self.apps.contains_key(exe_path) {
+            self.apps.insert(exe_path.into(), App { name: name.into(), points: Points::new() });
         }
-        if let Some(app) = self.0.get_mut(exe_path) {
+        if let Some(app) = self.apps.get_mut(exe_path) {
             app.add(ts - ts.rem_euclid(60), down, up);
         }
     }
@@ -53,7 +59,7 @@ impl Unsaved {
     /// Keep the lock from before the batch is written until after this, so that nobody counts it twice.
     pub fn saved(&mut self, batch: &FlushBatch) {
         for ((exe_path, minute), (down, up)) in &batch.usage_1m {
-            let Some(app) = self.0.get_mut(exe_path) else { continue };
+            let Some(app) = self.apps.get_mut(exe_path) else { continue };
             if let Some(point) = app.points.get_mut(minute) {
                 *point = (point.0.saturating_sub(*down), point.1.saturating_sub(*up));
                 if *point == (0, 0) {
@@ -61,9 +67,10 @@ impl Unsaved {
                 }
             }
             if app.points.is_empty() {
-                self.0.remove(exe_path);
+                self.apps.remove(exe_path);
             }
         }
+        self.internet.saved(batch);
     }
 }
 
@@ -141,7 +148,7 @@ pub fn read(db: &Database, unsaved: &Mutex<Unsaved>, query: &Query, now: i64, tz
         transaction = db.connection().unchecked_transaction().map_err(text)?;
         // A transaction sees the database as it was at its first question.
         transaction.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)).map_err(text)?;
-        unsaved.0.clone()
+        unsaved.apps.clone()
     };
 
     let mut app_id = None;
@@ -299,10 +306,10 @@ mod tests {
         // The batch was taken before the last traffic arrived.
         new.add("/bin/a", "a", 70, 5, 0);
         new.saved(&batch(&[("/bin/a", 60, 100), ("/bin/b", 60, 3)]));
-        assert_eq!(new.0.len(), 1);
-        assert_eq!(new.0["/bin/a"].points, Points::from([(60, (5, 0)), (120, (10, 0))]));
+        assert_eq!(new.apps.len(), 1);
+        assert_eq!(new.apps["/bin/a"].points, Points::from([(60, (5, 0)), (120, (10, 0))]));
         new.saved(&batch(&[("/bin/never", 60, 1)]));
-        assert_eq!(new.0.len(), 1);
+        assert_eq!(new.apps.len(), 1);
     }
 
     #[test]

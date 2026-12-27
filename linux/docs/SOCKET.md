@@ -8,7 +8,7 @@ Answers may gain fields at any time. Clients ignore fields they do not know. Not
 
 | Request | Answer |
 | --- | --- |
-| `status` | `version, uptime_secs, today_bytes_down, today_bytes_up, down_bps, up_bps, blocked_apps, limited_apps, uncounted_packets, reverse_dns, include_loopback, geoip_auto_download, geoip_date` (null without country data)`, unread_alerts, database_bytes, metrics_listen` (null when off) |
+| `status` | `version, uptime_secs, today_bytes_down, today_bytes_up, down_bps, up_bps, blocked_apps, limited_apps, uncounted_packets, reverse_dns, include_loopback, geoip_auto_download, geoip_date` (null without country data)`, unread_alerts, database_bytes, metrics_listen` (null when off)`, computer_limit_down, computer_limit_up` (what applies now, null when unlimited)`, active_auto_rules` |
 | `live` | `ts, total_down_bps, total_up_bps, dropped_events, apps: [{exe_path, name, down_bps, up_bps}]` |
 | `recent` | `ticks: [LIVE]`, oldest first. LIVE is the `live` answer: one per second for the last 300 seconds, also those without traffic |
 | `flows` | `ts, total_down_bps, total_up_bps, truncated, flows: [FLOW + down_bps, up_bps]`: everything that moved data in the last second, busiest first, at most 2000 |
@@ -50,11 +50,11 @@ View-only connections refuse these. While Nettle is [locked](#lock), they need r
 | Request | Answer |
 | --- | --- |
 | `block`, `app`, `directions`, `seconds` or null | `app, exe_path, expires_at` |
-| `unblock`, `app` | `app, exe_path` |
+| `unblock`, `app` | `app, exe_path, still_blocked_by`: `{id, name}` of an active automatic rule that also blocks the app, otherwise null. An error when only such a rule blocks it |
 | `rules` (not a change) | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` |
 | `limit`, `app`, `down`, `up`, `off` | `app, exe_path, download_bps, upload_bps` |
 | `limits` (not a change) | `limits: [{app, exe_path, download_bps, upload_bps}], error` |
-| `panic` | `blocks, limits` |
+| `panic` | `blocks, limits` (how many were removed)`, auto_rules` (how many were turned off)`, computer_limit` (whether there was one) |
 
 `block` and `limit` change only the directions given. With `replace: true` (default false) the other direction is unblocked or unlimited in the same step.
 
@@ -68,6 +68,27 @@ View-only connections refuse these. While Nettle is [locked](#lock), they need r
 | `device_scan`, `interface` or null | the `devices` answer, with `scanning: true`. The scan usually takes 15 seconds, and at most 25; ask `devices` for the result |
 | `device_rename`, `device` (address, MAC or name), `name` (empty removes it) | `name, address, mac` |
 | `device_watch`, `on`, `every_minutes` or null | the `devices` answer. Watches the last scanned network |
+
+### Whole computer and automatic rules
+
+| Request | Answer |
+| --- | --- |
+| `computer_limit` (not a change) | COMPUTER: `{download_bps, upload_bps, active_download_bps, active_upload_bps, source, available, error}` |
+| `computer_limit_set`, `down` or null, `up` or null | COMPUTER. Sets both directions; two times null removes the limit |
+| `auto_rules` (not a change) | `rules: [RULE], error`. `error` is set when the saved rules cannot be read. None is active then, and the file stays as it is until something is saved |
+| `auto_rule_save`, `rule` | RULE. `id: null` or 0 adds a rule, another id replaces that rule. `apps` can be paths or names |
+| `auto_rule_delete`, `id` | `{}` |
+
+- `download_bps` and `upload_bps` in COMPUTER are what somebody set, `active_...` is what applies now, together with automatic rules. `source` is `auto` when an automatic rule decides at least one direction, `manual` when none does, and null without a limit.
+- Speeds are 64 KiB/s to 1 GiB/s, or null for no limit.
+- A rule is `{id, name, enabled, target, when, then}`. RULE adds `app_names, active, next_change, used_bytes, period_start, period_end, error`. Unknown fields are ignored, so a RULE can be sent back after changing it.
+- `target` is `{"kind": "computer"}` or `{"kind": "apps", "apps": [PATH, ...]}` with 1 to 32 apps.
+- `when` is `{"kind": "schedule", "days": [1, 2], "from": "22:00", "to": "07:00"}` or `{"kind": "allowance", "bytes": 5000000000, "period": "month", "reset_day": 1}`. Days go from 1 (Monday) to 7 (Sunday), and times are local times of this computer. When `to` is before `from`, the rule ends on the next day; when they are equal, it lasts all day. `period` is `day`, `week` or `month`. `reset_day` is 1 to 7 for a week and 1 to 31 for a month.
+- `then` is `{"kind": "block"}` or `{"kind": "limit", "down": 500000, "up": null}`. The whole computer cannot be blocked.
+- An allowance counts download and upload of all its apps together, without the local network. When it is used up, there is one alert of the kind `data-plan`. `next_change` is when a schedule starts or ends next, or when a used-up allowance ends, otherwise null. `used_bytes`, `period_start` and `period_end` are null for a schedule.
+- Rules, blocks and limits work together: any block blocks, and the lowest limit applies in each direction. The apps of one rule share its limit.
+- There can be 64 rules. Ids are not used again.
+- Older services answer these requests with an error.
 
 ## Lock
 
@@ -94,6 +115,6 @@ LOCK is `{available, locked, open_until, owner: {id, name}, has_passcode, wait_u
 - A passcode has 6 to 128 characters. After 5 wrong tries there is a wait of 1 minute, which doubles with each further one, up to an hour. A restart does not shorten it.
 - A new lock starts closed and without a passcode. Only root can set one, unless `grant` was true. A grant lets any member of the group set the passcode, whoever is first, so ask for it only when a `lock_set_passcode` follows at once. `grant` together with an owner is refused: that PC sends the passcode itself.
 - `owner.id` is the Ed25519 key of the managing PC, 64 hex digits. `owner.name` is one line of 1 to 40 characters: letters and digits of any language, single spaces inside, and `- _ . , ' ( ) + & #`. It cannot start with `-`. Anything else is refused.
-- `signed` accepts the commands `block`, `unblock`, `limit`, `panic`, `lock_passcode` with `sealed` (or null), and `lock_off`. `app` must be the full path of a program that Nettle knows. The last two answer `{}` and cannot be sent without a signature.
+- `signed` accepts the commands `block`, `unblock`, `limit`, `computer_limit_set`, `auto_rule_save`, `auto_rule_delete`, `panic`, `lock_passcode` with `sealed` (or null), and `lock_off`. `app` and the `apps` of a rule must be full paths of programs that Nettle knows. The last two answer `{}` and cannot be sent without a signature.
 - A restart of the service closes an open lock and ends a grant.
 - Older services answer all of these with an error.

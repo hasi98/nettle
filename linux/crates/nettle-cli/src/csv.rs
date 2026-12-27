@@ -4,10 +4,11 @@
 
 use serde_json::Value;
 
+use crate::output::auto_rule_parts;
 use crate::text::{clean, clock, date, rows};
 use crate::views;
 
-const TIMES: [&str; 6] = ["ts", "first_seen", "last_seen", "created_at", "expires_at", "hour"];
+const TIMES: [&str; 7] = ["ts", "first_seen", "last_seen", "created_at", "expires_at", "next_change", "hour"];
 
 /// Names, paths and domains are chosen by others, and a spreadsheet would run some as formulas.
 fn text(value: &str) -> String {
@@ -116,6 +117,16 @@ pub fn rules(v: &Value) -> String {
 
 pub fn limits(v: &Value) -> String {
     table(&["app", "exe_path", "download_bps", "upload_bps"], &v["limits"])
+}
+
+pub fn auto_rules(v: &Value) -> String {
+    let columns = ["id", "name", "rule", "for", "when", "enabled", "active", "next_change", "used_bytes", "error"];
+    let mut list = v["rules"].clone();
+    for rule in list.as_array_mut().into_iter().flatten() {
+        let [does, target, when] = auto_rule_parts(rule);
+        (rule["rule"], rule["for"], rule["when"]) = (does.into(), target.into(), when.into());
+    }
+    table(&columns, &list)
 }
 
 pub fn log(v: &Value) -> String {

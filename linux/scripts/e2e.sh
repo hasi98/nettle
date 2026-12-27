@@ -4,6 +4,7 @@
 #   monitor   counting, names, history, permissions, restarts
 #   insight   who is behind traffic: service, user, container, port; metrics and CSV
 #   control   blocking and speed limits
+#   auto      the limit of the whole computer, and rules by time and by amount of data
 #   alerts    alerts, data plan, devices, countries, report
 #   lock      who may change things, the passcode, and the PC that manages the lock
 #   remote    the Windows app over SSH
@@ -16,8 +17,8 @@ cd "$(dirname "$0")/.." || exit 2
 
 part=${1:-}
 case $part in
-    monitor | insight | control | alerts | lock | remote | package) ;;
-    *) echo "Usage: e2e.sh monitor|insight|control|alerts|lock|remote|package"; exit 2 ;;
+    monitor | insight | control | auto | alerts | lock | remote | package) ;;
+    *) echo "Usage: e2e.sh monitor|insight|control|auto|alerts|lock|remote|package"; exit 2 ;;
 esac
 
 failed=0 summary=""
@@ -47,8 +48,9 @@ print($expr)"
 # A server that sends as many megabytes as the path says, and accepts uploads.
 write_server() { # file
 cat > "$1" <<'PY'
-import sys
+import socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+if ":" in sys.argv[1]: ThreadingHTTPServer.address_family = socket.AF_INET6
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
@@ -277,6 +279,7 @@ check "Changes are logged" "$([[ $actions == *"'create'"* && $actions == *"'dele
 fi
 
 if [ "$part" = insight ]; then . scripts/e2e-insight.sh; fi
+if [ "$part" = auto ]; then . scripts/e2e-auto.sh; fi
 if [ "$part" = alerts ]; then . scripts/e2e-alerts.sh; fi
 if [ "$part" = lock ]; then . scripts/e2e-lock.sh; fi
 
