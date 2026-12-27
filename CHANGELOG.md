@@ -2,6 +2,20 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.3.0] - Unreleased
+
+### Added
+- **Limits & schedules**, a new tab on the Firewall page:
+  - **Whole computer limit:** one download and one upload speed for all internet traffic. Your local network is not slowed.
+  - **Schedules:** block or slow apps, or slow the whole computer, on the days and hours you choose.
+  - **Data allowance:** block or slow apps after they used an amount of data in a day, week or month.
+- The same page for other computers in **Remote**, when they run Nettle 1.3 or Nettle for Linux 0.3.
+- The Apps list shows when an automatic rule blocks or slows an app.
+
+### Changed
+- **Clear all rules** also turns off the whole computer limit and the automatic rules. The automatic rules are kept, switched off.
+- `nettle-service.exe panic` now clears everything for good. Before, the service could put blocks back a few minutes later.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added
