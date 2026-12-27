@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   workflow_call: # From release-linux.yml.
   push:
-    branches: [master, "linux-**"]
+    branches: [master, "linux-**", "nettle-**"]
     paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
   pull_request:
     paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
