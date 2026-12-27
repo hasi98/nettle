@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "nettle-gui"
-version = "0.2.0"
+version = "0.3.0"
 description = "See and control your network traffic, per app"
 authors = ["Nettle Contributors"]
 license = "GPL-3.0-or-later"

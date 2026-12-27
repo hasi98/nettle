@@ -9,6 +9,7 @@
 - A `data-plan` alert when the data of a rule is used up.
 - `nettle status` and `nettle report` show the limit of the computer and the active rules, and `nettle metrics` has `nettle_active_auto_rules`.
 - Another PC that manages the lock can set all of this too.
+- Desktop app: **Firewall > Limits & schedules**, for the limit of the whole computer and automatic rules. **Remote** has it too, for PCs that allow changes.
 
 ### Changed
 - `nettle panic` also removes the limit of the whole computer, and turns automatic rules off. It does not delete them.

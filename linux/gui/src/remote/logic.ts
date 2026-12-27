@@ -4,11 +4,9 @@ import type {
   HostKey, RemoteApp, RemoteDevice, RemoteError, RemoteErrorCode, RemoteHello, RemoteLimit, RemoteLive,
   RemoteRule, RemoteUsage, ServerInput,
 } from "../remoteTypes";
+import { parseSpeed, plain, speedField, unitLabel, type SpeedUnit } from "../rules/logic";
 
-/** Text from another computer, without characters that hide or reorder what is shown. */
-export function plain(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
-}
+export { parseSpeed, plain, speedField, unitLabel, type SpeedUnit };
 
 /** Only a real two-letter code may become part of a CSS class name. */
 export function countryCode(code: string | null): string | null {
@@ -233,32 +231,7 @@ export function countdown(expiresAt: number, now: number): string {
 
 // --- Speed limits ---
 
-export type SpeedUnit = "K" | "M";
 export interface Speeds { down: number | null; up: number | null }
-
-/** The service accepts 64 KiB/s to 1 GiB/s. */
-const MIN_LIMIT = 64 * 1024;
-const MAX_LIMIT = 1024 ** 3;
-
-const unitSize = (unit: SpeedUnit, binary: boolean) => (binary ? 1024 : 1000) ** (unit === "K" ? 1 : 2);
-export const unitLabel = (unit: SpeedUnit, binary: boolean) => `${unit}${binary ? "iB/s" : "B/s"}`;
-
-/** Reads a typed speed as bytes per second. Empty means no limit. Throws a message for the user. */
-export function parseSpeed(text: string, unit: SpeedUnit, binary: boolean): number | null {
-  const typed = text.trim();
-  if (!typed) return null;
-  if (!/^\d+([.,]\d{1,2})?$/.test(typed)) throw new Error("Write a number like 500 or 1.5.");
-  const speed = Math.round(Number(typed.replace(",", ".")) * unitSize(unit, binary));
-  if (speed < MIN_LIMIT) throw new Error(`The lowest limit is ${Math.ceil(MIN_LIMIT / unitSize("K", binary))} ${unitLabel("K", binary)}.`);
-  if (speed > MAX_LIMIT) throw new Error(`The highest limit is ${Math.floor(MAX_LIMIT / unitSize("M", binary))} ${unitLabel("M", binary)}.`);
-  return speed;
-}
-
-/** How a saved limit is shown in the form. */
-export function speedField(speed: number | null, binary: boolean): { text: string; unit: SpeedUnit } {
-  const unit: SpeedUnit = speed != null && speed >= unitSize("M", binary) ? "M" : "K";
-  return { text: speed == null ? "" : String(Number((speed / unitSize(unit, binary)).toFixed(2))), unit };
-}
 
 /**
  * The `limit` requests that turn one setting into another. A request changes only the directions

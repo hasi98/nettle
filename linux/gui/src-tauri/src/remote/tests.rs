@@ -20,6 +20,8 @@ use super::*;
 
 const FIREFOX: &str = "/usr/lib/firefox/firefox";
 const STEAM: &str = "/home/anna/.steam/steam";
+/// Only a rule still names it.
+const GONE: &str = "/opt/gone";
 const MIB: u64 = 1 << 20;
 
 /// The service of a PC, as far as the lock matters.
@@ -66,6 +68,15 @@ impl Locking {
     }
 }
 
+const CHANGES: [&str; 7] = ["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete"];
+
+fn night_rule() -> Value {
+    json!({
+        "id": 3, "name": "Night", "enabled": true, "target": { "kind": "apps", "apps": [STEAM] },
+        "when": { "kind": "schedule", "days": [1, 2], "from": "22:00", "to": "07:00" }, "then": { "kind": "block" },
+    })
+}
+
 /// Answers like `nettled`, with more fields than another PC may see.
 #[derive(Default)]
 struct Fake {
@@ -105,6 +116,16 @@ impl Fake {
             "connections" => json!({ "connections": [{ "app": "firefox", "proto": "tcp", "incoming": false, "remote_addr": "203.0.113.1", "user": "anna" }] }),
             "rules" => json!({ "rules": [{ "app_name": "steam", "exe_path": STEAM, "direction": "in", "action": "block", "expires_at": null, "enabled": true, "id": 1 }] }),
             "limits" => json!({ "limits": [{ "app": "steam", "exe_path": STEAM, "download_bps": MIB, "upload_bps": null, "id": 1 }], "error": null }),
+            "computer_limit" => json!({
+                "download_bps": MIB, "upload_bps": null, "active_download_bps": MIB, "active_upload_bps": null, "source": "manual", "available": true, "error": null, "x": 1,
+            }),
+            "auto_rules" => {
+                let mut rule = night_rule();
+                rule["next_change"] = 9.into();
+                rule["target"]["apps"] = json!([STEAM, GONE]);
+                rule["x"] = 1.into();
+                json!({ "rules": [rule], "error": null })
+            }
             "lock" => locking.status(),
             "lock_challenge" => locking.challenge(),
             "signed" => {
@@ -112,18 +133,19 @@ impl Fake {
                 lock(&self.asked).push(command);
                 json!({ "app": "firefox" })
             }
-            "block" | "unblock" | "limit" | "panic" if locking.owner.is_some() => {
+            cmd if CHANGES.contains(&cmd) && locking.owner.is_some() => {
                 lock(&self.asked).pop();
                 return Err(LOCKED.into());
             }
             "block" | "unblock" | "limit" => json!({ "app": "firefox", "exe_path": request["app"] }),
             "panic" => json!({ "blocks": 1, "limits": 0 }),
+            "computer_limit_set" | "auto_rule_save" | "auto_rule_delete" => json!({}),
             other => panic!("{other} must never reach the service"),
         })
     }
 
     fn changes(&self) -> Vec<Value> {
-        let is_change = |r: &&Value| ["block", "unblock", "limit", "panic"].contains(&r["cmd"].as_str().unwrap());
+        let is_change = |r: &&Value| CHANGES.contains(&r["cmd"].as_str().unwrap());
         lock(&self.asked).iter().filter(is_change).cloned().collect()
     }
 
@@ -143,12 +165,15 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 4] {
+fn changing_requests() -> [Value; 7] {
     [
         json!({ "cmd": "block", "app": FIREFOX, "directions": ["in", "out"], "seconds": null, "replace": false }),
         json!({ "cmd": "unblock", "app": FIREFOX }),
         json!({ "cmd": "limit", "app": FIREFOX, "down": MIB, "up": null, "off": false, "replace": false }),
         json!({ "cmd": "panic" }),
+        json!({ "cmd": "computer_limit_set", "down": MIB, "up": null }),
+        json!({ "cmd": "auto_rule_save", "rule": night_rule() }),
+        json!({ "cmd": "auto_rule_delete", "id": 3 }),
     ]
 }
 
@@ -179,6 +204,10 @@ async fn answers_as_the_protocol_says() {
     ] {
         assert_eq!(ask(&fake, false, request).await.unwrap(), expected);
     }
+    let limit = ask(&fake, false, json!({ "cmd": "computer_limit" })).await.unwrap();
+    assert!(limit["active_download_bps"] == MIB && limit["source"] == "manual" && limit["x"].is_null());
+    let rules = ask(&fake, false, json!({ "cmd": "auto_rules" })).await.unwrap();
+    assert!(rules["rules"][0]["when"] == night_rule()["when"] && rules["rules"][0]["next_change"] == 9 && rules["rules"][0]["x"].is_null());
     // Nothing that tells who uses this computer.
     for request in [json!({ "cmd": "apps" }), json!({ "cmd": "connections", "app": null, "limit": 200 })] {
         assert!(!ask(&fake, false, request).await.unwrap().to_string().contains("user"));
@@ -215,8 +244,16 @@ async fn only_whole_paths_of_known_apps_count() {
             request["app"] = app.into();
             assert!(ask(&fake, true, request).await.unwrap_err().contains("does not know the app"), "{app}");
         }
+        let mut rule = night_rule();
+        rule["target"]["apps"] = json!([STEAM, app]);
+        assert!(ask(&fake, true, json!({ "cmd": "auto_rule_save", "rule": rule })).await.unwrap_err().contains("does not know the app"), "{app}");
     }
-    assert!(lock(&fake.asked).iter().all(|r| r["cmd"] == "apps"));
+    assert!(lock(&fake.asked).iter().all(|r| r["cmd"] == "apps" || r["cmd"] == "auto_rules"));
+    // Its rule can still be changed.
+    let mut rule = night_rule();
+    rule["target"]["apps"] = json!([STEAM, GONE]);
+    ask(&fake, true, json!({ "cmd": "auto_rule_save", "rule": rule })).await.unwrap();
+    assert_eq!(fake.changes().len(), 1);
     // Known, but this computer has no icon for it.
     assert_eq!(ask(&fake, false, json!({ "cmd": "icon", "app": STEAM })).await.unwrap(), json!({ "png": null }));
 }
@@ -242,7 +279,7 @@ async fn passes_changes_on_as_they_came() {
     assert_eq!(fake.changes(), changing_requests());
     // Something extra does not get through.
     ask(&fake, true, json!({ "cmd": "unblock", "app": FIREFOX, "more": 1 })).await.unwrap();
-    assert_eq!(fake.changes()[4], changing_requests()[1]);
+    assert_eq!(fake.changes()[7], changing_requests()[1]);
 }
 
 #[tokio::test]
@@ -271,10 +308,14 @@ async fn everyone_sees_the_lock_and_no_one_changes_a_locked_pc() {
 #[test]
 fn knows_what_follows_a_request() {
     let after = |request: Value| after(request.to_string().as_bytes());
-    assert_eq!(after(changing_requests()[1].clone()), After::Refresh);
+    for request in changing_requests() {
+        assert_eq!(after(request), After::Refresh);
+    }
     assert_eq!(after(json!({ "cmd": "signed", "command": "", "nonce": "", "signature": "" })), After::RefreshLock);
     assert_eq!(after(json!({ "cmd": "lock_request" })), After::AskForLock);
-    assert_eq!(after(json!({ "cmd": "lock" })), After::Nothing);
+    for cmd in ["lock", "auto_rules", "computer_limit"] {
+        assert_eq!(after(json!({ "cmd": cmd })), After::Nothing);
+    }
 }
 
 struct Pc {

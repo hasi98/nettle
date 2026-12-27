@@ -38,7 +38,7 @@ Members of the `nettle` group can see every user's traffic and block any app.
 
 ## Lock
 
-With the lock on, everyone in the `nettle` group can still look at everything, but blocks, speed limits and settings of the service can only be changed with permission. Useful for a child's PC, or one that several people share.
+With the lock on, everyone in the `nettle` group can still look at everything, but blocks, speed limits, automatic rules and settings of the service can only be changed with permission. Useful for a child's PC, or one that several people share.
 
 - **Turn it on:** **Settings > Lock**, or from another PC: **Remote > the paired PC > Lock changes…**. Either way an administrator has to agree once, in the password window of the desktop.
 - **Open it for 10 minutes:** choose **Unlock** above the Firewall page, or just make a change. It takes the passcode, or an administrator.
@@ -49,7 +49,7 @@ The service checks all of this, not this app. It needs the service from the same
 
 ## Remote
 
-The **Remote** page shows other computers with Nettle and, if you are allowed to, blocks apps and sets speed limits there. There is no account and no server of ours in between.
+The **Remote** page shows other computers with Nettle and, if you are allowed to, blocks apps and sets speed limits and automatic rules there. There is no account and no server of ours in between.
 
 | Other computer | How |
 | --- | --- |

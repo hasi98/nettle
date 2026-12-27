@@ -4,10 +4,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { preview } from "./api";
+import { preview, request } from "./api";
 import {
   readApps, readConnections, readIcon, readLimits, readLive, readLock, readRecent, readRules, readStatus, readUsage,
 } from "./remote/read";
+import { readAutoRules, readComputerLimit, sameFolder, type AutoRule, type ComputerLimit } from "./rules/logic";
+import type { PickableApp } from "./rules/RuleDialog";
 import type {
   FoundPc, HostKey, HostStatus, LockStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
 } from "./remoteTypes";
@@ -66,6 +68,11 @@ export const remote = {
   limit: (id: string, app: string, change: { down: number | null; up: number | null; off: boolean }) =>
     ask(id, { cmd: "limit", app, ...change }),
   panic: (id: string) => ask(id, { cmd: "panic" }),
+  computerLimit: (id: string) => ask(id, { cmd: "computer_limit" }).then(readComputerLimit),
+  setComputerLimit: (id: string, down: number | null, up: number | null) => ask(id, { cmd: "computer_limit_set", down, up }).then(readComputerLimit),
+  autoRules: (id: string) => ask(id, { cmd: "auto_rules" }).then(readAutoRules),
+  saveAutoRule: (id: string, rule: AutoRule) => ask(id, { cmd: "auto_rule_save", rule: { ...rule, id: rule.id || null } }),
+  deleteAutoRule: (id: string, rule: number) => ask(id, { cmd: "auto_rule_delete", id: rule }),
 
   hostStatus: () => call<HostStatus>("remote_host_status"),
   hostEnable: (enabled: boolean) => call<HostStatus>("remote_host_enable", { enabled }),
@@ -96,3 +103,38 @@ export const lockApi = {
   onChange: (handler: () => void, ready: () => void) => on<unknown>("nettle:lock-changed", handler, ready),
   onRefused: (handler: () => void) => on<unknown>("nettle:locked", handler, () => {}),
 };
+
+/** The limits and schedules of one computer. */
+export interface RulesApi {
+  limit: () => Promise<ComputerLimit>;
+  setLimit: (down: number | null, up: number | null) => Promise<unknown>;
+  rules: () => Promise<ReturnType<typeof readAutoRules>>;
+  save: (rule: AutoRule) => Promise<unknown>;
+  remove: (id: number) => Promise<unknown>;
+  /** Other programs that belong to an app. */
+  related: (app: PickableApp) => Promise<PickableApp[]>;
+}
+
+/** The app says "different versions" where another computer says "Unknown request". */
+const local = (cmd: string, params?: Record<string, unknown>) => request<unknown>(cmd, params).catch((e: Error) => {
+  throw e.message.includes("are different versions") ? new Error(`Unknown request. ${e.message}`) : e;
+});
+
+/** This computer. `apps` are those a rule can be for. */
+export const localRules = (apps: PickableApp[]): RulesApi => ({
+  limit: () => local("computer_limit").then(readComputerLimit),
+  setLimit: (down, up) => local("computer_limit_set", { down, up }),
+  rules: () => local("auto_rules").then(readAutoRules),
+  save: rule => local("auto_rule_save", { rule: { ...rule, id: rule.id || null } }),
+  remove: id => local("auto_rule_delete", { id }),
+  related: async app => sameFolder(app, apps, "linux"),
+});
+
+export const remoteRules = (id: string, os: "linux" | "windows", apps: PickableApp[]): RulesApi => ({
+  limit: () => remote.computerLimit(id),
+  setLimit: (down, up) => remote.setComputerLimit(id, down, up),
+  rules: () => remote.autoRules(id),
+  save: rule => remote.saveAutoRule(id, rule),
+  remove: rule => remote.deleteAutoRule(id, rule),
+  related: async app => sameFolder(app, apps, os),
+});

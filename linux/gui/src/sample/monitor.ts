@@ -220,7 +220,7 @@ export function answer(cmd: string, params: Params): unknown {
       const live = liveAt(ts);
       const today = perApp(ts - midnight());
       return {
-        version: "0.2.0", uptime_secs: ts - start + 93_000, today_bytes_down: today.reduce((t, a) => t + a.bytes_down, 0),
+        version: "0.3.0", uptime_secs: ts - start + 93_000, today_bytes_down: today.reduce((t, a) => t + a.bytes_down, 0),
         today_bytes_up: today.reduce((t, a) => t + a.bytes_up, 0), down_bps: live.total_down_bps, up_bps: live.total_up_bps,
         blocked_apps: 1, limited_apps: 1, uncounted_packets: 0, reverse_dns: true, include_loopback: false, geoip_auto_download: true,
         geoip_date: ts - 9 * 86_400, unread_alerts: (manage("alerts", { after: null, unread: false, limit: 0 }) as Alerts).unread, database_bytes: 18_400_000, metrics_listen: null,

@@ -65,7 +65,7 @@ def history(ask):
     return {"from": start, "to": end, "resolution": wanted, "bucket_secs": step, "series": series}
 
 
-CHANGES = {"block", "unblock", "limit", "panic", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
+CHANGES = {"block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
 
 
 def lock_state():
@@ -83,11 +83,11 @@ def answer(ask):
     total = {"ts": now, "total_down_bps": sum(f["down_bps"] for f in flows), "total_up_bps": sum(f["up_bps"] for f in flows)}
     if cmd == "status":
         return {
-            "version": "0.2.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
+            "version": "0.3.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
             "today_bytes_up": 700 * MB, "down_bps": total["total_down_bps"], "up_bps": total["total_up_bps"],
             "blocked_apps": 1, "limited_apps": 1, "uncounted_packets": 0, "reverse_dns": True, "include_loopback": False,
             "geoip_auto_download": True, "geoip_date": now - 86_400, "unread_alerts": 12, "database_bytes": 5 * MB,
-            "metrics_listen": None,
+            "metrics_listen": None, "computer_limit_down": 5 * MB, "computer_limit_up": None, "active_auto_rules": 1,
         }
     if cmd == "lock":
         return lock_state()
@@ -149,6 +149,18 @@ def answer(ask):
             "network": None, "auto_scan": False, "every_minutes": 15, "last_scan": None, "scanning": False, "progress": 0,
             "error": None, "devices": [],
         }
+    if cmd == "computer_limit":
+        return {
+            "download_bps": 5 * MB, "upload_bps": None, "active_download_bps": 5 * MB, "active_upload_bps": None,
+            "source": "manual", "available": True, "error": None,
+        }
+    if cmd == "auto_rules":
+        return {"error": None, "rules": [{
+            "id": 1, "name": "", "enabled": True, "target": {"kind": "apps", "apps": [APPS[1][1]]},
+            "when": {"kind": "allowance", "bytes": 1000 * MB, "period": "day", "reset_day": 1}, "then": {"kind": "limit", "down": None, "up": MB},
+            "app_names": ["rsync"], "active": True, "next_change": now + 3600, "used_bytes": 1296 * MB,
+            "period_start": now - 7200, "period_end": now + 3600, "error": None,
+        }]}
     return {"rules": {"rules": []}, "limits": {"limits": [], "error": None}, "log": {"log": []}}.get(cmd)
 
 

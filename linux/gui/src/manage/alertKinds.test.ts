@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { dayLabel, groupByDay } from "./alertKinds";
+import { alertLabel, dayLabel, groupByDay } from "./alertKinds";
 
 const at = (month: number, day: number, hour: number, year = 2026) => new Date(year, month - 1, day, hour).getTime() / 1000;
 const now = new Date(2026, 2, 30, 9);
+
+it("tells a used up allowance from the data plan", () => {
+  // The title as `alert` in crates/nettled/src/automatic.rs writes it.
+  expect(alertLabel({ kind: "data-plan", title: "Data allowance used up: steam (Games)" })).toBe("Data allowance used up");
+  expect(alertLabel({ kind: "data-plan", title: "80% of the data plan is used" })).toBe("Data plan limit");
+  expect(alertLabel({ kind: "from-the-future" as "spike", title: "x" })).toBe("Alert");
+});
 
 describe("days of alerts", () => {
   it("counts calendar days, not 24 hours", () => {

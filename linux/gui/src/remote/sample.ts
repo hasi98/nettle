@@ -12,6 +12,7 @@
 //   ?preview&nolock    the service of this PC is older and has no lock
 //   ?preview&lockme    another PC asks to manage this one after 2 seconds
 //   ?preview&firewall  a firewall is on, on this PC
+//   ?preview&rules=…   see ../rules/sample.ts
 //   ?preview&old       the other computers have no `recent`
 //   ?preview&asking    another PC asks for access after 2 seconds, on any tab
 // The code 1234 5678 is right. A server address that contains an error code, such as
@@ -20,6 +21,7 @@
 import type {
   HostStatus, LockStatus, RemoteAccess, RemoteConnection, RemoteDevice, RemoteErrorCode, RemoteHello, RemoteLimit, RemoteLockStatus, RemoteRule, RemoteState, ServerInput,
 } from "../remoteTypes";
+import { sampleRules, type SampleRules } from "../rules/sample";
 
 type Args = Record<string, unknown>;
 interface App { name: string; path: string; down: number; up: number; today: number }
@@ -63,7 +65,7 @@ const linux: Computer = {
   ],
 };
 const desktop: Computer = {
-  hello: { version: "0.2.0", os: "linux", name: "loft-linux", can_control: true },
+  hello: { version: "0.3.0", os: "linux", name: "loft-linux", can_control: true },
   apps: [
     { name: "firefox", path: "/usr/lib/firefox/firefox", down: 860 * KB, up: 42 * KB, today: 2.9 * GB },
     { name: "steam", path: "/home/sam/.local/share/Steam/ubuntu12_32/steam", down: 3.4 * MB, up: 70 * KB, today: 14.8 * GB },
@@ -143,7 +145,8 @@ function checkPasscode(tried: unknown) {
   throw "Wrong passcode. Wait 1 minute before the next try.";
 }
 
-const CHANGES = ["block", "unblock", "limit", "panic", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"];
+const FIREWALL_CHANGES = ["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete"];
+const CHANGES = [...FIREWALL_CHANGES, "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"];
 
 /** Like the service and the window: refuses the change and asks for permission. */
 export function refuseIfLocked(cmd: string) {
@@ -192,13 +195,22 @@ const wave = (seed: number, ms = Date.now()) => {
 };
 const day = (ago: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ago); return d.getTime() / 1000; };
 
+const computerRules = new Map<string, SampleRules>();
+function rulesOf(id: string, { apps }: Computer): SampleRules {
+  const found = computerRules.get(id) ?? sampleRules(apps);
+  computerRules.set(id, found);
+  return found;
+}
+
 function answerRequest(id: string, ask: Args): unknown {
   const computer = computers.get(id);
   if (!computer || devices.find(d => d.id === id)?.status.state !== "connected") return fail("unreachable", "Not connected.");
   const { apps } = computer;
   const app = apps.find(a => a.path === ask.app) ?? { name: String(ask.app).split(/[/\\]/).pop()!, path: String(ask.app) };
   const isBlocked = (path: string) => computer.rules.some(r => r.exe_path === path);
-  if (["block", "unblock", "limit", "panic"].includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
+  if (FIREWALL_CHANGES.includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
+  const ruled = rulesOf(id, computer).answer(ask.cmd as string, ask, false);
+  if (ruled !== undefined) return ruled;
   switch (ask.cmd) {
     case "recent":
       if (options.has("old")) fail("other", "Unknown request recent");
@@ -270,7 +282,7 @@ function answerRequest(id: string, ask: Args): unknown {
       }
       return {};
     }
-    case "panic": computer.rules = []; computer.limits = []; return {};
+    case "panic": computer.rules = []; computer.limits = []; rulesOf(id, computer).off(); return {};
     default: return fail("other", `Unknown request ${String(ask.cmd)}`);
   }
 }

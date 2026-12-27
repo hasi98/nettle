@@ -5,7 +5,8 @@ const invoke = vi.hoisted(() => vi.fn());
 const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-import { lockApi, remote } from "../remoteApi";
+import { localRules, lockApi, remote } from "../remoteApi";
+import { isOutdated, type AutoRule } from "../rules/logic";
 import contract from "../remoteTypes.ts?raw";
 
 const input = { name: "Web", host: "web.example.com", user: "", port: null, identity_file: null, view_only: true };
@@ -70,6 +71,20 @@ describe("remote commands", () => {
     expect(await sent(() => remote.unblock("d", "/a"))).toEqual({ cmd: "unblock", app: "/a" });
     expect(await sent(() => remote.limit("d", "/a", { down: 70_000, up: null, off: false }))).toEqual({ cmd: "limit", app: "/a", down: 70_000, up: null, off: false });
     expect(await sent(() => remote.panic("d"))).toEqual({ cmd: "panic" });
+    const rule: AutoRule = { id: 0, name: "", enabled: true, target: { kind: "apps", apps: ["/a"] }, when: { kind: "schedule", days: [1], from: "22:00", to: "07:00" }, then: { kind: "block" } };
+    expect(await sent(() => remote.setComputerLimit("d", 70_000, null))).toEqual({ cmd: "computer_limit_set", down: 70_000, up: null });
+    expect(await sent(() => remote.saveAutoRule("d", rule))).toEqual({ cmd: "auto_rule_save", rule: { ...rule, id: null } });
+    expect(await sent(() => remote.deleteAutoRule("d", 3))).toEqual({ cmd: "auto_rule_delete", id: 3 });
+    // This computer gets the same.
+    expect(await sent(() => localRules([]).save({ ...rule, id: 3 }))).toEqual({ cmd: "auto_rule_save", rule: { ...rule, id: 3 } });
+  });
+
+  it("knows an older service by its answer", async () => {
+    // From src-tauri/src/client.rs.
+    invoke.mockRejectedValue("This app and the Nettle service are different versions. Update both, then restart the service with: sudo systemctl restart nettled");
+    expect(isOutdated(await localRules([]).rules().then(() => "", (e: Error) => e.message))).toBe(true);
+    invoke.mockRejectedValue("Nettle is locked on this PC.");
+    expect(await localRules([]).remove(1).catch((e: Error) => e.message)).toBe("Nettle is locked on this PC.");
   });
 });
 

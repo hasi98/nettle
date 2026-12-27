@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { request, usePolled } from "../api";
 import { formatDateTime } from "../format";
-import { ALERT_KINDS, groupByDay } from "../manage/alertKinds";
+import { ALERT_KINDS, alertLabel, groupByDay, isAllowance } from "../manage/alertKinds";
 import { BlockDialog } from "../manage/BlockDialog";
 import type { Direction } from "../manage/logic";
 import { Failure, useAction, useAnswer } from "../manage/parts";
@@ -39,7 +39,8 @@ function Details({ alert, muted, busy, blocked, onMute, onInspect, onBlock }: {
             <button type="button" className="mg-button mg-small mg-dangertext" onClick={() => onBlock(app)}>Block both</button>
           </>}
       </>}
-      {alert.kind === "data-plan" && <button type="button" className="mg-button mg-small" onClick={() => openView("settings", { section: "plan" })}>Open data plan</button>}
+      {isAllowance(alert) ? <button type="button" className="mg-button mg-small" onClick={() => openView("firewall", { tab: "limits" })}>Open limits &amp; schedules</button>
+        : alert.kind === "data-plan" && <button type="button" className="mg-button mg-small" onClick={() => openView("settings", { section: "plan" })}>Open data plan</button>}
       {alert.kind === "new-device" && <button type="button" className="mg-button mg-small" onClick={() => openView("devices")}>Open devices</button>}
       <time dateTime={new Date(alert.created_at * 1000).toISOString()}>{formatDateTime(alert.created_at)}</time>
     </div>
@@ -124,7 +125,7 @@ export default function Alerts() {
                 <span className="al-badge" data-kind={alert.kind} data-severity={alert.severity} aria-hidden="true">{kind?.badge ?? "!"}</span>
                 {alert.exe_path && <AppMark name={alert.app ?? "?"} exePath={alert.exe_path} size={18} />}
                 <span className="al-title">{!alert.read && <span className="mg-hidden">Unread: </span>}{alert.title}</span>
-                <small>{kind?.label ?? alert.kind}<br />{clock(alert.created_at)}</small>
+                <small>{alertLabel(alert)}<br />{clock(alert.created_at)}</small>
               </button>
               {open && <Details alert={alert} muted={alert.exe_path !== null && muted.has(alert.exe_path)} busy={busy !== null} blocked={blockedOf(alert.exe_path)}
                 onMute={(app) => void mute(app)} onInspect={setInspected} onBlock={(app, way) => setBlocking({ app, way })} />}

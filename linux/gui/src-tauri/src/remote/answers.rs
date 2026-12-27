@@ -60,6 +60,8 @@ enum Request {
     Connections { app: Option<String>, limit: usize },
     Rules,
     Limits,
+    ComputerLimit,
+    AutoRules,
     Icon { app: String },
     Lock,
     LockChallenge,
@@ -71,6 +73,9 @@ enum Request {
     Block { app: String, directions: Vec<String>, seconds: Option<i64>, #[serde(default)] replace: bool },
     Unblock { app: String },
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool, #[serde(default)] replace: bool },
+    ComputerLimitSet { down: Option<u64>, up: Option<u64> },
+    AutoRuleSave { rule: Value },
+    AutoRuleDelete { id: i64 },
     Panic,
 }
 
@@ -80,7 +85,8 @@ impl Request {
         use Request::*;
         matches!(
             self,
-            Hello | Status | Live | Recent | Apps | Usage { .. } | History { .. } | Connections { .. } | Rules | Limits | Icon { .. } | Lock
+            Hello | Status | Live | Recent | Apps | Usage { .. } | History { .. } | Connections { .. } | Rules | Limits | ComputerLimit
+                | AutoRules | Icon { .. } | Lock
         )
     }
 }
@@ -94,7 +100,7 @@ fn read(request: &[u8]) -> Option<Request> {
 #[derive(Debug, PartialEq)]
 pub enum After {
     Nothing,
-    /// Blocks or speed limits may have changed.
+    /// Blocks, speed limits or automatic rules may have changed.
     Refresh,
     /// Also the lock.
     RefreshLock,
@@ -104,7 +110,9 @@ pub enum After {
 pub fn after(request: &[u8]) -> After {
     use Request::*;
     match read(request) {
-        Some(Block { .. } | Unblock { .. } | Limit { .. } | Panic) => After::Refresh,
+        Some(
+            Block { .. } | Unblock { .. } | Limit { .. } | ComputerLimitSet { .. } | AutoRuleSave { .. } | AutoRuleDelete { .. } | Panic,
+        ) => After::Refresh,
         Some(Signed { .. }) => After::RefreshLock,
         Some(AskForLock) => After::AskForLock,
         _ => After::Nothing,
@@ -119,6 +127,11 @@ pub struct Greeter<'a> {
 
 const TOTALS: &[&str] = &["ts", "total_down_bps", "total_up_bps"];
 const SPEEDS: &[&str] = &["exe_path", "name", "down_bps", "up_bps"];
+const COMPUTER: &[&str] =
+    &["download_bps", "upload_bps", "active_download_bps", "active_upload_bps", "source", "available", "error"];
+const RULE: &[&str] = &[
+    "id", "name", "enabled", "target", "when", "then", "app_names", "active", "next_change", "used_bytes", "period_start", "period_end", "error",
+];
 
 pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> Result<Value, String> {
     let request = read(request).ok_or(UNKNOWN)?;
@@ -177,6 +190,11 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             let limits = ask(json!({ "cmd": "limits" })).await?;
             Ok(json!({ "limits": rows(&limits["limits"], &["app", "exe_path", "download_bps", "upload_bps"]), "error": limits["error"] }))
         }
+        Request::ComputerLimit => Ok(keep(&ask(json!({ "cmd": "computer_limit" })).await?, COMPUTER)),
+        Request::AutoRules => {
+            let rules = ask(json!({ "cmd": "auto_rules" })).await?;
+            Ok(json!({ "rules": rows(&rules["rules"], RULE), "error": rules["error"] }))
+        }
         Request::Icon { app } => icon(find_app(service, &app).await?).await,
         Request::Lock => {
             let lock = ask(json!({ "cmd": "lock" })).await?;
@@ -200,6 +218,12 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             let app = find_app(service, &app).await?;
             ask(json!({ "cmd": "limit", "app": app, "down": down, "up": up, "off": off, "replace": replace })).await
         }
+        Request::ComputerLimitSet { down, up } => ask(json!({ "cmd": "computer_limit_set", "down": down, "up": up })).await,
+        Request::AutoRuleSave { rule } => {
+            check_rule_apps(service, &rule).await?;
+            ask(json!({ "cmd": "auto_rule_save", "rule": rule })).await
+        }
+        Request::AutoRuleDelete { id } => ask(json!({ "cmd": "auto_rule_delete", "id": id })).await,
         Request::Panic => ask(json!({ "cmd": "panic" })).await,
     }
 }
@@ -224,6 +248,20 @@ async fn find_app(service: &dyn Service, path: &str) -> Result<String, String> {
     let apps = service.ask(json!({ "cmd": "apps" })).await?;
     let known = apps["apps"].as_array().is_some_and(|apps| apps.iter().any(|a| a["exe_path"] == path));
     known.then(|| path.to_string()).ok_or_else(|| format!("Nettle on that PC does not know the app {path}."))
+}
+
+/// An app that a rule here already names is fine too, so that a rule for an app that is gone can still be changed.
+async fn check_rule_apps(service: &dyn Service, rule: &Value) -> Result<(), String> {
+    let Some(wanted) = rule["target"]["apps"].as_array() else { return Ok(()) };
+    let apps = service.ask(json!({ "cmd": "apps" })).await?;
+    let rules = service.ask(json!({ "cmd": "auto_rules" })).await?;
+    let list = |answer: &Value| answer.as_array().cloned().unwrap_or_default();
+    let mut known: Vec<Value> = list(&apps["apps"]).iter().map(|a| a["exe_path"].clone()).collect();
+    known.extend(list(&rules["rules"]).iter().flat_map(|r| list(&r["target"]["apps"])));
+    match wanted.iter().find(|app| !app.is_string() || !known.contains(app)) {
+        Some(app) => Err(format!("Nettle on that PC does not know the app {}.", app.as_str().unwrap_or_default())),
+        None => Ok(()),
+    }
 }
 
 async fn known_app(service: &dyn Service, path: Option<String>) -> Result<Option<String>, String> {

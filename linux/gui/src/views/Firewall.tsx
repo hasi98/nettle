@@ -1,39 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { request, usePolled } from "../api";
 import { useLive } from "../live";
 import { BlockDialog } from "../manage/BlockDialog";
-import { AppsTable, RulesView, sortApps, type Actions, type AppSort, type Target } from "../manage/FirewallTables";
+import { AppsTable, RulesView as RulesAndLog, sortApps, type Actions, type AppSort, type Target } from "../manage/FirewallTables";
 import { LimitDialog } from "../manage/LimitDialog";
 import { allowRequest, mergeApps, type Direction, type FirewallApp } from "../manage/logic";
 import { Failure, useAction } from "../manage/parts";
 import { openedWith } from "../nav";
+import { changeRefusal } from "../remote/logic";
+import { useVisible } from "../remote/useRemote";
+import { localRules } from "../remoteApi";
+import { appMarks, stillBlocked, type RuleRow } from "../rules/logic";
+import { RulesView } from "../rules/RulesView";
+import { useRules } from "../rules/useRules";
 import { AppPanel } from "../traffic/AppPanel";
 import type { AppRow, Limit, Rule } from "../types";
-import { Empty, Modal, Notice, Search, Segments } from "../ui";
+import { AppMark, Empty, Modal, Notice, Search, Segments } from "../ui";
 
 const OPEN_APP = "nettle.firewall.app";
 const fileName = (path: string) => path.split("/").pop() || path;
 
-type Tab = "apps" | "rules";
+type Tab = "apps" | "rules" | "limits";
+const NO_RULES: RuleRow[] = [];
 type Dialog = { kind: "block"; app: Target; way?: Direction } | { kind: "limit"; app: Target } | { kind: "all" };
 type Filter = "all" | "active" | "blocked" | "limited";
 const FILTERS: Record<Filter, (app: FirewallApp) => boolean> = {
   all: () => true,
   active: (app) => app.down_bps + app.up_bps > 0,
-  blocked: (app) => app.blocked.length > 0,
-  limited: (app) => app.limit !== null,
+  blocked: (app) => app.blocked.length > 0 || app.mark?.blocked === true,
+  limited: (app) => app.limit !== null || app.mark?.blocked === false,
 };
 const FILTER_NAMES: Record<Filter, string> = { all: "All", active: "Active", blocked: "Blocked", limited: "Limited" };
 
-function RemoveAll({ onClose, onDone }: { onClose: () => void; onDone: (text: string) => void }) {
+function RemoveAll({ auto, onClose, onDone }: { /** The service knows automatic rules. */ auto: boolean; onClose: () => void; onDone: (text: string) => void }) {
   const { busy, error, run } = useAction();
   const remove = async () => {
     if (await run("panic", () => request("panic"))) onDone("Removed all blocks and limits.");
   };
   return <Modal title="Clear all rules?" onClose={onClose}>
     <div className="mg-form">
-      <p className="mg-hint">This removes every block and speed limit. Every app can use the network again at full speed. This cannot be undone.</p>
+      <p className="mg-hint">This removes every block and speed limit.{auto && " The whole computer limit and all automatic rules are turned off too. Automatic rules stay in the list."} Every app can use the network again at full speed. This cannot be undone.</p>
       <Failure error={error} />
       <div className="mg-actions">
         <button type="button" className="mg-button" data-focus onClick={onClose}>Cancel</button>
@@ -45,12 +52,12 @@ function RemoveAll({ onClose, onDone }: { onClose: () => void; onDone: (text: st
 
 export default function Firewall() {
   const [opened] = useState(() => {
-    const { app, action } = openedWith("firewall");
-    return { path: app ?? sessionStorage.getItem(OPEN_APP) ?? "", action };
+    const { app, action, tab = "apps" as Tab } = openedWith("firewall");
+    return { path: app ?? sessionStorage.getItem(OPEN_APP) ?? "", action, tab };
   });
   const [search, setSearch] = useState(opened.path);
   useEffect(() => sessionStorage.removeItem(OPEN_APP), []);
-  const [tab, setTab] = useState<Tab>("apps");
+  const [tab, setTab] = useState<Tab>(opened.tab);
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<AppSort>({ by: "down", down: true });
   const [dialog, setDialog] = useState<Dialog | null>(
@@ -64,63 +71,85 @@ export default function Firewall() {
   const rules = usePolled<{ rules: Rule[] }>("rules", {}, 3000);
   const limits = usePolled<{ limits: Limit[]; error: string | null }>("limits", {}, 3000);
 
+  const pickable = useMemo(() => (known.data?.apps ?? []).filter((a) => !changeRefusal(a.exe_path, "linux")).map((a) => ({ path: a.exe_path, name: a.name })), [known.data]);
+  const api = localRules(pickable);
+  const autoRules = useRules("this pc", api, useVisible(), tab);
+  const auto = autoRules.data?.rules ?? NO_RULES;
+  const marks = useMemo(() => appMarks(auto, "linux"), [auto]);
+  const [shownRule, setShownRule] = useState<{ id: number; turn: number } | null>(null);
+  const openTab = (next: Tab) => { setShownRule(null); setTab(next); };
+
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(null), 6000);
     return () => clearTimeout(timer);
   }, [message]);
 
-  const refresh = () => { rules.refresh(); limits.refresh(); known.refresh(); };
+  const refresh = () => { rules.refresh(); limits.refresh(); known.refresh(); autoRules.reload(); };
   const done = (text: string) => { setDialog(null); setMessage(text); refresh(); };
-  const change = async (name: string, app: Target, make: () => Promise<unknown>, text: string) => {
+  const change = async (name: string, app: Target, make: () => Promise<unknown>, text: string | (() => string)) => {
     setMessage(null);
-    if (await run(`${name} ${app.exe_path}`, make)) setMessage(text);
+    if (await run(`${name} ${app.exe_path}`, make)) setMessage(typeof text === "string" ? text : text());
     refresh();
   };
   const allow = async (app: Target, way: Direction) => {
     // Asked again, because the list on screen can be seconds old and the other direction may have changed.
     const { rules: now } = await request<{ rules: Rule[] }>("rules");
     const { cmd, params } = allowRequest(now, app.exe_path, way, Date.now() / 1000);
-    return request(cmd, params);
+    const { still_blocked_by: rule } = await request<{ still_blocked_by?: { id: number } | null }>(cmd, params);
+    const side = way === "in" ? "inbound" : "outbound";
+    if (rule) return stillBlocked(app.name, { rule: rule.id, blocked: true, text: "" }, auto)!;
+    // The other direction is still blocked by hand.
+    if (cmd === "block" && marks.get(app.exe_path)?.blocked) return `${app.name}: your ${side} block is removed. An automatic rule still blocks it.`;
+    return `${app.name}: ${side} traffic is allowed.`;
   };
   const actions: Actions = {
     busy,
     onBlock: (app, way) => setDialog({ kind: "block", app, way }),
     onChange: (app) => setDialog({ kind: "block", app }),
     onLimit: (app) => setDialog({ kind: "limit", app }),
-    onAllow: (app, way) => void change("allow", app, () => allow(app, way), `${app.name}: ${way === "in" ? "inbound" : "outbound"} traffic is allowed.`),
+    onAllow: (app, way) => {
+      let text = "";
+      void change("allow", app, async () => { text = await allow(app, way); }, () => text);
+    },
     onUnlimit: (app) => void change("unlimit", app, () => request("limit", { app: app.exe_path, down: null, up: null, off: true }), `Removed the limit of ${app.name}.`),
+    onRule: (id) => { setShownRule((old) => ({ id, turn: (old?.turn ?? 0) + 1 })); setTab("limits"); },
   };
 
   const loadError = known.error ?? rules.error ?? limits.error;
   const ready = Boolean(known.data && rules.data && limits.data);
-  const all = ready ? mergeApps(known.data!.apps, live.error ? null : live.now, rules.data!.rules, limits.data!.limits) : [];
+  const all = ready ? mergeApps(known.data!.apps, live.error ? null : live.now, rules.data!.rules, limits.data!.limits, marks) : [];
   const wanted = search.trim().toLowerCase();
   const found = all.filter((app) => `${app.name} ${app.exe_path}`.toLowerCase().includes(wanted));
   const shown = sortApps(found.filter(FILTERS[filter]), sort);
   const ruleRows = rules.data?.rules.filter((r) => `${r.app_name} ${r.exe_path}`.toLowerCase().includes(wanted)) ?? [];
   const limitRows = limits.data?.limits.filter((l) => `${l.app} ${l.exe_path}`.toLowerCase().includes(wanted)) ?? [];
   const ruleCount = (rules.data?.rules.length ?? 0) + (limits.data?.limits.length ?? 0);
+  const limit = autoRules.data?.limit;
+  const nothingSet = !ruleCount && !auto.some((rule) => rule.enabled) && !limit?.download_bps && !limit?.upload_bps;
   const target = dialog && dialog.kind !== "all" ? all.find((app) => app.exe_path === dialog.app.exe_path) : undefined;
   const path = search.trim();
 
   return <div className="mg">
     <div className="mg-tools">
-      <Segments value={tab} onChange={setTab} label="Firewall"
-        options={[{ value: "apps", label: `Apps (${all.length})` }, { value: "rules", label: `Rules & Log (${ruleCount})` }]} />
+      <Segments value={tab} onChange={openTab} label="Firewall"
+        options={[{ value: "apps", label: `Apps (${all.length})` }, { value: "rules", label: `Rules & Log (${ruleCount})` }, { value: "limits", label: "Limits & schedules" }]} />
       {tab === "apps" && <div className="mg-chips"><Segments value={filter} onChange={setFilter} label="Show"
         options={(["all", "active", "blocked", "limited"] as const).map((value) => ({ value, label: `${FILTER_NAMES[value]} (${found.filter(FILTERS[value]).length})` }))} /></div>}
-      <div className="mg-right">
+      {tab !== "limits" && <div className="mg-right">
         <Search value={search} onChange={setSearch} label="Search applications" placeholder="Search apps..." />
-        {tab === "rules" && <button type="button" className="mg-button mg-dangertext" disabled={!ruleCount} onClick={() => setDialog({ kind: "all" })}>Clear all rules</button>}
-      </div>
+        {tab === "rules" && <button type="button" className="mg-button mg-dangertext" disabled={nothingSet} onClick={() => setDialog({ kind: "all" })}>Clear all rules</button>}
+      </div>}
     </div>
     <div className="mg-toast" role="status">{message && <Notice kind="info">{message}</Notice>}</div>
     <Failure error={error} onClose={() => setError(null)} />
     <Failure error={loadError} />
     <div className="nt-split mg-split"><div className="mg-scroll">
-      {!ready ? !loadError && <p className="mg-none" role="status">Loading apps...</p>
-          : tab === "rules" ? <RulesView rules={ruleRows} limits={limitRows} limitError={limits.data!.error} actions={actions} />
+      {tab === "limits" ? <RulesView rules={autoRules} show={shownRule} place={{
+        api, computer: null, os: "linux", canChange: true, apps: pickable, icon: (name, path) => <AppMark name={name} exePath={path} size={22} />,
+      }} />
+        : !ready ? !loadError && <p className="mg-none" role="status">Loading apps...</p>
+          : tab === "rules" ? <RulesAndLog rules={ruleRows} limits={limitRows} limitError={limits.data!.error} actions={actions} />
             : shown.length ? <AppsTable apps={shown} sort={sort} onSort={setSort} orderKey={`${sort.by} ${sort.down} ${filter} ${search}`} actions={actions}
               selected={details?.exe_path ?? null} onOpen={(app) => setDetails((before) => (before?.exe_path === app.exe_path ? null : { name: app.name, exe_path: app.exe_path }))} />
               : all.length && !(found.length === 0 && path.startsWith("/")) ? <Empty title="No applications match the current filter">
@@ -138,6 +167,6 @@ export default function Firewall() {
     </div>
     {dialog?.kind === "block" && <BlockDialog key={String(ready)} app={{ ...dialog.app, name: target?.name ?? dialog.app.name }} blocked={target?.blocked ?? []} way={dialog.way} onClose={() => { setDialog(null); refresh(); }} onDone={done} />}
     {dialog?.kind === "limit" && <LimitDialog key={String(ready)} app={{ ...dialog.app, name: target?.name ?? dialog.app.name }} limit={target?.limit ?? null} onClose={() => { setDialog(null); refresh(); }} onDone={done} />}
-    {dialog?.kind === "all" && <RemoveAll onClose={() => { setDialog(null); refresh(); }} onDone={done} />}
+    {dialog?.kind === "all" && <RemoveAll auto={autoRules.data !== null} onClose={() => { setDialog(null); refresh(); }} onDone={done} />}
   </div>;
 }

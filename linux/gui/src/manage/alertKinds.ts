@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { AlertKind } from "../types";
+import type { Alert, AlertKind } from "../types";
 
 /** `chip` filters the list, `label` stands beside an alert and `setting` in the settings. */
 export const ALERT_KINDS: ReadonlyArray<{ kind: AlertKind; chip: string; label: string; badge: string; setting: string }> = [
   { kind: "new-app", chip: "New apps", label: "First network activity", badge: "NEW", setting: "First activity of a new app" },
   { kind: "spike", chip: "Spikes", label: "Bandwidth spike", badge: "!", setting: "Bandwidth spikes" },
   { kind: "new-hosts", chip: "New hosts", label: "New destinations", badge: "HOST", setting: "New hosts for a known app (daily digest)" },
-  { kind: "data-plan", chip: "Data plan", label: "Data plan limit", badge: "%", setting: "Data plan limits" },
+  { kind: "data-plan", chip: "Data use", label: "Data plan limit", badge: "%", setting: "Data plan limits and used up allowances" },
   { kind: "new-device", chip: "Devices", label: "New device", badge: "LAN", setting: "New devices on local networks" },
 ];
+
+/** The service uses the kind of the data plan for an automatic rule whose allowance is used up. Only the title tells. */
+export const isAllowance = (alert: Pick<Alert, "kind" | "title">) => alert.kind === "data-plan" && alert.title.startsWith("Data allowance used up");
+
+export const alertLabel = (alert: Pick<Alert, "kind" | "title">): string =>
+  isAllowance(alert) ? "Data allowance used up" : ALERT_KINDS.find((k) => k.kind === alert.kind)?.label ?? "Alert";
 
 const dayStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 

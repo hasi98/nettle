@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, type ReactNode } from "react";
-import { remote } from "../remoteApi";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { remote, remoteRules } from "../remoteApi";
 import type { RemoteConnection, RemoteDevice, RemoteHello, RemoteLive, RemoteLockStatus, RemoteStatusInfo, RemoteUsage } from "../remoteTypes";
 import { formatBytes, formatRate } from "../format";
 import { AppsPanel, BlockDialog, LimitDialog, loadApps, type AppsData } from "./AppsPanel";
@@ -9,11 +9,14 @@ import { Legend, LiveChart } from "./Charts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 import { nameOf, osOf } from "./DeviceList";
 import { HistoryPanel, type HistoryRange } from "./HistoryPanel";
-import { plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
+import { appMarks, pathKey, stillBlocked, type RuleRow } from "../rules/logic";
+import { RulesView } from "../rules/RulesView";
+import { useRules } from "../rules/useRules";
+import { changeRefusal, plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
 import { Problem } from "./Problem";
 import { RemoteLock } from "./RemoteLock";
 import { Icon } from "../ui";
-import { Choice, Confirm, Menu, OsMark, StateDot, stateText, type MenuItem } from "./ui";
+import { AppMark, Choice, Confirm, Menu, OsMark, StateDot, stateText, type MenuItem } from "./ui";
 import { useTable } from "./useRemote";
 
 export interface DeviceActions {
@@ -68,7 +71,8 @@ export function Waiting({ text, busy = false, children }: { text: string; busy?:
   return <div className="rm-waiting">{busy && <i className="rm-spinner" aria-hidden="true" />}<strong>{text}</strong>{children}</div>;
 }
 
-type Tab = "apps" | "connections" | "history";
+type Tab = "apps" | "connections" | "history" | "limits";
+const NO_RULES: RuleRow[] = [];
 type Open = { kind: "block" | "limit"; app: AppRow } | { kind: "panic" | "lock" } | null;
 const CONNECTIONS = 200;
 
@@ -93,10 +97,12 @@ function Connected({ device, hello, live, trail, paused }: {
   const show = <T,>(set: (value: T) => void) => (value: T) => { set(value); setLoadError(""); };
 
   useTable({ name: `${id} status`, on: !paused, again: changes, load: () => remote.status(id), done: setTotals, failed });
+  // A server sends no icons.
+  const iconsFrom = device.kind === "pc" ? id : null;
   // An older Nettle has no lock and answers with an error.
   const canLock = device.kind === "pc" && hello.can_control && lock?.available === true;
   useTable({ name: `${id} lock`, on: !paused && device.kind === "pc" && hello.can_control, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
-  useTable({ name: `${id} apps`, on: !paused && tab === "apps", again: changes, load: () => loadApps(id), done: show(setApps), failed });
+  useTable({ name: `${id} apps`, on: !paused && (tab === "apps" || tab === "limits"), again: changes, load: () => loadApps(id), done: show(setApps), failed });
   useTable({
     name: `${id} connections`, on: !paused && tab === "connections", again: 0,
     load: () => remote.connections(id, CONNECTIONS), done: show(setConnections), failed,
@@ -105,6 +111,14 @@ function Connected({ device, hello, live, trail, paused }: {
     name: `${id} usage`, on: !paused && tab === "history", again: range,
     load: () => remote.usage(id, range).then(data => ({ range, data })), done: show(setUsage), failed,
   });
+
+  const pickable = useMemo(() => (apps?.apps ?? []).filter(a => !changeRefusal(a.exe_path, hello.os))
+    .map(a => ({ path: a.exe_path, name: plain(a.name) || plain(a.exe_path) })), [apps, hello.os]);
+  const api = remoteRules(id, hello.os, pickable);
+  const autoRules = useRules(id, api, !paused && (tab === "apps" || tab === "limits"), changes);
+  const auto = autoRules.data?.rules ?? NO_RULES;
+  const marks = useMemo(() => appMarks(auto, hello.os), [auto, hello.os]);
+  const [shownRule, setShownRule] = useState<{ id: number; turn: number } | null>(null);
 
   useEffect(() => {
     if (!notice || notice.bad) return;
@@ -117,7 +131,7 @@ function Connected({ device, hello, live, trail, paused }: {
     setBusy(true);
     try {
       await remote.unblock(id, app.path);
-      changed(`${app.name} can use the network again.`);
+      changed(stillBlocked(app.name, marks.get(pathKey(app.path, hello.os)), auto) ?? `${app.name} can use the network again.`);
     } catch (e) {
       setNotice({ text: plain(toRemoteError(e).message), bad: true });
     } finally {
@@ -142,17 +156,18 @@ function Connected({ device, hello, live, trail, paused }: {
       <div className="rm-live"><Legend lines /><LiveChart trail={trail} /></div>
     </div>
     <div className="rm-tools">
-      <Choice<Tab> tabs label="What to show" value={tab} onChange={next => { setTab(next); setSearch(""); setLoadError(""); }} options={[
+      <Choice<Tab> tabs label="What to show" value={tab} onChange={next => { setTab(next); setSearch(""); setLoadError(""); setShownRule(null); }} options={[
         { id: "apps", label: "Apps" }, { id: "connections", label: "Connections" }, { id: "history", label: "History" },
+        { id: "limits", label: "Limits & schedules" },
       ]} />
       {tab === "history"
         ? <Choice<HistoryRange> label="Period" value={range} onChange={setRange} options={([7, 30, 90] as const).map(days => ({ id: days, label: `${days} days` }))} />
-        : <label className="rm-search"><Icon path="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" size={13} />
+        : tab !== "limits" && <label className="rm-search"><Icon path="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" size={13} />
           <input type="search" aria-label={`Search ${tab}`} placeholder={tab === "apps" ? "Search apps…" : "Search connections…"} autoComplete="off" spellCheck={false}
             value={search} onChange={e => setSearch(e.target.value)} /></label>}
     </div>
-    {!canChange && tab === "apps" && <p className="rm-strip"><b>View only.</b> {viewOnlyReason(device)}</p>}
-    {tab === "apps" && lock?.locked && !lock.mine && <p className="rm-strip"><b>Locked.</b> {lock.owner ? `Only ${plain(lock.owner.name)} can change this computer.` : "Changes have to be allowed on that computer."}</p>}
+    {!canChange && (tab === "apps" || tab === "limits") && <p className="rm-strip"><b>View only.</b> {viewOnlyReason(device)}</p>}
+    {(tab === "apps" || tab === "limits") && lock?.locked && !lock.mine && <p className="rm-strip"><b>Locked.</b> {lock.owner ? `Only ${plain(lock.owner.name)} can change this computer.` : "Changes have to be allowed on that computer."}</p>}
     {tab === "apps" && apps?.limitsError && <p className="rm-strip" data-bad>Speed limits do not work on this computer now: {plain(apps.limitsError)}</p>}
     {loadError && <p className="rm-strip" data-bad role="status">Could not refresh. {loadError}</p>}
     <div role="status">
@@ -160,10 +175,18 @@ function Connected({ device, hello, live, trail, paused }: {
         <button type="button" aria-label="Close message" onClick={() => setNotice(null)}>✕</button></p>}
     </div>
     <div role="tabpanel" aria-label={tab} className="rm-panel">
-      {tab === "apps" && <AppsPanel iconsFrom={device.kind === "pc" ? id : null} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy}
+      {tab === "apps" && <AppsPanel iconsFrom={iconsFrom} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy} marks={marks}
+        onRule={rule => { setShownRule(old => ({ id: rule, turn: (old?.turn ?? 0) + 1 })); setTab("limits"); setSearch(""); }}
         onBlock={app => setOpen({ kind: "block", app })} onLimit={app => setOpen({ kind: "limit", app })} onUnblock={app => void unblock(app)} />}
       {tab === "connections" && <ConnectionsPanel rows={connections} search={search} />}
-      {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={device.kind === "pc" ? id : null} />}
+      {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={iconsFrom} />}
+      {tab === "limits" && (
+        <div className="rm-scroll">
+          <RulesView rules={autoRules} show={shownRule} place={{
+            api, computer, os: hello.os, canChange, apps: pickable, icon: (name, path) => <AppMark name={name} path={path} from={iconsFrom} />,
+          }} />
+        </div>
+      )}
     </div>
     {tab === "apps" && canChange && (blocked + limited > 0 || canLock) && (
       <footer className="rm-foot">
@@ -177,7 +200,7 @@ function Connected({ device, hello, live, trail, paused }: {
     {open?.kind === "panic" && (
       <Confirm title={`Remove all blocks and limits on ${computer}?`} action="Remove all" onClose={() => setOpen(null)}
         onConfirm={() => remote.panic(id)} onDone={() => changed(`All blocks and limits on ${computer} are removed.`)}>
-        Every app on that computer can use the network again, at full speed.
+        Every app on that computer can use the network again, at full speed.{autoRules.data && " The whole computer limit and all automatic rules there are turned off too. Automatic rules stay in the list."}
       </Confirm>
     )}
   </>;

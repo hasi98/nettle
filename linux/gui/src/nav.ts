@@ -15,6 +15,8 @@ export interface Opening {
   /** Firewall: path of a program, and what the user wants to do with it. */
   app?: string;
   action?: "block" | "limit";
+  /** Firewall: the tab to start with. */
+  tab?: "limits";
   /** Alerts: the alert to open. */
   alert?: number;
   /** Settings: the section to start with. */

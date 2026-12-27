@@ -124,8 +124,8 @@ export function Command({ text }: { text: string }) {
  * A modal window. The browser keeps the focus inside, closes it on Escape and gives the focus back.
  * The element with `data-focus` gets the focus first.
  */
-export function Dialog({ title, onClose, children, alert = false }: {
-  title: ReactNode; onClose: () => void; children: ReactNode; alert?: boolean;
+export function Dialog({ title, onClose, children, alert = false, wide = false }: {
+  title: ReactNode; onClose: () => void; children: ReactNode; alert?: boolean; wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -136,7 +136,7 @@ export function Dialog({ title, onClose, children, alert = false }: {
     return () => dialog?.close();
   }, []);
   return (
-    <dialog ref={ref} role={alert ? "alertdialog" : undefined} aria-labelledby={id} className="rm-dialog"
+    <dialog ref={ref} role={alert ? "alertdialog" : undefined} aria-labelledby={id} className="rm-dialog" data-wide={wide || undefined}
       onCancel={e => { e.preventDefault(); onClose(); }}
       onClose={() => { if (!ref.current?.open) onClose(); }}>
       <h2 id={id}>{title}</h2>

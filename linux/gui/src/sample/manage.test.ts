@@ -24,7 +24,7 @@ it("replaces a block and a limit in one step", () => {
 
 it("marks alerts as read up to an id", () => {
   const unread = () => (answer("alerts", { after: null, unread: true, limit: 100 }) as Alerts).alerts.map((a) => a.id);
-  expect(unread()).toEqual([41, 40, 39]);
+  expect(unread()).toEqual([42, 41, 40, 39]);
   answer("alerts_read", { up_to: 40 });
-  expect(unread()).toEqual([41]);
+  expect(unread()).toEqual([42, 41]);
 });
