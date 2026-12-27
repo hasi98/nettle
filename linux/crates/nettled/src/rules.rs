@@ -262,6 +262,10 @@ impl Rules {
         self.automatic.list(&self.db())
     }
 
+    pub fn apps_of_rule(&self, id: i64) -> Vec<String> {
+        self.automatic.apps_of(id)
+    }
+
     /// Apps can be given by name or path, as for a block.
     pub fn save_automatic_rule(&self, rule: Value) -> Result<Value, String> {
         let mut rule: AutoRule = serde_json::from_value(rule).map_err(|e| format!("This is not a rule: {e}."))?;
@@ -269,7 +273,9 @@ impl Rules {
         rule.validate()?;
         let mut db = self.db();
         if let Target::Apps { apps } = &mut rule.target {
-            for app in apps {
+            // One that the rule names already stays as it is, even if that program is gone.
+            let kept = self.automatic.apps_of(rule.id);
+            for app in apps.iter_mut().filter(|app| !kept.contains(app)) {
                 *app = self.app(&mut db, app)?.exe_path;
             }
         }

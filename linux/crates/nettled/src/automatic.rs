@@ -391,6 +391,14 @@ impl Automatic {
         json!({ "rules": rules, "error": state.damaged })
     }
 
+    /// The paths that this rule names. Empty if there is no such rule.
+    pub fn apps_of(&self, id: i64) -> Vec<String> {
+        match self.state().saved.rules.iter().find(|r| r.id == id).map(|r| &r.target) {
+            Some(Target::Apps { apps }) => apps.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The active rule that blocks this app, if any.
     pub fn blocks(&self, exe_path: &str) -> Option<AutoRule> {
         let state = self.state();
