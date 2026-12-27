@@ -39,6 +39,8 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"connections","app":null,"limit":200}` | `connections: [{app, proto, remote_addr, remote_port, domain, domain_source, country, organization, service, first_seen, last_seen, bytes_down, bytes_up}]` | |
 | `{"cmd":"rules"}` | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` | |
 | `{"cmd":"limits"}` | `limits: [{app, exe_path, download_bps, upload_bps}], error` | |
+| `{"cmd":"computer_limit"}` | `download_bps, upload_bps, active_download_bps, active_upload_bps, source, available, error` | |
+| `{"cmd":"auto_rules"}` | `rules: [RULE], error` | |
 | `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Desktop PCs only | |
 | `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. `available` is false if that PC cannot be locked, for example with the portable app. An older Nettle answers with an error | |
 | `{"cmd":"lock_challenge"}` | `service, nonce, key, signature` | |
@@ -47,9 +49,35 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"block","app":PATH,"directions":["in","out"],"seconds":null}` | `app, exe_path, expires_at` | yes |
 | `{"cmd":"unblock","app":PATH}` | `app, exe_path` | yes |
 | `{"cmd":"limit","app":PATH,"down":N,"up":N,"off":false}` | `app, exe_path, download_bps, upload_bps` | yes |
+| `{"cmd":"computer_limit_set","down":N,"up":N}` | as `computer_limit` | yes |
+| `{"cmd":"auto_rule_save","rule":RULE}` | the saved `RULE` | yes |
+| `{"cmd":"auto_rule_delete","id":3}` | `{}` | yes |
 | `{"cmd":"panic"}` | `blocks, limits` | yes |
 
-`limit` changes only the directions given. `off` removes both. Answers can contain extra fields, which clients ignore.
+`limit` changes only the directions given. `off` removes both. `panic` also turns off the limit of the whole computer and all automatic rules, which stay saved. Answers can contain extra fields, which clients ignore.
+
+## Limits and schedules
+
+From Nettle 1.3 for Windows and the Linux version that came with it. An older Nettle answers these requests with an error that starts with `Unknown request.`
+
+`computer_limit_set` always sets both directions, and `null` means no limit in that direction. `source` tells what sets the limit that works now: `manual`, `auto` (a rule) or `null` (none).
+
+A `RULE` to save:
+
+```json
+{"id":3,"name":"Night","enabled":true,
+ "target":{"kind":"apps","apps":["C:\\Games\\game.exe"]},
+ "when":{"kind":"schedule","days":[1,2,3,4,5],"from":"22:00","to":"07:00"},
+ "then":{"kind":"block"}}
+```
+
+- `id` is `null` for a new rule.
+- `target` can also be `{"kind":"computer"}`, which can only be limited, not blocked.
+- `days` are the days on which the time starts, 1 is Monday. Times are the local time of the PC that has the rule. If `to` is earlier than `from`, the time ends the next day. If both are the same, the rule works the whole day, from midnight to midnight.
+- `when` can also be `{"kind":"allowance","bytes":N,"period":"day","reset_day":1}`. `period` is `day`, `week` or `month`. `reset_day` is 1 to 7 for a week and 1 to 31 for a month.
+- `then` can also be `{"kind":"limit","down":N,"up":N}`, where one of the two may be `null`.
+
+Rules in answers also have `app_names, active, next_change, used_bytes, period_start, period_end, error`.
 
 ## A locked PC
 

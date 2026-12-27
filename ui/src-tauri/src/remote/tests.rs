@@ -11,7 +11,7 @@ use nettle_lock::{open, verify_command, Challenge, EphemeralPrivateKey, LOCKED};
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout, Instant};
 
-use super::answers::{answer, Greeter, Service};
+use super::answers::{after, answer, After, Greeter, Service};
 use super::net::{bind, PcLink, REMOTE_ALPN};
 use super::store::Device;
 use super::*;
@@ -109,6 +109,12 @@ impl Service for Fake {
     fn limits(&self) -> BoxFuture<'_, Result<SpeedLimitsResponse, String>> {
         self.reply(self.current())
     }
+    fn computer_limit(&self) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "download_bps": MIB, "upload_bps": null, "source": "manual", "available": true, "error": null }))
+    }
+    fn auto_rules(&self) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "rules": [{ "id": 3, "app_names": ["Steam"], "active": true }], "error": null }))
+    }
     fn change(&self, command: String, signed: Option<(String, String)>) -> BoxFuture<'_, Result<Value, String>> {
         let result = self.run(&command, signed);
         Box::pin(async { result })
@@ -136,13 +142,16 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 5] {
+fn changing_requests() -> [Value; 8] {
     [
         json!({ "cmd": "block", "app": CHROME, "directions": ["in", "out"], "seconds": null }),
         json!({ "cmd": "unblock", "app": CHROME }),
         json!({ "cmd": "limit", "app": CHROME, "down": MIB, "up": null, "off": false }),
         json!({ "cmd": "panic" }),
         json!({ "cmd": "signed", "command": "{\"cmd\":\"panic\"}", "nonce": "", "signature": "" }),
+        json!({ "cmd": "computer_limit_set", "down": MIB, "up": null }),
+        json!({ "cmd": "auto_rule_save", "rule": { "id": null, "name": "Night", "target": { "kind": "apps", "apps": [CHROME] } } }),
+        json!({ "cmd": "auto_rule_delete", "id": 3 }),
     ]
 }
 
@@ -163,6 +172,9 @@ async fn answers_as_the_protocol_says() {
     for bad in [json!({}), json!({ "cmd": "format" }), json!({ "cmd": "signed" }), json!([1])] {
         assert!(ask(&fake, true, bad).await.unwrap_err().contains("Unknown request"));
     }
+    // Looking is allowed without control.
+    assert_eq!(ask(&fake, false, json!({ "cmd": "computer_limit" })).await.unwrap()["download_bps"], MIB);
+    assert_eq!(ask(&fake, false, json!({ "cmd": "auto_rules" })).await.unwrap()["rules"][0]["id"], 3);
     *lock(&fake.stopped) = true;
     assert!(ask(&fake, true, json!({ "cmd": "apps" })).await.unwrap_err().contains("service is not running"));
 }
@@ -191,7 +203,8 @@ async fn view_only_changes_nothing() {
 #[tokio::test]
 async fn passes_changes_on_as_they_came() {
     let fake = Fake::default();
-    for request in &changing_requests()[..4] {
+    for request in changing_requests().iter().filter(|r| r["cmd"] != "signed") {
+        assert!(matches!(after(request.to_string().as_bytes()), After::Refresh));
         ask(&fake, true, request.clone()).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(lock(&fake.commands).last().unwrap()).unwrap(), *request);
     }

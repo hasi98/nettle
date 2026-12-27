@@ -938,7 +938,7 @@ export function SettingsModal({
                             tk: "toast_spike",
                           },
                           {
-                            label: "Data plan limits",
+                            label: "Data plan limits and used up allowances",
                             hk: "history_data_plan",
                             tk: "toast_data_plan",
                           },

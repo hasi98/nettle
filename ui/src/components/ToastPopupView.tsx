@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { UiSettings } from "../types";
 import { AppIcon } from "./AppIcon";
+import { parseAlertData } from "../utils/alerts";
 
 interface ToastPayload {
   alert_id: number | null;
@@ -126,7 +127,8 @@ export function ToastPopupView() {
 
   if (!payload) return null;
 
-  const headline = headlineForKind(payload.kind, payload.title);
+  const allowance = parseAlertData(payload.data_json).auto_rule_id !== undefined;
+  const headline = allowance ? "Data allowance used up" : headlineForKind(payload.kind, payload.title);
 
   return (
     <div
@@ -159,7 +161,7 @@ export function ToastPopupView() {
               />
             )}
             <span className="truncate font-medium">
-              {payload.app_name ?? payload.title}
+              {payload.app_name ?? (allowance ? payload.title.replace("Data allowance used up: ", "") : payload.title)}
             </span>
             <span
               className="px-1.5 py-0.2 rounded text-[9px] uppercase shrink-0"

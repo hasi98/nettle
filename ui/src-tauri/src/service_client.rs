@@ -289,6 +289,8 @@ pub struct DataPlanStatus {
     pub used_pct: f64,
 }
 
+const NOT_IN_DEMO: &str = "Limits and schedules are unavailable in preview mode.";
+
 pub struct NettleClient {
     http: reqwest::Client,
     port: u16,
@@ -345,6 +347,38 @@ impl NettleClient {
         let body = serde_json::json!({ "root_id": root_id, "helper_paths": helper_paths, "upload_bps": upload_bps, "download_bps": download_bps });
         self.send_json(reqwest::Method::PUT, "/v1/speed-limit-groups", Some(&body)).await
     }
+
+    /// The limit of the whole computer. The window reads this and the automatic rules itself, so that they are described in one place.
+    pub async fn get_computer_limit(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(serde_json::json!({ "available": false, "error": NOT_IN_DEMO })); }
+        self.get_json("/v1/computer-limit").await
+    }
+
+    pub async fn set_computer_limit(&self, download_bps: Option<u64>, upload_bps: Option<u64>) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err(NOT_IN_DEMO.into()); }
+        let body = serde_json::json!({ "download_bps": download_bps, "upload_bps": upload_bps });
+        self.send_json(reqwest::Method::PUT, "/v1/computer-limit", Some(&body)).await
+    }
+
+    pub async fn get_auto_rules(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(serde_json::json!({ "rules": [], "error": null })); }
+        self.get_json("/v1/auto-rules").await
+    }
+
+    /// Adds the rule when it has no id yet.
+    pub async fn save_auto_rule(&self, rule: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err(NOT_IN_DEMO.into()); }
+        match rule["id"].as_i64() {
+            None | Some(0) => self.send_json(reqwest::Method::POST, "/v1/auto-rules", Some(rule)).await,
+            Some(id) => self.send_json(reqwest::Method::PUT, &format!("/v1/auto-rules/{id}"), Some(rule)).await,
+        }
+    }
+
+    pub async fn delete_auto_rule(&self, id: i64) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err(NOT_IN_DEMO.into()); }
+        self.send_json::<(), _>(reqwest::Method::DELETE, &format!("/v1/auto-rules/{id}"), None).await
+    }
+
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))

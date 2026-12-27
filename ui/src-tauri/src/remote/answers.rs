@@ -28,6 +28,8 @@ pub trait Service: Send + Sync {
     fn connections(&self, app_id: i64) -> Reply<'_, Vec<ConnectionRow>>;
     fn rules(&self) -> Reply<'_, Vec<FwRuleRow>>;
     fn limits(&self) -> Reply<'_, SpeedLimitsResponse>;
+    fn computer_limit(&self) -> Reply<'_, Value>;
+    fn auto_rules(&self) -> Reply<'_, Value>;
     /// Runs a changing request. `signed` is a nonce and a signature.
     fn change(&self, command: String, signed: Option<(String, String)>) -> Reply<'_, Value>;
     fn lock_status(&self) -> Reply<'_, Value>;
@@ -47,6 +49,8 @@ impl Service for NettleClient {
     fn connections(&self, app_id: i64) -> Reply<'_, Vec<ConnectionRow>> { Box::pin(self.get_connections(app_id, None)) }
     fn rules(&self) -> Reply<'_, Vec<FwRuleRow>> { Box::pin(self.get_firewall_rules()) }
     fn limits(&self) -> Reply<'_, SpeedLimitsResponse> { Box::pin(self.get_speed_limits()) }
+    fn computer_limit(&self) -> Reply<'_, Value> { Box::pin(self.get_computer_limit()) }
+    fn auto_rules(&self) -> Reply<'_, Value> { Box::pin(self.get_auto_rules()) }
     fn change(&self, command: String, signed: Option<(String, String)>) -> Reply<'_, Value> { Box::pin(self.run_command(command, signed)) }
     fn lock_status(&self) -> Reply<'_, Value> { Box::pin(NettleClient::lock_status(self)) }
     fn lock_challenge(&self) -> Reply<'_, Value> { Box::pin(self.lock_action("challenge", json!({}))) }
@@ -65,6 +69,8 @@ pub enum Request {
     Connections { app: Option<String>, limit: usize },
     Rules,
     Limits,
+    ComputerLimit,
+    AutoRules,
     Icon { app: String },
     Lock,
     LockChallenge,
@@ -75,6 +81,9 @@ pub enum Request {
     Block {},
     Unblock {},
     Limit {},
+    ComputerLimitSet {},
+    AutoRuleSave {},
+    AutoRuleDelete {},
     Panic,
     /// Any changing command, signed by the PC that manages this one. The service checks it.
     Signed { command: String, nonce: String, signature: String },
@@ -84,7 +93,7 @@ impl Request {
     /// Everything not listed counts as a change, so a new request is refused until it is added here.
     fn only_reads(&self) -> bool {
         use Request::*;
-        matches!(self, Hello | Status | Live | Apps | Usage { .. } | Connections { .. } | Rules | Limits | Icon { .. } | Lock)
+        matches!(self, Hello | Status | Live | Apps | Usage { .. } | Connections { .. } | Rules | Limits | ComputerLimit | AutoRules | Icon { .. } | Lock)
     }
 }
 
@@ -99,7 +108,7 @@ pub enum After {
 pub fn after(request: &[u8]) -> After {
     use Request::*;
     match serde_json::from_slice::<Value>(request).and_then(serde_json::from_value::<Request>) {
-        Ok(Block {} | Unblock {} | Limit {} | Panic | Signed { .. }) => After::Refresh,
+        Ok(Block {} | Unblock {} | Limit {} | ComputerLimitSet {} | AutoRuleSave {} | AutoRuleDelete {} | Panic | Signed { .. }) => After::Refresh,
         Ok(AskForLock) => After::AskForLock,
         _ => After::Nothing,
     }
@@ -142,6 +151,8 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             json!({ "rules": rules.iter().map(row).collect::<Vec<_>>() })
         }),
         Request::Limits => limits(service).await,
+        Request::ComputerLimit => service.computer_limit().await,
+        Request::AutoRules => service.auto_rules().await,
         Request::Icon { app } => icon(service, &app).await,
         Request::Lock => service.lock_status().await.map(with_account),
         Request::LockChallenge => service.lock_challenge().await,
@@ -149,7 +160,8 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             Ok(lock) if lock["available"] != true => Err("The lock needs the installed Nettle on that PC, not the portable one.".into()),
             lock => lock.map(|_| json!({})),
         },
-        Request::Block {} | Request::Unblock {} | Request::Limit {} | Request::Panic => service.change(text.to_string(), None).await,
+        Request::Block {} | Request::Unblock {} | Request::Limit {} | Request::ComputerLimitSet {} | Request::AutoRuleSave {} | Request::AutoRuleDelete {}
+        | Request::Panic => service.change(text.to_string(), None).await,
         Request::Signed { command, nonce, signature } => service.change(command, Some((nonce, signature))).await,
     };
     result.map_err(|e| {

@@ -14,6 +14,7 @@ import type {
 } from "../types";
 import { getBlockRefusal } from "../utils/firewall";
 import { formatBytes } from "../utils/format";
+import { parseAlertData } from "../utils/alerts";
 import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import { CountryFlag } from "./CountryFlag";
@@ -26,28 +27,11 @@ const CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: "first-app", label: "New apps" },
   { id: "spike", label: "Spikes" },
   { id: "new-hosts", label: "New hosts" },
-  { id: "data-plan", label: "Data plan" },
+  { id: "data-plan", label: "Data use" },
   { id: "new-device", label: "Devices" },
 ];
 
-interface ParsedAlertData {
-  exe_path?: string;
-  sha256?: string;
-  direction?: string;
-  peak_at?: number;
-  domains?: string[];
-  hosts?: Array<{ host: string; country_code?: string | null; bytes?: number }>;
-}
-
-function parseAlertData(raw: string): ParsedAlertData {
-  try {
-    return JSON.parse(raw) as ParsedAlertData;
-  } catch {
-    return {};
-  }
-}
-
-function kindLabel(kind: AlertKind): string {
+function kindLabel(kind: AlertKind, allowance: boolean): string {
   switch (kind) {
     case "first-app":
       return "First network activity";
@@ -56,9 +40,12 @@ function kindLabel(kind: AlertKind): string {
     case "new-hosts":
       return "New destinations";
     case "data-plan":
-      return "Data plan limit";
+      return allowance ? "Data allowance used up" : "Data plan limit";
     case "new-device":
       return "New device";
+    default:
+      // From a service that is newer than this window.
+      return "Alert";
   }
 }
 
@@ -107,9 +94,9 @@ function AlertBadge({ kind, severity }: { kind: AlertKind; severity: AlertRow["s
   return (
     <span
       className="w-7 h-7 rounded-full flex items-center justify-center text-[8px] font-bold tracking-tight shrink-0"
-      style={{ backgroundColor: "#5c7d99", color: "#fff" }}
+      style={{ backgroundColor: kind === "data-plan" ? "var(--status-warn)" : "#5c7d99", color: "#fff" }}
     >
-      HOST
+      {kind === "data-plan" ? "DATA" : kind === "new-device" ? "DEV" : kind === "new-hosts" ? "HOST" : "INFO"}
     </span>
   );
 }
@@ -240,7 +227,7 @@ export function AlertsView({
     const q = search.trim().toLowerCase();
     return list.filter((a) => {
       if (filter === "unread" && a.read_at !== null) return false;
-      if ((filter === "first-app" || filter === "spike" || filter === "new-hosts" || filter === "data-plan" || filter === "new-device") && a.kind !== filter) {
+      if (filter !== "all" && filter !== "unread" && a.kind !== filter) {
         return false;
       }
       if (!q) return true;
@@ -475,7 +462,7 @@ export function AlertsView({
                           className="flex flex-col items-end leading-tight shrink-0 text-[10px] tabular-nums"
                           style={{ color: "var(--text-secondary)" }}
                         >
-                          <span>{kindLabel(a.kind)}</span>
+                          <span>{kindLabel(a.kind, data.auto_rule_id !== undefined)}</span>
                           <span>{clockTime(a.created_at)}</span>
                         </div>
                       </button>

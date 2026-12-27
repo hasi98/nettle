@@ -69,6 +69,31 @@ async fn set_speed_limit(
 }
 
 #[tauri::command]
+async fn get_computer_limit(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_computer_limit().await
+}
+
+#[tauri::command]
+async fn set_computer_limit(client: State<'_, NettleClient>, download_bps: Option<u64>, upload_bps: Option<u64>) -> Result<serde_json::Value, String> {
+    client.set_computer_limit(download_bps, upload_bps).await
+}
+
+#[tauri::command]
+async fn get_auto_rules(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_auto_rules().await
+}
+
+#[tauri::command]
+async fn save_auto_rule(client: State<'_, NettleClient>, rule: serde_json::Value) -> Result<serde_json::Value, String> {
+    client.save_auto_rule(&rule).await
+}
+
+#[tauri::command]
+async fn delete_auto_rule(client: State<'_, NettleClient>, id: i64) -> Result<serde_json::Value, String> {
+    client.delete_auto_rule(id).await
+}
+
+#[tauri::command]
 async fn get_service_status(client: State<'_, NettleClient>) -> Result<ServiceStatus, String> {
     client.get_status().await
 }
@@ -842,6 +867,11 @@ pub fn run() {
             report::problem_report,
             get_speed_limits,
             set_speed_limit,
+            get_computer_limit,
+            set_computer_limit,
+            get_auto_rules,
+            save_auto_rule,
+            delete_auto_rule,
             get_speed_group_related,
             set_speed_group,
             get_service_status,

@@ -11,6 +11,10 @@ import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import type { RelatedAppExe } from "./BlockConfirmModal";
 import { FirewallPresetsView } from "./FirewallPresetsView";
+import { localRules } from "../remoteApi";
+import { appMarks, pathKey, stillBlocked, type RuleRow } from "./rules/logic";
+import { RulesView } from "./rules/RulesView";
+import { useRules } from "./rules/useRules";
 
 interface CloseConnectionsReport {
   matched_pids: number;
@@ -44,7 +48,8 @@ interface SpeedLimitStatus {
   error: string | null;
 }
 
-type SubTab = "apps" | "rules" | "presets";
+type SubTab = "apps" | "rules" | "presets" | "limits";
+const NO_RULES: RuleRow[] = [];
 type FilterChip = "all" | "active" | "blocked";
 type SortKey = "name" | "down" | "up" | "today";
 
@@ -123,6 +128,24 @@ export function FirewallAppsView({
     const pending = listen("nettle:firewall-changed", () => setLimitsRevision((n) => n + 1));
     return () => { void pending.then((unlisten) => unlisten()); };
   }, []);
+
+  const autoRules = useRules("this pc", localRules, windowVisible, `${subTab} ${limitsRevision}`);
+  const auto = autoRules.data?.rules ?? NO_RULES;
+  const marks = useMemo(() => appMarks(auto, "windows"), [auto]);
+  const markOf = (app: AppSummary) => marks.get(pathKey(app.exe_path, "windows"));
+  const [shownRule, setShownRule] = useState<{ id: number; turn: number } | null>(null);
+  const showRule = (id: number) => {
+    setShownRule((old) => ({ id, turn: (old?.turn ?? 0) + 1 }));
+    setSubTab("limits");
+  };
+  const openTab = (tab: SubTab) => {
+    setShownRule(null);
+    setSubTab(tab);
+  };
+  const pickable = useMemo(
+    () => apps.filter((a) => !getBlockRefusal(a.exe_path)).map((a) => ({ path: a.exe_path, name: a.name, id: a.app_id > 0 ? a.app_id : undefined })),
+    [apps],
+  );
 
   const openLimit = (app: AppSummary) => {
     const current = limits.find((item) => item.app_id === app.app_id);
@@ -266,8 +289,8 @@ export function FirewallAppsView({
     [apps],
   );
   const blockedAppCount = useMemo(
-    () => apps.filter((a) => (rulesByApp.get(a.app_id)?.length ?? 0) > 0).length,
-    [apps, rulesByApp],
+    () => apps.filter((a) => rulesByApp.has(a.app_id) || marks.get(pathKey(a.exe_path, "windows"))?.blocked).length,
+    [apps, rulesByApp, marks],
   );
 
   const filtered = useMemo(() => {
@@ -275,7 +298,7 @@ export function FirewallAppsView({
     return apps
       .filter((a) => {
         if (filter === "active" && a.down_bps + a.up_bps === 0) return false;
-        if (filter === "blocked" && (rulesByApp.get(a.app_id)?.length ?? 0) === 0) return false;
+        if (filter === "blocked" && !rulesByApp.has(a.app_id) && !marks.get(pathKey(a.exe_path, "windows"))?.blocked) return false;
         if (!q) return true;
         return a.name.toLowerCase().includes(q) || a.exe_path.toLowerCase().includes(q);
       })
@@ -300,7 +323,7 @@ export function FirewallAppsView({
         }
         return sortAsc ? cmp : -cmp;
       });
-  }, [apps, filter, search, sortKey, sortAsc, rulesByApp]);
+  }, [apps, filter, search, sortKey, sortAsc, rulesByApp, marks]);
 
   const liveActiveRows = useMemo(
     () => filtered.filter((a) => a.down_bps + a.up_bps > 0),
@@ -333,9 +356,10 @@ export function FirewallAppsView({
   }, [frozen, apps, liveActiveRows, liveIdleRows]);
 
   const sections = useMemo(() => {
-    const managedIds = new Set([...rulesByApp.keys(), ...limits.map((limit) => limit.app_id)]);
+    const ruled = apps.filter((a) => marks.has(pathKey(a.exe_path, "windows"))).map((a) => a.app_id);
+    const managedIds = new Set([...rulesByApp.keys(), ...limits.map((limit) => limit.app_id), ...ruled]);
     return partitionFirewallApps(activeRows, idleRows, managedIds);
-  }, [activeRows, idleRows, limits, rulesByApp]);
+  }, [activeRows, idleRows, limits, rulesByApp, apps, marks]);
 
   const hasWarning =
     fwStatus &&
@@ -357,8 +381,12 @@ export function FirewallAppsView({
 
   const handleDeleteRule = async (id: number) => {
     setError(null);
+    const rule = rules.find((r) => r.id === id);
+    const more = rules.some((r) => r.id !== id && r.app_id === rule?.app_id && r.enabled && r.action === "block");
     try {
       await invoke("delete_firewall_rule", { id });
+      const text = rule && !more ? stillBlocked(rule.app_name, marks.get(pathKey(rule.exe_path, "windows")), auto) : null;
+      if (text) setBlockNotice({ text, tone: "warn" });
       onRefresh();
     } catch (e) {
       setError(String(e));
@@ -391,6 +419,7 @@ export function FirewallAppsView({
     try {
       await invoke("panic_firewall");
       setConfirmPanic(false);
+      autoRules.reload();
       onRefresh();
     } catch (e) {
       setError(String(e));
@@ -439,6 +468,23 @@ export function FirewallAppsView({
         </button>
       );
     }
+    const mark = markOf(app);
+    if (mark?.blocked) {
+      return (
+        <button
+          type="button"
+          title={`${mark.text}. Click to see the rule.`}
+          onClick={(e) => {
+            e.stopPropagation();
+            showRule(mark.rule);
+          }}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer whitespace-nowrap hover:brightness-110"
+          style={{ backgroundColor: "color-mix(in srgb, var(--status-err) 18%, transparent)", color: "var(--status-err)" }}
+        >
+          Blocked
+        </button>
+      );
+    }
     return (
       <button
         type="button"
@@ -455,6 +501,16 @@ export function FirewallAppsView({
       >
         <span>Allowed</span>
         <span>✓</span>
+      </button>
+    );
+  };
+
+  const renderMark = (app: AppSummary) => {
+    const mark = markOf(app);
+    return mark && (
+      <button type="button" className="ar-mark" data-blocked={mark.blocked || undefined} title="Show the rule"
+        onClick={(e) => { e.stopPropagation(); showRule(mark.rule); }}>
+        {mark.text}
       </button>
     );
   };
@@ -478,6 +534,7 @@ export function FirewallAppsView({
                 {limit.upload_bps != null && `↑ ${formatRate(limit.upload_bps)}`}
               </div>
             ))}
+            {renderMark(app)}
           </div>
           {!isUnidentifiedPath(app.exe_path) && <button type="button" disabled={app.app_id <= 0 || (!limitsReady && !limits.some((item) => item.app_id === app.app_id))}
             onClick={(e) => { e.stopPropagation(); openLimit(app); }}
@@ -512,7 +569,7 @@ export function FirewallAppsView({
           <div className="inline-flex items-center p-0.5 rounded-md glass-subtle">
             <button
               type="button"
-              onClick={() => setSubTab("apps")}
+              onClick={() => openTab("apps")}
               className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
               style={
                 subTab === "apps"
@@ -524,7 +581,7 @@ export function FirewallAppsView({
             </button>
             <button
               type="button"
-              onClick={() => setSubTab("rules")}
+              onClick={() => openTab("rules")}
               className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
               style={
                 subTab === "rules"
@@ -536,7 +593,7 @@ export function FirewallAppsView({
             </button>
             <button
               type="button"
-              onClick={() => setSubTab("presets")}
+              onClick={() => openTab("presets")}
               className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
               style={
                 subTab === "presets"
@@ -545,6 +602,18 @@ export function FirewallAppsView({
               }
             >
               Presets
+            </button>
+            <button
+              type="button"
+              onClick={() => openTab("limits")}
+              className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+              style={
+                subTab === "limits"
+                  ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Limits &amp; schedules
             </button>
           </div>
 
@@ -741,6 +810,11 @@ export function FirewallAppsView({
       >
         {subTab === "presets" ? (
           <FirewallPresetsView rules={rules} onChanged={onRefresh} />
+        ) : subTab === "limits" ? (
+          <RulesView rules={autoRules} show={shownRule} place={{
+            api: localRules, computer: null, os: "windows", canChange: true, apps: pickable,
+            icon: (name, path) => <AppIcon exePath={path} name={name} size={22} />,
+          }} />
         ) : subTab === "apps" ? (
           <table className="w-full min-w-[770px] table-fixed text-left border-collapse">
             <thead
@@ -1143,10 +1217,12 @@ export function FirewallAppsView({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
         >
           <div className="glass-card rounded-lg max-w-sm w-full p-5 flex flex-col gap-3">
-            <h3 className="text-[13px] font-semibold">Remove all Nettle firewall rules?</h3>
+            <h3 className="text-[13px] font-semibold">Clear all rules?</h3>
             <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
               This deletes every rule in the Windows Firewall &quot;Nettle&quot; group and clears
-              Nettle&apos;s rule list. Windows rules outside Nettle remain untouched.
+              Nettle&apos;s rule list. Speed limits, the whole computer limit and all automatic rules
+              are turned off too. Automatic rules stay in the list. Windows rules outside Nettle
+              remain untouched.
             </p>
             <div className="flex items-center justify-end gap-2">
               <button

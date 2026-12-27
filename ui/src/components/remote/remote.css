@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /* The Remote tab, its dialogs, and the request window that can show on any tab. */
-.rm,.rm-dialog,.lock-page {
+.rm,.rm-dialog,.lock-page,.ar {
   font-size:12px; line-height:1.45;
   --line:var(--glass-border); --muted:var(--text-secondary); --edge:color-mix(in srgb,var(--text-secondary) 38%,transparent);
   --wash:color-mix(in srgb,var(--accent) 12%,transparent); --upload:#fa995d;
 }
 .rm {display:flex;flex:1;min-height:0}
-.rm small,.rm-dialog small,.lock-page small {font-size:11px;color:var(--muted)}
-.rm :focus-visible,.rm-dialog :focus-visible,.lock-page :focus-visible {outline:2px solid var(--accent-text);outline-offset:1px}
+.rm small,.rm-dialog small,.lock-page small,.ar small {font-size:11px;color:var(--muted)}
+.rm :focus-visible,.rm-dialog :focus-visible,.lock-page :focus-visible,.ar :focus-visible {outline:2px solid var(--accent-text);outline-offset:1px}
 .rm-muted,.rm-note {color:var(--muted)}
 .rm-red {color:var(--status-err)}
 .rm-error {color:var(--status-err);overflow-wrap:anywhere}
@@ -20,16 +20,16 @@
 .rm-btn {display:inline-flex;flex:none;align-items:center;justify-content:center;gap:5px;height:27px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:var(--glass-strip-bg);white-space:nowrap;cursor:pointer}
 .rm-btn:hover:not(:disabled) {background:var(--wash);color:var(--accent-text)}
 .rm-btn.rm-red:hover:not(:disabled) {background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err)}
-.rm :disabled,.rm-dialog :disabled,.lock-page :disabled {opacity:.55;cursor:default}
+.rm :disabled,.rm-dialog :disabled,.lock-page :disabled,.ar :disabled {opacity:.55;cursor:default}
 .rm-btn.rm-primary,.rm-btn.rm-primary:hover:not(:disabled) {border-color:transparent;background:var(--accent);color:var(--on-accent);font-weight:600}
 .rm-btn.rm-danger,.rm-btn.rm-danger:hover:not(:disabled) {border-color:transparent;background:color-mix(in srgb,var(--status-err) 82%,black);color:#fff;font-weight:600}
 .rm-btn:is(.rm-primary,.rm-danger):hover:not(:disabled) {filter:brightness(1.1)}
 .rm-square {width:27px;padding:0}
 .rm-link {color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
-:is(.rm,.rm-dialog,.lock-page) :is(select,input:not([type=checkbox],[type=search])) {height:30px;min-width:0;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit}
-:is(.rm,.rm-dialog) select {cursor:pointer}
-.rm-dialog input::placeholder,.rm input::placeholder {color:color-mix(in srgb,var(--muted) 75%,transparent)}
-.rm-dialog input[aria-invalid] {border-color:var(--status-err)}
+:is(.rm,.rm-dialog,.lock-page,.ar) :is(select,input:not([type=checkbox],[type=search])) {height:30px;min-width:0;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit}
+:is(.rm,.rm-dialog,.ar) select {cursor:pointer}
+.rm-dialog input::placeholder,.rm input::placeholder,.ar input::placeholder {color:color-mix(in srgb,var(--muted) 75%,transparent)}
+.rm-dialog input[aria-invalid],.ar input[aria-invalid] {border-color:var(--status-err)}
 .rm-field {display:grid;align-content:start;gap:4px}
 .rm-field > :is(label,span) {color:var(--muted)}
 .rm-field input {width:100%}
@@ -113,7 +113,7 @@
 .rm-search {display:flex;align-items:center;gap:7px;width:220px;height:28px;padding:0 9px;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:var(--muted)}
 .rm-search input {width:100%;min-width:0;outline:none;background:none;color:var(--text-primary)}
 .rm-search:focus-within {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
-.rm .rm-search input:focus-visible {outline:none}
+:is(.rm,.rm-dialog) .rm-search input:focus-visible {outline:none}
 .rm-strip {display:flex;flex:none;align-items:center;gap:5px;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--glass-subtle-bg);color:var(--muted)}
 .rm-strip b {color:var(--text-primary);font-weight:600}
 .rm-strip[data-bad] {color:var(--status-err)}
@@ -214,6 +214,7 @@
 
 /* Dialogs */
 .rm-dialog {width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 32px);margin:auto;padding:18px 20px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:14px;background:var(--chart-surface);color:var(--text-primary);box-shadow:0 18px 50px #0007}
+.rm-dialog[data-wide] {width:min(780px,calc(100vw - 32px))}
 .rm-dialog::backdrop {background:#0008}
 .rm-dialog h2 {text-wrap:balance;margin-bottom:12px;font-size:16px;font-weight:600;letter-spacing:-.3px;line-height:1.3;overflow-wrap:anywhere}
 .rm-dialog > :not(h2,.rm-actions) + *,.rm-dialog form > * + * {margin-top:12px}
