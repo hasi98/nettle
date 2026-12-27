@@ -21,12 +21,25 @@ case $part in
     *) echo "Usage: e2e.sh monitor|insight|control|auto|alerts|lock|remote|package"; exit 2 ;;
 esac
 
-failed=0 summary=""
-check() { # name, exit status, detail
-    if [ "$2" = 0 ]; then echo "[ ok ] $1: $3"; summary+="$1: $3%0A"
-    else echo "[FAIL] $1: $3"; failed=1; fi
+failed=0 failures=0 notices=0 summary=""
+# Annotations of GitHub, which everybody can read. There are 10 of each kind in a step, each about
+# 4000 characters long, and the workflow needs some for itself.
+annotate() { # kind, text
+    local text=${2//'%'/%25}; text=${text//$'\r'/}; echo "::$1::${text//$'\n'/%0A}"
 }
-skip() { echo "[skip] $1: $2"; echo "::warning::$1: skipped, $2"; summary+="$1: skipped, $2%0A"; }
+short() { local text=${1//$'\n'/ | }; [ ${#text} -le "$2" ] || text="${text:0:$2}..."; echo "$text"; }
+# Results that are fine wait here until they fill an annotation.
+note() { # text
+    if [ $((${#summary} + ${#1})) -gt 3000 ] && [ $notices -lt 8 ]; then annotate notice "$summary"; notices=$((notices + 1)) summary=""; fi
+    summary+="$1"$'\n'
+}
+check() { # name, exit status, detail
+    if [ "$2" = 0 ]; then echo "[ ok ] $1: $3"; note "$1: $(short "$3" 200)"; return; fi
+    echo "[FAIL] $1: $3"; failed=1 failures=$((failures + 1))
+    # At once, because the time can run out before the end.
+    if [ $failures -le 7 ]; then annotate error "Failed: $1: $(short "$3" 1000)"; fi
+}
+skip() { echo "[skip] $1: $2"; annotate warning "$1: skipped, $2"; note "$1: skipped, $2"; }
 # Prints 0 if the number is in the range, otherwise 1.
 within() { [ "$1" -ge "$2" ] 2> /dev/null && [ "$1" -le "$3" ]; echo $?; } # number, least, most
 # Evaluates a Python expression on the JSON answer `v` of a nettle command.
@@ -73,8 +86,9 @@ make_network() {
 }
 finish() {
     memory=$(systemctl show -P MemoryCurrent nettled 2> /dev/null)
-    [[ ! $memory =~ ^[0-9]+$ ]] || summary+="Memory: $((memory / 1024)) KiB"
-    echo "::notice::$summary"
+    [[ ! $memory =~ ^[0-9]+$ ]] || note "Memory: $((memory / 1024)) KiB"
+    [ $failures -le 7 ] || annotate error "$failures checks failed. The first 7 have their own message."
+    annotate notice "$summary"
     [ $failed = 0 ] || journalctl -u nettled -n 30 --no-pager
     exit $failed
 }

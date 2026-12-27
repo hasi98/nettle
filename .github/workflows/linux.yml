@@ -95,8 +95,13 @@ jobs:
         run: |
           set -o pipefail
           { ${{ matrix.run }}; } 2>&1 | tee "$RUNNER_TEMP/out.txt" || {
-            grep -E "error|FAIL|panicked" "$RUNNER_TEMP/out.txt" | grep -vE "^::|could not compile" | sort -u | head -9 | sed "s/^/::error::/"
-            tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/"
+            code=$?
+            [ $code != 124 ] || echo "::error::Stopped, because the time was up"
+            # The scripts already announce their failed checks. GitHub shows 10 errors.
+            announced=$(grep -c "^::error" "$RUNNER_TEMP/out.txt" || true)
+            [ "$announced" = 0 ] || seen='|^\[FAIL\]'
+            grep -E "error|FAIL|panicked|unbound variable" "$RUNNER_TEMP/out.txt" | grep -vE "^::|^\[ ok \]|^\[skip\]|could not compile${seen:-}" | sort -u | head -$((9 - announced)) | sed "s/^/::error::/" || true
+            tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/" || true
             exit 1
           }
 
