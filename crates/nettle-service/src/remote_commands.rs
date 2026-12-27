@@ -5,7 +5,6 @@
 //! A command is the JSON text of `Docs/remote-protocol.md`. While Nettle is locked it must carry the
 //! signature of the PC that manages this one, so the command itself says what is changed.
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, State};
@@ -15,12 +14,13 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use nettle_core::storage::AppInfoRow;
 use nettle_lock::Sealed;
+use nettle_rules::AutoRule;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::api::{check_fw_write_guard, create_rule, delete_rule, json_error, locked_error, ApiState, CreateRuleBody, RuleDuration};
+use crate::api::{check_fw_write_guard, clear_rules, create_rule, delete_rule, json_error, locked_error, still_blocked_note, ApiState, CreateRuleBody, RuleDuration};
+use crate::computer_limit::Rates;
 use crate::lock::{Lock, Signed};
-use crate::runner::now_utc_secs;
 use crate::speed_limits::SpeedLimit;
 
 const DAY: i64 = 86_400;
@@ -44,6 +44,12 @@ enum Command {
     Block { app: String, directions: Vec<String>, seconds: Option<i64> },
     Unblock { app: String },
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool },
+    ComputerLimit,
+    ComputerLimitSet { down: Option<u64>, up: Option<u64> },
+    AutoRules,
+    /// Without an id the rule is new.
+    AutoRuleSave { rule: AutoRule },
+    AutoRuleDelete { id: i64 },
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -77,6 +83,12 @@ fn answer(result: Result<Result<Value, String>, Response>) -> Response {
 }
 
 async fn post_command(State(state): State<ApiState>, peer: Peer, Json(body): Json<CommandBody>) -> Response {
+    // Through a `Value`, so that a repeated key means the same thing everywhere.
+    let command = serde_json::from_str::<Value>(&body.command).and_then(serde_json::from_value::<Command>);
+    // Looking is always allowed, as it is with a GET.
+    if let Ok(command @ (Command::ComputerLimit | Command::AutoRules)) = command {
+        return answer(away(move || run(&state, command, None)).await);
+    }
     let signed = match &body.signed {
         Some(s) => match state.lock.check_signed(&body.command, &s.nonce, &s.signature) {
             Ok(signed) => Some(signed),
@@ -88,8 +100,6 @@ async fn post_command(State(state): State<ApiState>, peer: Peer, Json(body): Jso
     if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
         return response;
     }
-    // Through a `Value`, so that a repeated key means the same thing everywhere.
-    let command = serde_json::from_str::<Value>(&body.command).and_then(serde_json::from_value::<Command>);
     let Ok(command) = command else {
         return json_error(StatusCode::BAD_REQUEST, "Unknown request. Is Nettle up to date on both PCs?");
     };
@@ -101,6 +111,11 @@ fn run(state: &ApiState, command: Command, signed: Option<Signed>) -> Result<Val
         (Command::Block { app, directions, seconds }, _) => block(state, &app, &directions, seconds),
         (Command::Unblock { app }, _) => unblock(state, &app),
         (Command::Limit { app, down, up, off }, _) => limit(state, &app, down, up, off),
+        (Command::ComputerLimit, _) => Ok(json!(state.computer_limit.status())),
+        (Command::ComputerLimitSet { down, up }, _) => state.computer_limit.set(Rates { download_bps: down, upload_bps: up }).map(|s| json!(s)),
+        (Command::AutoRules, _) => Ok(json!(state.auto_rules.list())),
+        (Command::AutoRuleSave { rule }, _) => state.auto_rules.save(rule).map(|r| json!(r)),
+        (Command::AutoRuleDelete { id }, _) => state.auto_rules.delete(id).map(|()| json!({})),
         (Command::Panic, _) => panic(state),
         (Command::LockPasscode { sealed }, Some(signed)) => {
             state.lock.choose_passcode_signed(signed, sealed.as_ref()).map(|()| json!({}))
@@ -151,12 +166,15 @@ fn unblock(state: &ApiState, app: &str) -> Result<Value, String> {
     let mut rules = state.read_db.lock().unwrap_or_else(|e| e.into_inner()).read_fw_rules().map_err(|e| e.to_string())?;
     rules.retain(|r| r.app_id == app.id && r.action == "block");
     if rules.is_empty() {
-        return Err(format!("{} is not blocked.", app.name));
+        return Err(match state.auto_rules.blocked_by(&app.exe_path) {
+            Some(rule) => format!("{} is blocked by an automatic rule: {rule}. Change that rule instead.", app.name),
+            None => format!("{} is not blocked.", app.name),
+        });
     }
     for rule in rules {
         delete_rule(state, rule.id).map_err(|e| e.2)?;
     }
-    Ok(json!({ "app": app.name, "exe_path": app.exe_path }))
+    Ok(json!({ "app": app.name, "exe_path": app.exe_path, "note": still_blocked_note(state, &app.exe_path) }))
 }
 
 fn limit(state: &ApiState, app: &str, down: Option<u64>, up: Option<u64>, off: bool) -> Result<Value, String> {
@@ -183,23 +201,14 @@ fn limit(state: &ApiState, app: &str, down: Option<u64>, up: Option<u64>, off: b
     Ok(answer)
 }
 
-/// Removes every block and every speed limit.
+/// Removes every block and every speed limit, and switches the automatic rules off.
 fn panic(state: &ApiState) -> Result<Value, String> {
-    let blocks = {
-        let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
-        state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui").map_err(|e| e.0)?
-    };
+    let cleared = clear_rules(state)?;
     let limits = state.speed_limits.status().limits;
-    let mut groups = HashSet::new();
-    for (done, limit) in limits.iter().enumerate() {
-        let removed = match limit.group_id {
-            Some(group) if !groups.insert(group) => continue,
-            Some(group) => state.speed_limits.set_group(group, Vec::new(), None, None),
-            None => state.speed_limits.set(SpeedLimit { app_id: limit.app_id, group_id: None, upload_bps: None, download_bps: None }, None),
-        };
-        removed.map_err(|e| format!("All blocks were removed, but only {done} of {} speed limits: {e}", limits.len()))?;
-    }
-    Ok(json!({ "blocks": blocks, "limits": limits.len() }))
+    state.speed_limits.clear().map_err(|e| format!("All blocks were removed, but: {e}"))?;
+    Ok(json!({
+        "blocks": cleared.blocks, "limits": limits.len(), "auto_rules": cleared.auto_rules, "computer_limit": cleared.computer_limit,
+    }))
 }
 
 async fn get_lock(State(state): State<ApiState>) -> Response {

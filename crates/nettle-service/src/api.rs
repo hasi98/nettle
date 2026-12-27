@@ -20,7 +20,8 @@ use nettle_core::app_id::AppIdentifier;
 use nettle_core::dns::DnsMap;
 use nettle_core::firewall::{
     close_connections_for_exe, find_related_exes, testing_rule_ttl_secs, validate_blockable_app,
-    CloseConnectionsReport, FirewallManager, FwRuleSpec, RelatedAppExe, NETTLE_RULE_GROUP,
+    CloseConnectionsReport, FirewallManager, FwRuleSpec, RelatedAppExe, AUTO_RULE_PREFIX,
+    NETTLE_RULE_GROUP,
 };
 use nettle_core::geoip::{GeoIpReader, GeoIpStatus};
 use nettle_core::rdns::ReverseDnsWorker;
@@ -30,11 +31,14 @@ use nettle_core::storage::{
     AppUsageSeries, AwaySummary, ConnectionRow, DataPlanConfig, Database, FwRuleRow, GroupBy,
     GroupRow, UsageQueryError, UsageResolution,
 };
+use nettle_rules::AutoRule;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::broadcast;
 
+use crate::auto_rules::AutoRules;
+use crate::computer_limit::{ComputerLimit, Rates};
 use crate::lock::Lock;
 use crate::presets;
 use crate::runner::now_utc_secs;
@@ -195,6 +199,8 @@ pub struct ApiState {
     pub client_verifier: Arc<dyn ClientProcessVerifier>,
     pub fw_rate_limiter: Arc<Mutex<VecDeque<Instant>>>,
     pub speed_limits: Arc<SpeedManager>,
+    pub computer_limit: Arc<ComputerLimit>,
+    pub auto_rules: Arc<AutoRules>,
     pub lock: Arc<Lock>,
 }
 
@@ -365,6 +371,9 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/speed-limits", get(get_speed_limits).put(put_speed_limit))
         .route("/v1/speed-limit-groups", axum::routing::put(put_speed_limit_group))
         .route("/v1/speed-limit-groups/{id}/related", get(get_speed_group_related))
+        .route("/v1/computer-limit", get(get_computer_limit).put(put_computer_limit))
+        .route("/v1/auto-rules", get(get_auto_rules).post(post_auto_rule))
+        .route("/v1/auto-rules/{id}", axum::routing::put(put_auto_rule).delete(delete_auto_rule))
         .merge(crate::remote_commands::routes())
         .layer(middleware::from_fn_with_state(state.clone(), lock_middleware))
         .layer(middleware::from_fn_with_state(
@@ -962,6 +971,78 @@ async fn put_speed_limit(
     }
 }
 
+/// For work that waits for the driver, the firewall or the disk.
+async fn in_background<T: Serialize + Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Response {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(error)) => json_error(StatusCode::BAD_REQUEST, error),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "The change failed."),
+    }
+}
+
+async fn get_computer_limit(State(state): State<ApiState>) -> Response {
+    in_background(move || Ok(state.computer_limit.status())).await
+}
+
+async fn put_computer_limit(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(rates): Json<Rates>,
+) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    in_background(move || state.computer_limit.set(rates)).await
+}
+
+async fn get_auto_rules(State(state): State<ApiState>) -> Response {
+    in_background(move || Ok(state.auto_rules.list())).await
+}
+
+async fn post_auto_rule(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    Json(rule): Json<AutoRule>,
+) -> Response {
+    save_auto_rule(state, peer, AutoRule { id: 0, ..rule }).await
+}
+
+async fn put_auto_rule(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(rule): Json<AutoRule>,
+) -> Response {
+    if id == 0 {
+        return json_error(StatusCode::BAD_REQUEST, "This automatic rule does not exist.");
+    }
+    save_auto_rule(state, peer, AutoRule { id, ..rule }).await
+}
+
+async fn save_auto_rule(state: ApiState, peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>, rule: AutoRule) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    in_background(move || state.auto_rules.save(rule)).await
+}
+
+async fn delete_auto_rule(
+    State(state): State<ApiState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    in_background(move || state.auto_rules.delete(id).map(|()| serde_json::json!({}))).await
+}
+
+/// What to say when a block made by hand ends, but an automatic rule goes on blocking the app.
+pub(crate) fn still_blocked_note(state: &ApiState, exe_path: &str) -> Option<String> {
+    let rule = state.auto_rules.blocked_by(exe_path)?;
+    Some(format!("An automatic rule still blocks this app now: {rule}."))
+}
+
 #[derive(Deserialize)]
 struct SpeedGroupRequest {
     root_id: i64,
@@ -1391,7 +1472,7 @@ fn firewall_off_error(fw: &FirewallManager) -> Option<Refusal> {
     })
 }
 
-fn close_connections_on_block(exe_path: &str) -> Option<CloseConnectionsReport> {
+pub(crate) fn close_connections_on_block(exe_path: &str) -> Option<CloseConnectionsReport> {
     match close_connections_for_exe(exe_path) {
         Ok(rep) => {
             tracing::info!(exe_path, ?rep, "Closed existing TCP connections on block");
@@ -1452,7 +1533,8 @@ async fn patch_firewall_rule(
             );
         }
     }
-    Json(serde_json::json!({ "rule": row })).into_response()
+    let note = if body.enabled { None } else { still_blocked_note(&state, &row.exe_path) };
+    Json(serde_json::json!({ "rule": row, "note": note })).into_response()
 }
 
 async fn delete_firewall_rule(
@@ -1464,12 +1546,12 @@ async fn delete_firewall_rule(
         return resp;
     }
     match delete_rule(&state, id) {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(rule) => Json(serde_json::json!({ "ok": true, "note": still_blocked_note(&state, &rule.exe_path) })).into_response(),
         Err(refusal) => refusal.into_response(),
     }
 }
 
-pub(crate) fn delete_rule(state: &ApiState, id: i64) -> Result<(), Refusal> {
+pub(crate) fn delete_rule(state: &ApiState, id: i64) -> Result<FwRuleRow, Refusal> {
     let existing = {
         let db = state.read_db.lock().unwrap();
         db.read_fw_rule_by_id(id)
@@ -1481,7 +1563,7 @@ pub(crate) fn delete_rule(state: &ApiState, id: i64) -> Result<(), Refusal> {
     }
     let mut db = state.write_db.lock().unwrap();
     db.delete_fw_rule(id, now_utc_secs(), "delete", "ui").map_err(Refusal::internal)?;
-    Ok(())
+    Ok(existing)
 }
 
 #[derive(Deserialize)]
@@ -1501,7 +1583,7 @@ async fn post_firewall_drift_adopt(
         Ok(r) => r,
         Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.0),
     };
-    let Some(win_rule) = rules.into_iter().find(|r| r.name == body.win_rule_name) else {
+    let Some(win_rule) = rules.into_iter().find(|r| r.name == body.win_rule_name && !r.name.starts_with(AUTO_RULE_PREFIX)) else {
         return json_error(StatusCode::NOT_FOUND, "Drift rule not found in Windows Firewall");
     };
     let mut db = state.write_db.lock().unwrap();
@@ -1600,11 +1682,31 @@ async fn post_firewall_panic(
     if let Err(resp) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
         return resp;
     }
-    let mut db = state.write_db.lock().unwrap();
-    match state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui") {
-        Ok(removed) => Json(serde_json::json!({ "ok": true, "removed": removed })).into_response(),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.0),
-    }
+    in_background(move || {
+        let done = clear_rules(&state)?;
+        Ok(serde_json::json!({ "ok": true, "removed": done.blocks, "auto_rules": done.auto_rules, "computer_limit": done.computer_limit }))
+    })
+    .await
+}
+
+/// How many blocks were removed and automatic rules switched off, and whether the whole computer was
+/// limited.
+pub(crate) struct Cleared {
+    pub blocks: usize,
+    pub auto_rules: usize,
+    pub computer_limit: bool,
+}
+
+/// Everything of "Clear all rules" except the limits per app. One failure does not keep the rest.
+pub(crate) fn clear_rules(state: &ApiState) -> Result<Cleared, String> {
+    // First, or an active rule would block again what is removed here.
+    let auto_rules = state.auto_rules.turn_all_off("ui");
+    let computer_limit = state.computer_limit.clear();
+    let blocks = {
+        let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
+        state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui").map_err(|e| e.0)
+    };
+    Ok(Cleared { blocks: blocks?, auto_rules: auto_rules?, computer_limit: computer_limit? })
 }
 
 async fn get_firewall_presets(State(state): State<ApiState>) -> Response {
@@ -1747,8 +1849,23 @@ mod tests {
             None,
         ));
 
-        let speed_limits = Arc::new(SpeedManager::new(db_path.with_file_name("test-speed-limits.json"), &read_db));
+        let speed_limits = Arc::new(crate::speed_limits::tests::FakeEngine::default().manager(db_path.with_file_name("speed-limits.json"), &read_db));
+        let computer_limit = Arc::new(ComputerLimit::new(
+            db_path.with_file_name("computer-limit.json"),
+            Box::new(crate::computer_limit::tests::FakePc::default()),
+        ));
         let write_db = Arc::new(Mutex::new(write_db));
+        let auto_rules = Arc::new(AutoRules::new(db_path.with_file_name("auto-rules.json"), crate::auto_rules::Deps {
+            fw: Arc::clone(&fw),
+            speed: Arc::clone(&speed_limits),
+            computer: Arc::clone(&computer_limit),
+            db: Mutex::new(Database::open_read_only(&db_path).unwrap()),
+            write_db: Arc::clone(&write_db),
+            alert_tx: alert_tx.clone(),
+            pending: Box::new(|_, _| 0),
+            clock: Box::new(crate::auto_rules::SystemClock),
+            close_connections: Box::new(|_| {}),
+        }));
         let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
         let state = ApiState {
             devices,
@@ -1773,6 +1890,8 @@ mod tests {
             client_verifier: Arc::new(AllowFakeUi),
             fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
             speed_limits,
+            computer_limit,
+            auto_rules,
             lock: Arc::new(Lock::new(None)),
         };
         (state, dir)
@@ -1831,8 +1950,146 @@ mod tests {
         ("POST", "/v1/firewall/presets/windows-tools", r#"{"enabled":false}"#),
         ("PUT", "/v1/speed-limits", r#"{"app_id":1}"#),
         ("PUT", "/v1/speed-limit-groups", r#"{"root_id":1}"#),
+        ("PUT", "/v1/computer-limit", r#"{"download_bps":100000,"upload_bps":null}"#),
+        ("POST", "/v1/auto-rules", NIGHT),
+        ("PUT", "/v1/auto-rules/1", NIGHT),
+        ("DELETE", "/v1/auto-rules/1", ""),
         ("POST", "/v1/commands", r#"{"command":"{\"cmd\":\"panic\"}"}"#),
     ];
+
+    /// Blocks the test app at any time.
+    const NIGHT: &str = r#"{"name":"Night","target":{"kind":"apps","apps":["c:/TEST.exe"]},"when":{"kind":"schedule","days":[1,2,3,4,5,6,7],"from":"00:00","to":"00:00"},"then":{"kind":"block"}}"#;
+
+    async fn json_of(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn computer_limit_and_automatic_rules_over_http() {
+        let (state, dir) = setup_test_state();
+        let ask = |method: &'static str, path: String, body: String| {
+            let state = state.clone();
+            async move { json_of(send(&state, method, &path, &body).await.unwrap()).await }
+        };
+        let get = |path: &str| ask("GET", path.into(), String::new());
+        assert_eq!(get("/v1/computer-limit").await.1, serde_json::json!({
+            "download_bps": null, "upload_bps": null, "active_download_bps": null, "active_upload_bps": null,
+            "source": null, "available": true, "error": null,
+        }));
+        let (status, limit) = ask("PUT", "/v1/computer-limit".into(), r#"{"download_bps":100000,"upload_bps":null}"#.into()).await;
+        assert_eq!((status, &limit["active_download_bps"], &limit["source"]), (StatusCode::OK, &100_000.into(), &"manual".into()));
+        assert_eq!(ask("PUT", "/v1/computer-limit".into(), r#"{"download_bps":1}"#.into()).await.0, StatusCode::BAD_REQUEST);
+
+        assert_eq!(get("/v1/auto-rules").await.1, serde_json::json!({ "rules": [], "error": null }));
+        let (status, rule) = ask("POST", "/v1/auto-rules".into(), NIGHT.into()).await;
+        assert_eq!(status, StatusCode::OK, "{rule}");
+        assert_eq!((&rule["id"], &rule["active"], &rule["app_names"], &rule["next_change"]), (&1.into(), &true.into(), &serde_json::json!(["Test App"]), &serde_json::Value::Null));
+        assert_eq!(rule["target"]["apps"][0], r"c:\TEST.exe");
+        let blocks = || state.fw.backend.list_nettle_rules().unwrap().len();
+        assert_eq!(blocks(), 2);
+
+        // A block made by hand is a different one, and ending it tells what goes on.
+        assert_eq!(ask("POST", "/v1/firewall/rules".into(), r#"{"app_id":1,"direction":"out","action":"block"}"#.into()).await.0, StatusCode::OK);
+        assert_eq!(blocks(), 3);
+        let (_, deleted) = ask("DELETE", "/v1/firewall/rules/1".into(), String::new()).await;
+        assert!(deleted["note"].as_str().unwrap().contains("Night"), "{deleted}");
+        let adopt = ask("POST", "/v1/firewall/drift/adopt".into(), serde_json::json!({ "win_rule_name": state.fw.backend.list_nettle_rules().unwrap()[0].name }).to_string()).await;
+        assert_eq!((adopt.0, blocks()), (StatusCode::NOT_FOUND, 2));
+
+        // A missing rule is not a 404, which means an older Nettle.
+        for (method, path, body) in [("PUT", "/v1/auto-rules/7", NIGHT), ("PUT", "/v1/auto-rules/0", NIGHT), ("DELETE", "/v1/auto-rules/7", "")] {
+            assert_eq!(ask(method, path.into(), body.into()).await.0, StatusCode::BAD_REQUEST, "{method} {path}");
+        }
+        let (_, panic) = ask("POST", "/v1/firewall/panic".into(), String::new()).await;
+        assert_eq!(panic, serde_json::json!({ "ok": true, "removed": 0, "auto_rules": 1, "computer_limit": true }));
+        assert_eq!(blocks(), 0);
+        let rules = get("/v1/auto-rules").await.1;
+        assert_eq!((&rules["rules"][0]["enabled"], &rules["rules"][0]["active"]), (&false.into(), &false.into()));
+        assert_eq!(get("/v1/computer-limit").await.1["source"], serde_json::Value::Null);
+        assert_eq!(ask("DELETE", "/v1/auto-rules/1".into(), String::new()).await, (StatusCode::OK, serde_json::json!({})));
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_emergency_command_lasts() {
+        use crate::emergency::{clear_running, clear_saved, Step};
+        const STEPS: [Step; 4] = [Step::AutoRules, Step::Firewall, Step::ComputerLimit, Step::SpeedLimits];
+        for running in [true, false] {
+            let (state, dir) = setup_test_state();
+            let changes = [
+                ("POST", "/v1/auto-rules", NIGHT),
+                ("POST", "/v1/firewall/rules", r#"{"app_id":1,"direction":"out","action":"block"}"#),
+                ("PUT", "/v1/computer-limit", r#"{"download_bps":100000,"upload_bps":null}"#),
+                ("PUT", "/v1/speed-limits", r#"{"app_id":1,"upload_bps":100000,"download_bps":null}"#),
+            ];
+            for (method, path, body) in changes {
+                let (status, answer) = json_of(send(&state, method, path, body).await.unwrap()).await;
+                assert_eq!(status, StatusCode::OK, "{path} {answer}");
+            }
+            assert_eq!(state.fw.backend.list_nettle_rules().unwrap().len(), 3);
+            for step in STEPS {
+                if running {
+                    clear_running(step, &state).unwrap();
+                } else {
+                    clear_saved(step, &state.db_path, &state.fw, &mut state.write_db.lock().unwrap()).unwrap();
+                }
+            }
+            if running {
+                assert_eq!(state.computer_limit.status().source, None);
+                assert!(state.speed_limits.status().limits.is_empty());
+                assert!(!state.auto_rules.list().rules[0].active);
+            }
+            // What the service finds the next time it starts.
+            let mut db = Database::open(&state.db_path).unwrap();
+            state.fw.reconcile_and_expire(&mut db, now_utc_secs());
+            assert!(state.fw.backend.list_nettle_rules().unwrap().is_empty());
+            let rules = std::fs::read_to_string(dir.join("auto-rules.json")).unwrap();
+            assert!(rules.contains("Night") && rules.contains(r#""enabled": false"#) && !rules.contains(r#""enabled": true"#));
+            let speed = crate::speed_limits::tests::FakeEngine::default().manager(dir.join("speed-limits.json"), &db);
+            assert!(speed.status().limits.is_empty());
+            let computer = ComputerLimit::new(dir.join("computer-limit.json"), Box::new(crate::computer_limit::tests::FakePc::default()));
+            assert_eq!(computer.status().source, None);
+            drop((state, db));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn commands_of_another_pc_for_automatic_rules() {
+        use crate::lock::tests::locked;
+        let (mut state, dir) = setup_test_state();
+        let ask = |state: &ApiState, command: serde_json::Value| {
+            let state = state.clone();
+            async move { json_of(send(&state, "POST", "/v1/commands", &serde_json::json!({ "command": command.to_string() }).to_string()).await.unwrap()).await }
+        };
+        let mut rule: serde_json::Value = serde_json::from_str(NIGHT).unwrap();
+        rule["id"] = serde_json::Value::Null;
+        let (status, saved) = ask(&state, serde_json::json!({ "cmd": "auto_rule_save", "rule": rule })).await;
+        assert_eq!((status, &saved["id"]), (StatusCode::OK, &1.into()), "{saved}");
+        rule["id"] = 1.into();
+        rule["enabled"] = false.into();
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "auto_rule_save", "rule": rule })).await.1["active"], false);
+        let limit = ask(&state, serde_json::json!({ "cmd": "computer_limit_set", "down": 100_000, "up": null })).await.1;
+        assert_eq!((&limit["download_bps"], &limit["upload_bps"]), (&100_000.into(), &serde_json::Value::Null));
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "auto_rule_save", "rule": { "id": 5 } })).await.0, StatusCode::BAD_REQUEST);
+
+        // Locked: looking works, as often as wanted, and changing does not.
+        state.lock = Arc::new(locked(&["on"]).0);
+        for _ in 0..FW_WRITE_RATE_LIMIT_PER_MIN + 5 {
+            assert_eq!(ask(&state, serde_json::json!({ "cmd": "computer_limit" })).await.1, limit);
+        }
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "auto_rules" })).await.1["rules"][0]["name"], "Night");
+        for change in [serde_json::json!({ "cmd": "auto_rule_delete", "id": 1 }), serde_json::json!({ "cmd": "auto_rule_save", "rule": rule }), serde_json::json!({ "cmd": "computer_limit_set", "down": null, "up": null })] {
+            assert_eq!(ask(&state, change).await.0, StatusCode::LOCKED);
+        }
+        state.lock = Arc::new(Lock::new(None));
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "auto_rule_delete", "id": 1 })).await, (StatusCode::OK, serde_json::json!({})));
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn a_locked_service_refuses_every_change_and_answers_every_look() {
@@ -1857,7 +2114,7 @@ mod tests {
             assert!(matches!(status, StatusCode::LOCKED | StatusCode::NOT_FOUND), "{path}: {status}");
         }
         assert_eq!(send(&state, "POST", "/v1/firewall/rules/1/read", "").await.unwrap().status(), StatusCode::LOCKED);
-        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/alerts"] {
+        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/computer-limit", "/v1/auto-rules", "/v1/alerts"] {
             assert_eq!(send(&state, "GET", path, "").await.unwrap().status(), StatusCode::OK, "{path}");
         }
         assert_eq!(send(&state, "PUT", "/v1/remote-access", r#"{"enabled":true}"#).await.unwrap().status(), StatusCode::NO_CONTENT);
@@ -1891,6 +2148,10 @@ mod tests {
                 body(send(&state, "POST", "/v1/commands", &request.to_string()).await.unwrap()).await
             }
         };
+        let signed = ask(Manager::new(1), r#"{"cmd":"auto_rule_save","rule":{"id":null,"target":{"kind":"computer"},"when":{"kind":"allowance","bytes":5000000000,"period":"month","reset_day":1},"then":{"kind":"limit","down":100000,"up":null}}}"#).await;
+        assert_eq!((signed.0, &signed.1["active"], &signed.1["used_bytes"].is_u64()), (StatusCode::OK, &false.into(), &true), "{}", signed.1);
+        assert_eq!(ask(Manager::new(1), r#"{"cmd":"computer_limit_set","down":null,"up":200000}"#).await.1["active_upload_bps"], 200_000);
+        assert_eq!(ask(Manager::new(2), r#"{"cmd":"auto_rule_delete","id":1}"#).await.0, StatusCode::FORBIDDEN);
         const BLOCK: &str = r#"{"cmd":"block","app":"c:\\TEST.exe","directions":["in","out"],"seconds":60}"#;
         let rules = || state.read_db.lock().unwrap().read_fw_rules().unwrap().len();
         assert_eq!(ask(Manager::new(2), BLOCK).await.0, StatusCode::FORBIDDEN);
@@ -1914,7 +2175,7 @@ mod tests {
             assert!(status == StatusCode::BAD_REQUEST && answer["error"].as_str().unwrap().contains(why), "{bad}: {answer}");
         }
         assert_eq!(ask(Manager::new(1), BLOCK).await.0, StatusCode::OK);
-        assert_eq!(ask(Manager::new(1), r#"{"cmd":"panic"}"#).await.1, serde_json::json!({ "blocks": 2, "limits": 0 }));
+        assert_eq!(ask(Manager::new(1), r#"{"cmd":"panic"}"#).await.1, serde_json::json!({ "blocks": 2, "limits": 0, "auto_rules": 1, "computer_limit": true }));
         assert_eq!(ask(Manager::new(1), r#"{"cmd":"lock_off"}"#).await.0, StatusCode::OK);
 
         // Open again: the usual commands need no signature, those of the lock always do.

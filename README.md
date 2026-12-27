@@ -155,6 +155,8 @@ Choose **Clear all rules** on the **Firewall** page. If the app does not open, r
 & "C:\Program Files\Nettle\nettle-service.exe" panic
 ```
 
+This removes all blocks and speed limits and turns automatic rules off, also if the service does not work.
+
 On Linux, run `sudo nettle panic`. More help is in [Troubleshooting](Docs/troubleshooting.md).
 </details>
 

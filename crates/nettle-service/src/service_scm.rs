@@ -287,11 +287,17 @@ pub fn uninstall_service() -> Result<(), String> {
 
     println!("Uninstalled Windows service '{SERVICE_NAME}'.");
 
-    use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
+    use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend, AUTO_RULE_PREFIX};
     let firewall = WindowsFirewallBackend::new();
     // Blocks may stay if the user wants them. An opening for a removed program may not.
     if let Ok(firewall) = &firewall {
         let _ = firewall.set_remote_access(None);
+        // Nothing is left that would end the blocks of automatic rules.
+        for rule in firewall.list_nettle_rules().unwrap_or_default() {
+            if rule.name.starts_with(AUTO_RULE_PREFIX) {
+                let _ = firewall.remove(&rule.name);
+            }
+        }
     }
 
     print!("Remove all Nettle Windows Firewall rules in group 'Nettle'? [y/N]: ");
@@ -348,6 +354,29 @@ pub fn stop_service_cmd() -> Result<(), String> {
 
 fn installed_service(access: ServiceAccess) -> windows_service::Result<windows_service::service::Service> {
     ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?.open_service(SERVICE_NAME, access)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    No,
+    Stopped,
+    /// Or not known.
+    Running,
+}
+
+pub fn installed_state() -> Installed {
+    const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+    match installed_service(ServiceAccess::QUERY_STATUS).and_then(|service| service.query_status()) {
+        Ok(status) if status.current_state == ServiceState::Stopped => Installed::Stopped,
+        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST) => Installed::No,
+        _ => Installed::Running,
+    }
+}
+
+pub fn start_installed_service() -> Result<(), String> {
+    installed_service(ServiceAccess::START)
+        .and_then(|service| service.start(&[] as &[&str]))
+        .map_err(|e| format!("The installed Nettle service could not be started: {e}"))
 }
 
 /// Needs no administrator permission.

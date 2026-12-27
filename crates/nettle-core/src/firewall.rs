@@ -41,6 +41,9 @@ use windows::Win32::System::Threading::{
 use crate::storage::{Database, FwRuleRow};
 
 pub const NETTLE_RULE_GROUP: &str = "Nettle";
+/// Start of the names of blocks by automatic rules. They are in the group above, so removing all
+/// blocks removes them, but `auto_rules.rs` of the service looks after them, not the database.
+pub const AUTO_RULE_PREFIX: &str = "Nettle automatic: ";
 /// Name and group of the rule that lets paired computers in. It is not part of the group above,
 /// so removing all blocks over a remote connection does not cut that connection.
 pub const REMOTE_ACCESS_RULE: &str = "Nettle remote control";
@@ -898,7 +901,7 @@ impl FirewallManager {
         }
 
         for (name, w) in win_by_name {
-            if !db_names.contains(&name) {
+            if !db_names.contains(&name) && !name.starts_with(AUTO_RULE_PREFIX) {
                 if self.logged_drift.lock().unwrap().insert(name.clone()) {
                     let detail = format!(
                         "{} ({}) drift detected: Windows rule '{}' not in DB",
@@ -926,10 +929,11 @@ impl FirewallManager {
     }
 
     pub fn panic_all(&self, db: Option<&mut Database>, now_utc: i64, actor: &str) -> Result<usize, FwError> {
-        let removed = self.backend.panic_remove_all()?;
-        if let Some(d) = db {
-            let _ = d.delete_all_fw_rules_on_panic(now_utc, actor);
-        }
+        let removed = self.backend.panic_remove_all();
+        // What stays in the database is made again, so a failure must be known.
+        let forgotten = db.map_or(Ok(0), |d| d.delete_all_fw_rules_on_panic(now_utc, actor));
+        let removed = removed?;
+        forgotten.map_err(|e| FwError(format!("The rules were removed but not forgotten: {e}")))?;
         self.last_report.lock().unwrap().drift.clear();
         Ok(removed)
     }
@@ -1391,6 +1395,19 @@ mod tests {
         assert!(fake.exists(&rule.win_rule_name).unwrap());
 
         // Add an extra rule inside "Nettle" group not in DB -> reported as drift, NOT deleted.
+        // A block of an automatic rule is neither.
+        fake.rules.lock().unwrap().insert(
+            format!("{AUTO_RULE_PREFIX}game.exe out"),
+            WinFwRule {
+                name: format!("{AUTO_RULE_PREFIX}game.exe out"),
+                app_path: r"C:\Games\game.exe".to_string(),
+                direction: "out".to_string(),
+                action: "block".to_string(),
+                enabled: true,
+                profiles: NET_FW_PROFILE2_ALL.0,
+                group: NETTLE_RULE_GROUP.to_string(),
+            },
+        );
         fake.rules.lock().unwrap().insert(
             "Nettle: manual drift".to_string(),
             WinFwRule {
@@ -1414,7 +1431,7 @@ mod tests {
 
         // Panic works even with db = None and leaves ForeignRule untouched.
         let removed = mgr.panic_all(None, now + 130, "cli").unwrap();
-        assert_eq!(removed, 1); // only "Nettle: manual drift"
+        assert_eq!(removed, 2); // "Nettle: manual drift" and the automatic block
         assert!(fake.exists("ForeignRule").unwrap());
     }
 

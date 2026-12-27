@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nettle-core",
     "crates/nettle-lock",
+    "crates/nettle-rules",
     "crates/nettle-service",
     "crates/nettle-spike",
 ]

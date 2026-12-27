@@ -5,6 +5,7 @@
 use crate::divert::{default_directory, Address, Divert, Handle};
 use crate::speed_primitives::{packet_tuple, reserve, FlowTuple};
 use nettle_core::app_id::{ProcessInspector, ProcessProbe, WindowsProcessInspector};
+use nettle_rules::{Owner, Rate};
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,12 +19,12 @@ const MAX_DELAY: Duration = Duration::from_millis(250);
 const BURST: Duration = Duration::from_millis(50);
 const MIN_RATE: u64 = 64 * 1024;
 
-#[derive(Clone, Debug)]
+/// Programs with the same owner of a direction share one budget for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineRule {
     pub exe_path: String,
-    pub group_id: Option<i64>,
-    pub upload_bps: Option<u64>,
-    pub download_bps: Option<u64>,
+    pub upload: Option<Rate>,
+    pub download: Option<Rate>,
 }
 
 struct Budget {
@@ -72,35 +73,24 @@ fn resolve_budgets(
 
 fn build_budgets(rules: Vec<EngineRule>) -> Result<HashMap<String, RuleBudgets>, String> {
     let mut by_path = HashMap::new();
-    let mut groups: HashMap<i64, (Option<u64>, Option<u64>, RuleBudgets)> = HashMap::new();
-    for rule in rules {
-        if [rule.upload_bps, rule.download_bps]
-            .into_iter()
-            .flatten()
-            .any(|n| n < MIN_RATE)
-        {
+    let mut shared: HashMap<(Owner, bool), (u64, SharedBudget)> = HashMap::new();
+    let mut budget = |rate: Option<Rate>, upload: bool| -> Result<Option<SharedBudget>, String> {
+        let Some(Rate { bps, owner }) = rate else {
+            return Ok(None);
+        };
+        if bps < MIN_RATE {
             return Err("Speed limits must be at least 64 KiB/s".into());
         }
-        let budgets = if let Some(id) = rule.group_id {
-            let group = groups.entry(id).or_insert_with(|| {
-                (
-                    rule.upload_bps,
-                    rule.download_bps,
-                    RuleBudgets {
-                        upload: make_budget(rule.upload_bps),
-                        download: make_budget(rule.download_bps),
-                    },
-                )
-            });
-            if (group.0, group.1) != (rule.upload_bps, rule.download_bps) {
-                return Err("Group members must have matching limits.".into());
-            }
-            group.2.clone()
-        } else {
-            RuleBudgets {
-                upload: make_budget(rule.upload_bps),
-                download: make_budget(rule.download_bps),
-            }
+        let (same, budget) = shared.entry((owner, upload)).or_insert_with(|| (bps, make_budget(bps)));
+        if *same != bps {
+            return Err("Programs that share a limit must have the same speed.".into());
+        }
+        Ok(Some(Arc::clone(budget)))
+    };
+    for rule in rules {
+        let budgets = RuleBudgets {
+            upload: budget(rule.upload, true)?,
+            download: budget(rule.download, false)?,
         };
         if by_path
             .insert(rule.exe_path.to_lowercase(), budgets)
@@ -142,13 +132,11 @@ impl Drop for Engine {
     }
 }
 
-fn make_budget(rate: Option<u64>) -> Option<SharedBudget> {
-    rate.filter(|n| *n > 0).map(|rate| {
-        Arc::new(Mutex::new(Budget {
-            rate,
-            due: Instant::now(),
-        }))
-    })
+fn make_budget(rate: u64) -> SharedBudget {
+    Arc::new(Mutex::new(Budget {
+        rate,
+        due: Instant::now(),
+    }))
 }
 
 // FLOW data consists of host-order 32-bit words, least significant first.
@@ -211,7 +199,7 @@ fn start_direction_worker(
 ) -> Result<Worker, String> {
     let direction = if outbound { "outbound" } else { "inbound" };
     let filter = format!("{direction} and ({})", filter_for(tuple));
-    let handle = Arc::new(api.open(&filter, 0, 0).map_err(|e| e.to_string())?);
+    let handle = Arc::new(api.open(&filter, 0, 0, 0).map_err(|e| e.to_string())?);
     // Queue bounds limit the amount of traffic held by the driver.
     let _ = handle.set_param(1, 250);
     let _ = handle.set_param(0, 128);
@@ -376,7 +364,7 @@ impl Engine {
         .map_err(|e| e.to_string())?;
         // FLOW is observation-only; it never blocks network traffic.
         let flow = Arc::new(
-            api.open("protocol == 6 or protocol == 17", 2, 1 | 4)
+            api.open("protocol == 6 or protocol == 17", 2, 0, 1 | 4)
                 .map_err(|e| e.to_string())?,
         );
         let stop = Arc::new(AtomicBool::new(false));
@@ -575,40 +563,34 @@ mod tests {
     use std::net::IpAddr;
 
     #[test]
-    fn group_members_share_direction_budgets() {
-        let rule = |path: &str, group_id, rate| EngineRule {
+    fn a_budget_belongs_to_one_owner_and_direction() {
+        let rate = |bps, owner| Some(Rate { bps, owner });
+        let rule = |path: &str, upload, download| EngineRule {
             exe_path: path.into(),
-            group_id,
-            upload_bps: Some(rate),
-            download_bps: Some(rate),
+            upload,
+            download,
         };
+        let group = Owner::Manual(1);
+        let night = Owner::Auto(1);
         let budgets = build_budgets(vec![
-            rule("a", Some(1), MIN_RATE),
-            rule("b", Some(1), MIN_RATE),
-            rule("c", None, MIN_RATE),
+            rule("A", rate(MIN_RATE, group), rate(MIN_RATE, group)),
+            // The upload limit of an automatic rule is stricter for this member of the group.
+            rule("b", rate(MIN_RATE, night), rate(MIN_RATE, group)),
+            rule("c", rate(MIN_RATE, night), None),
         ])
         .unwrap();
-        assert!(Arc::ptr_eq(
-            budgets["a"].upload.as_ref().unwrap(),
-            budgets["b"].upload.as_ref().unwrap()
-        ));
-        assert!(Arc::ptr_eq(
-            budgets["a"].download.as_ref().unwrap(),
-            budgets["b"].download.as_ref().unwrap()
-        ));
-        assert!(!Arc::ptr_eq(
-            budgets["a"].upload.as_ref().unwrap(),
-            budgets["a"].download.as_ref().unwrap()
-        ));
-        assert!(!Arc::ptr_eq(
-            budgets["a"].upload.as_ref().unwrap(),
-            budgets["c"].upload.as_ref().unwrap()
-        ));
-        assert!(build_budgets(vec![
-            rule("a", Some(1), MIN_RATE),
-            rule("b", Some(1), MIN_RATE * 2)
-        ])
-        .is_err());
+        let up = |app: &str| budgets[app].upload.as_ref().unwrap();
+        let down = |app: &str| budgets[app].download.as_ref().unwrap();
+        assert!(Arc::ptr_eq(down("a"), down("b")));
+        assert!(Arc::ptr_eq(up("b"), up("c")));
+        assert!(!Arc::ptr_eq(up("a"), up("b")));
+        assert!(!Arc::ptr_eq(up("a"), down("a")));
+        assert!(budgets["c"].download.is_none());
+
+        let different = [rate(MIN_RATE, group), rate(MIN_RATE * 2, group)];
+        assert!(build_budgets(vec![rule("a", different[0], None), rule("b", different[1], None)]).is_err());
+        assert!(build_budgets(vec![rule("a", rate(0, group), None)]).is_err());
+        assert!(build_budgets(vec![rule("a", None, None), rule("A", None, None)]).is_err());
     }
 
     #[test]
@@ -629,12 +611,5 @@ mod tests {
         assert_eq!(t.remote, "1.2.3.4".parse::<IpAddr>().unwrap());
         assert_eq!((t.local_port, t.remote_port), (12345, 443));
         assert!(filter_for(t).contains("tcp.DstPort == 443"));
-    }
-
-    #[test]
-    fn zero_rate_rejected_as_budget() {
-        assert!(make_budget(Some(0)).is_none());
-        assert!(make_budget(None).is_none());
-        assert!(make_budget(Some(1024)).is_some());
     }
 }

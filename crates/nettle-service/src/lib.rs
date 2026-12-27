@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod api;
+mod auto_rules;
+mod computer_engine;
+mod computer_limit;
 mod divert;
+pub mod emergency;
 pub mod lock;
 mod policy_check;
 mod presets;

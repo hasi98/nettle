@@ -34,6 +34,8 @@ use tokio::sync::broadcast;
 use crate::api::{
     bind_api, default_token_path, load_or_create_token, serve_api, ApiState, WindowsClientProcessVerifier,
 };
+use crate::auto_rules::AutoRules;
+use crate::emergency::{clear_running, clear_saved, Emergency, RegistryRequests};
 
 const MONTHLY_SECONDS: u64 = 30 * 86_400;
 /// How soon to look again for a reverse DNS answer that is still on its way.
@@ -337,13 +339,39 @@ pub fn run_with_ready(
         }
     };
     let fw = Arc::new(FirewallManager::new(fw_backend, current_install_dir()));
+    // A portable Nettle has its own rules, which the command does not know.
+    let mut emergency = portable_parent.is_none().then(|| {
+        Emergency::new(Box::new(RegistryRequests::default()), db_path.with_file_name("panic-done"))
+    });
+    if let Some(emergency) = &mut emergency {
+        emergency.poll(|step| clear_saved(step, &db_path, &fw, &mut db));
+    }
     let startup_reconcile = fw.reconcile_and_expire(&mut db, now_utc_secs());
     tracing::info!(?startup_reconcile, "Startup firewall reconciliation complete");
 
     let speed_limits = Arc::new(crate::speed_limits::SpeedManager::new(
         db_path.with_file_name("speed-limits.json"), &read_db,
     ));
+    let computer_limit = Arc::new(crate::computer_limit::ComputerLimit::new(
+        db_path.with_file_name("computer-limit.json"), Box::new(crate::computer_limit::ThisPc),
+    ));
     let write_db = Arc::new(Mutex::new(write_db));
+    let rules_db = Database::open_read_only(&db_path)
+        .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?;
+    let pending = Arc::clone(&batcher);
+    let auto_rules = Arc::new(AutoRules::new(db_path.with_file_name("auto-rules.json"), crate::auto_rules::Deps {
+        fw: Arc::clone(&fw),
+        speed: Arc::clone(&speed_limits),
+        computer: Arc::clone(&computer_limit),
+        db: Mutex::new(rules_db),
+        write_db: Arc::clone(&write_db),
+        alert_tx: alert_tx.clone(),
+        pending: Box::new(move |apps, from| pending.lock().unwrap_or_else(|e| e.into_inner()).pending_internet_bytes(apps, from)),
+        clock: Box::new(crate::auto_rules::SystemClock),
+        close_connections: Box::new(|path| {
+            crate::api::close_connections_on_block(path);
+        }),
+    }));
     let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
     let api_state = ApiState {
         devices,
@@ -365,11 +393,14 @@ pub fn run_with_ready(
         client_verifier: Arc::new(WindowsClientProcessVerifier(portable_parent)),
         fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
         speed_limits: Arc::clone(&speed_limits),
+        computer_limit: Arc::clone(&computer_limit),
+        auto_rules: Arc::clone(&auto_rules),
         lock: Arc::new(crate::lock::Lock::new(match portable_parent {
             Some(_) => None,
             None => Some(Box::new(crate::lock::RegistryStore::default())),
         })),
     };
+    let emergency_state = api_state.clone();
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
         .name("nettle-api".to_string())
@@ -424,6 +455,13 @@ pub fn run_with_ready(
         }
     };
     ready();
+    let rules = Arc::clone(&auto_rules);
+    let rules_thread = std::thread::Builder::new()
+        .name("nettle-auto-rules".to_string())
+        .spawn(move || rules.run());
+    if let Err(err) = &rules_thread {
+        tracing::error!(error = %err, "Automatic rules do not work");
+    }
 
     capture_running.store(true, Ordering::Relaxed);
     tracing::info!(
@@ -439,6 +477,7 @@ pub fn run_with_ready(
     let alert_interval = Duration::from_secs(60);
     let fw_reconcile_interval = Duration::from_secs(300);
     let mut last_tick = Instant::now();
+    let mut last_emergency = Instant::now();
     let mut last_flush = Instant::now();
     let mut last_maint = Instant::now();
     let mut last_alert_eval = Instant::now();
@@ -459,6 +498,13 @@ pub fn run_with_ready(
             if let Ok(rb) = ring_buffer.lock() {
                 let tick = rb.snapshot_second(snap_ts, dropped);
                 let _ = live_tx.send(tick);
+            }
+        }
+
+        if last_emergency.elapsed() >= Duration::from_secs(5) {
+            last_emergency = Instant::now();
+            if let Some(emergency) = &mut emergency {
+                emergency.poll(|step| clear_running(step, &emergency_state));
             }
         }
 
@@ -541,7 +587,13 @@ pub fn run_with_ready(
     }
 
     tracing::info!("Shutting down: stopping ETW session and flushing final batch...");
+    // In portable mode no service stays that could end a block later.
+    auto_rules.stop(portable_parent.is_some());
+    computer_limit.stop();
     speed_limits.stop();
+    if let Ok(thread) = rules_thread {
+        let _ = thread.join();
+    }
     capture_running.store(false, Ordering::Relaxed);
     if let Err(err) = capture.stop() {
         tracing::warn!(error = %err, "Error while stopping ETW session");

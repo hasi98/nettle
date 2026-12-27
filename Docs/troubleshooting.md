@@ -18,15 +18,18 @@
    ```
 
 ## Internet or an App Is Blocked
-1. **In the Nettle UI**: Open the **Firewall** tab and click the red **Remove all Nettle rules** button, or use **Panic: Remove all Nettle rules** in the system tray menu.
-2. **If the UI or service is unresponsive**: Run in an elevated PowerShell (does not require the database or API):
+1. **In the Nettle UI**: Open the **Firewall** tab and choose **Clear all rules**, or use **Panic: Remove all Nettle rules** in the system tray menu.
+2. **If the UI or service is unresponsive**: Run in an elevated PowerShell:
    ```powershell
    & "C:\Program Files\Nettle\nettle-service.exe" panic
    ```
+   This removes the firewall rules at once, even if the service or its files are broken. It also tells the service to remove all blocks and speed limits and to turn automatic rules off, so that nothing comes back. A service that is not running does this when it starts, before it applies anything. The command prints what it did and what it could not do.
 3. **Manual Windows fallback**:
    ```powershell
    Remove-NetFirewallRule -Group "Nettle"
    ```
+   While the service runs, it makes its rules again. Stop it first with `Stop-Service Nettle`.
+
    Or open `wf.msc`, sort/filter by Group `"Nettle"`, and delete the rules.
 
 ## Where Everything Lives

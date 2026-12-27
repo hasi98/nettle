@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use nettle_core::firewall::{current_install_dir, validate_blockable_app};
 use nettle_core::storage::{AppInfoRow, Database};
+use nettle_rules::{effective, Owner, Source};
 use serde::{Deserialize, Serialize};
 
 use crate::divert::{default_directory, Divert};
@@ -39,15 +41,40 @@ pub struct SpeedStatus {
     pub error: Option<String>,
 }
 
+const RETRY: Duration = Duration::from_secs(60);
+
+type Rules = BTreeMap<i64, (SpeedLimit, String)>;
+
+/// The running limiter.
+pub trait Limiter: Send {
+    fn is_running(&self) -> bool;
+    fn warning(&self) -> Option<String>;
+}
+impl Limiter for Engine {
+    fn is_running(&self) -> bool {
+        Engine::is_running(self)
+    }
+    fn warning(&self) -> Option<String> {
+        Engine::warning(self)
+    }
+}
+type Start = Box<dyn Fn(Vec<EngineRule>) -> Result<Box<dyn Limiter>, String> + Send + Sync>;
+
 struct State {
-    rules: BTreeMap<i64, (SpeedLimit, String)>,
-    engine: Option<Engine>,
+    rules: Rules,
+    /// Limits of the automatic rules that are active now. Never saved here.
+    auto: Vec<Source>,
+    engine: Option<Box<dyn Limiter>>,
     error: Option<String>,
     config_error: Option<String>,
+    /// When automatic limits that do not work are tried again.
+    retry: Option<Instant>,
+    stopped: bool,
 }
 
 pub struct SpeedManager {
     path: PathBuf,
+    start: Start,
     state: Mutex<State>,
 }
 
@@ -60,7 +87,7 @@ pub(crate) fn validate_app(app: &AppInfoRow) -> Result<(), String> {
         return Err("A known absolute application path is required.".into());
     }
     validate_blockable_app(&app.exe_path, current_install_dir().as_deref())
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| e.to_string())?;
     let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let root = windows.trim_end_matches(['\\', '/']).to_ascii_lowercase();
     let path = app.exe_path.to_ascii_lowercase().replace('/', "\\");
@@ -70,27 +97,35 @@ pub(crate) fn validate_app(app: &AppInfoRow) -> Result<(), String> {
     Ok(())
 }
 
-fn assets() -> Result<(), String> {
+pub(crate) fn assets() -> Result<(), String> {
     let dir = default_directory().map_err(|e| e.to_string())?;
     Divert::load(&dir.join("WinDivert.dll"))
         .map(|_| ())
         .map_err(|e| format!("WinDivert files are unavailable or invalid: {e}"))
 }
 
-fn start(rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<Option<Engine>, String> {
-    if rules.is_empty() {
-        return Ok(None);
-    }
-    let entries = rules
+/// The strictest limit of each app per direction.
+fn engine_rules(rules: &Rules, auto: &[Source]) -> Vec<EngineRule> {
+    let mut sources: Vec<Source> = rules
         .values()
-        .map(|(r, path)| EngineRule {
-            exe_path: path.clone(),
-            group_id: r.group_id,
-            upload_bps: r.upload_bps,
-            download_bps: r.download_bps,
+        .map(|(r, path)| Source {
+            owner: Owner::Manual(r.group_id.unwrap_or(r.app_id)),
+            apps: vec![path.clone()],
+            block: false,
+            down: r.download_bps,
+            up: r.upload_bps,
         })
         .collect();
-    Engine::start(entries).map(Some)
+    sources.extend_from_slice(auto);
+    effective(&sources, str::to_lowercase)
+        .into_iter()
+        .filter(|(_, e)| e.down.is_some() || e.up.is_some())
+        .map(|(exe_path, e)| EngineRule {
+            exe_path,
+            upload: e.up,
+            download: e.down,
+        })
+        .collect()
 }
 
 impl SpeedManager {
@@ -104,14 +139,25 @@ impl SpeedManager {
     }
 
     pub fn new(path: PathBuf, db: &Database) -> Self {
+        Self::with_start(
+            path,
+            db,
+            Box::new(|rules| Ok(Box::new(Engine::start(rules)?))),
+        )
+    }
+
+    pub(crate) fn with_start(path: PathBuf, db: &Database, start: Start) -> Self {
         let mut state = State {
             rules: BTreeMap::new(),
+            auto: Vec::new(),
             engine: None,
             error: None,
             config_error: None,
+            retry: None,
+            stopped: false,
         };
         if path.exists() {
-            let loaded = (|| -> Result<BTreeMap<i64, (SpeedLimit, String)>, String> {
+            let loaded = (|| -> Result<Rules, String> {
                 let data = std::fs::read(&path).map_err(|e| e.to_string())?;
                 if data.len() > 64 * 1024 {
                     return Err("Speed limit configuration is too large.".into());
@@ -150,30 +196,48 @@ impl SpeedManager {
             }
         }
         if state.config_error.is_none() {
-            match start(&state.rules) {
+            match run(&start, engine_rules(&state.rules, &[])) {
                 Ok(engine) => state.engine = engine,
                 Err(e) => state.error = Some(format!("Speed limits are inactive: {e}")),
             }
         }
         Self {
             path,
+            start,
             state: Mutex::new(state),
         }
     }
 
+    /// The limits of the automatic rules that are active now. Without a change nothing happens, so
+    /// that connections are not interrupted. Returns why they do not work.
+    pub fn set_auto(&self, auto: Vec<Source>) -> Option<String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        notice_stop(&mut state);
+        let before = engine_rules(&state.rules, &state.auto);
+        let after = engine_rules(&state.rules, &auto);
+        state.auto = auto;
+        // Nobody is there to save an automatic limit again after a failure.
+        let retry = match state.error {
+            Some(_) if !state.auto.is_empty() => {
+                Instant::now() >= *state.retry.get_or_insert_with(|| Instant::now() + RETRY)
+            }
+            _ => false,
+        };
+        if (before != after || retry) && !state.stopped {
+            state.retry = None;
+            drop(state.engine.take());
+            state.error = None;
+            match run(&self.start, after) {
+                Ok(engine) => state.engine = engine,
+                Err(e) => state.error = Some(format!("Speed limits are inactive: {e}")),
+            }
+        }
+        state.error.clone()
+    }
+
     pub fn status(&self) -> SpeedStatus {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state
-            .engine
-            .as_ref()
-            .is_some_and(|engine| !engine.is_running())
-        {
-            let detail = state.engine.as_ref().and_then(|engine| engine.warning());
-            drop(state.engine.take());
-            state.error = Some(detail.unwrap_or_else(|| {
-                "The speed limiter stopped and traffic was released. Save a limit to retry.".into()
-            }));
-        }
+        notice_stop(&mut state);
         let asset_error = assets().err();
         SpeedStatus {
             limits: state.rules.values().map(|(r, _)| r.clone()).collect(),
@@ -271,17 +335,42 @@ impl SpeedManager {
         Ok(self.status())
     }
 
-    fn apply(
-        &self,
-        state: &mut State,
-        next: BTreeMap<i64, (SpeedLimit, String)>,
-    ) -> Result<(), String> {
+    /// Ends all limits of the user, also if that cannot be saved.
+    pub fn clear(&self) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = engine_rules(&state.rules, &state.auto);
+        state.rules.clear();
+        let after = engine_rules(&state.rules, &state.auto);
+        if before != after || state.error.is_some() {
+            drop(state.engine.take());
+            state.error = None;
+            if !state.stopped {
+                match run(&self.start, after) {
+                    Ok(engine) => state.engine = engine,
+                    Err(e) => state.error = Some(format!("Speed limits are inactive: {e}")),
+                }
+            }
+        }
+        // A damaged file has no effect, and is kept for the user.
+        if state.config_error.is_some() || !self.path.exists() {
+            return Ok(());
+        }
+        save(&self.path, &state.rules).map_err(|e| format!("Could not save speed limits: {e}"))
+    }
+
+    fn apply(&self, state: &mut State, next: Rules) -> Result<(), String> {
+        let start = |state: &State, rules: &Rules| {
+            if state.stopped {
+                return Err("Nettle is stopping.".into());
+            }
+            run(&self.start, engine_rules(rules, &state.auto))
+        };
         // Never run two divert engines over the same packets.
         drop(state.engine.take());
-        match start(&next) {
+        match start(state, &next) {
             Ok(engine) => state.engine = engine,
             Err(e) => {
-                let restore = start(&state.rules);
+                let restore = start(state, &state.rules);
                 let restore_error = match restore {
                     Ok(engine) => {
                         state.engine = engine;
@@ -296,7 +385,7 @@ impl SpeedManager {
         }
         if let Err(e) = save(&self.path, &next) {
             drop(state.engine.take());
-            match start(&state.rules) {
+            match start(state, &state.rules) {
                 Ok(engine) => {
                     state.engine = engine;
                     state.error = None;
@@ -312,11 +401,33 @@ impl SpeedManager {
 
     pub fn stop(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopped = true;
         drop(state.engine.take());
     }
 }
 
-fn save(path: &Path, rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<(), String> {
+fn run(start: &Start, rules: Vec<EngineRule>) -> Result<Option<Box<dyn Limiter>>, String> {
+    if rules.is_empty() {
+        Ok(None)
+    } else {
+        start(rules).map(Some)
+    }
+}
+
+fn notice_stop(state: &mut State) {
+    if state
+        .engine
+        .as_ref()
+        .is_some_and(|engine| !engine.is_running())
+    {
+        let detail = state.engine.take().and_then(|engine| engine.warning());
+        state.error = Some(detail.unwrap_or_else(|| {
+            "The speed limiter stopped and traffic was released. Save a limit to retry.".into()
+        }));
+    }
+}
+
+fn save(path: &Path, rules: &Rules) -> Result<(), String> {
     let rows: Vec<_> = rules
         .values()
         .map(|(r, path)| SavedLimit {
@@ -324,17 +435,24 @@ fn save(path: &Path, rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<(), 
             exe_path: path.clone(),
         })
         .collect();
-    let data = serde_json::to_vec_pretty(&rows).map_err(|e| e.to_string())?;
+    save_file(
+        path,
+        &serde_json::to_vec_pretty(&rows).map_err(|e| e.to_string())?,
+    )
+}
+
+/// Replaces the file as a whole, so that it is never half written.
+pub(crate) fn save_file(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing configuration directory.")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let temp = parent.join(format!(".speed-limits-{}.tmp", rand::random::<u64>()));
+    let temp = parent.join(format!(".nettle-{}.tmp", rand::random::<u64>()));
     let result = (|| -> std::io::Result<()> {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)?;
-        file.write_all(&data)?;
+        file.write_all(data)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)
@@ -346,8 +464,82 @@ fn save(path: &Path, rules: &BTreeMap<i64, (SpeedLimit, String)>) -> Result<(), 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    /// The rules of every start.
+    #[derive(Clone, Default)]
+    pub struct FakeEngine(pub Arc<Mutex<Vec<Vec<EngineRule>>>>);
+    impl Limiter for FakeEngine {
+        fn is_running(&self) -> bool {
+            true
+        }
+        fn warning(&self) -> Option<String> {
+            None
+        }
+    }
+    impl FakeEngine {
+        pub fn manager(&self, path: PathBuf, db: &Database) -> SpeedManager {
+            let engine = self.clone();
+            SpeedManager::with_start(
+                path,
+                db,
+                Box::new(move |rules| {
+                    engine.0.lock().unwrap().push(rules);
+                    Ok(Box::new(engine.clone()))
+                }),
+            )
+        }
+    }
+
+    #[test]
+    fn automatic_limits_join_the_manual_ones_and_restart_only_for_a_change() {
+        let db = Database::open_in_memory().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "nettle-speed-{}-{}.json",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let engine = FakeEngine::default();
+        let starts = || engine.0.lock().unwrap().clone();
+        let manager = engine.manager(path.clone(), &db);
+        let app = AppInfoRow {
+            id: 5,
+            exe_path: r"C:\Apps\A.exe".into(),
+            name: "A".into(),
+        };
+        let limit = SpeedLimit {
+            app_id: 5,
+            group_id: None,
+            upload_bps: Some(300_000),
+            download_bps: Some(300_000),
+        };
+        manager.set(limit.clone(), Some(app)).unwrap();
+        let auto = |down| Source {
+            owner: Owner::Auto(1),
+            apps: vec![r"c:\apps\a.EXE".into()],
+            block: false,
+            down,
+            up: None,
+        };
+        // Weaker than the manual limit: nothing changes.
+        assert_eq!(manager.set_auto(vec![auto(Some(400_000))]), None);
+        assert_eq!(starts().len(), 1);
+        manager.set_auto(vec![auto(Some(200_000))]);
+        manager.set_auto(vec![auto(Some(200_000))]);
+        assert_eq!(starts().len(), 2);
+        let rule = &starts()[1][0];
+        assert_eq!(rule.download.unwrap().owner, Owner::Auto(1));
+        assert_eq!(rule.upload.unwrap().owner, Owner::Manual(5));
+        assert_eq!(manager.status().limits, [limit]);
+        manager.set_auto(Vec::new());
+        assert_eq!(starts()[2], starts()[0]);
+        manager.stop();
+        manager.set_auto(vec![auto(Some(200_000))]);
+        assert_eq!(starts().len(), 3);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn rate_bounds_and_unlimited() {
         assert!(validate_rate(None));

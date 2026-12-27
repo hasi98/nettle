@@ -2,7 +2,7 @@
 
 //! Nettle Windows service and CLI entry point.
 
-use nettle_service::{api, lock, runner, service_scm};
+use nettle_service::{api, emergency, lock, runner, service_scm};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -115,7 +115,8 @@ fn print_usage() {
          \x20 stop          Stop the 'Nettle' Windows service (requires Admin)\n\
          \x20 wait-ready    Wait up to 15s for /v1/status to respond\n\
          \x20 run-console     Run in foreground console mode (requires Admin)\n\
-         \x20 panic           Remove all Nettle firewall rules (requires Admin, no DB/API needed)\n\
+         \x20 panic           Remove all blocks and speed limits and turn automatic rules off (requires Admin).\n\
+         \x20                 The firewall rules go first, also if the service or its files are broken\n\
          \x20 lock on|off|open|passcode  Lock or unlock Nettle on this PC (requires Admin)\n\
          \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\
          \x20 --report        Print today's per-app usage report from SQLite\n"
@@ -194,12 +195,7 @@ fn run_panic() -> Result<(), String> {
                 .to_string(),
         );
     }
-    use nettle_core::firewall::{FirewallBackend, WindowsFirewallBackend};
-    let backend = WindowsFirewallBackend::new().map_err(|e| e.0)?;
-    let removed = backend.panic_remove_all().map_err(|e| e.0)?;
-    backend.set_remote_access(None).map_err(|e| e.0)?;
-    println!("Panic complete: removed {removed} rule(s) in Windows Firewall group 'Nettle'.");
-    Ok(())
+    emergency::command()
 }
 
 fn wait_for_service_ready(timeout_secs: u64) -> Result<(), String> {

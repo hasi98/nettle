@@ -3396,6 +3396,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nettle-rules"
+version = "1.2.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "nettle-service"
 version = "1.2.0"
 dependencies = [
@@ -3403,6 +3410,7 @@ dependencies = [
  "ctrlc",
  "nettle-core",
  "nettle-lock",
+ "nettle-rules",
  "rand 0.8.8",
  "ring",
  "serde",
