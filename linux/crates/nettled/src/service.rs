@@ -33,8 +33,10 @@ use crate::live::Live;
 use crate::lock::Lock;
 use crate::lock_file::LockFile;
 use crate::now_utc_secs;
+use crate::protection::Protection;
 use crate::recent::Recent;
 use crate::rules::Rules;
+use crate::shield::Shield;
 use crate::who::Who;
 use crate::{alerts, metrics};
 
@@ -146,6 +148,11 @@ impl Recorder {
             dropped_events: lost,
             apps,
         }
+    }
+
+    /// The name that the program asked for, and the country, of an address.
+    fn describe(&self, ip: IpAddr, now: i64) -> (Option<String>, Option<String>) {
+        (self.dns.peek(ip, now).map(|entry| entry.domain.clone()), self.geoip.lookup(ip).country_code)
     }
 
     fn flush(&mut self) -> Result<(), String> {
@@ -288,8 +295,13 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let enforcer = Arc::new(Enforcer::default());
     let limits_path = nettle_core::paths::data_dir().join("speed-limits.json");
     let automatic_path = nettle_core::paths::data_dir().join("auto-rules.json");
-    let rules =
-        Rules::load(&db_path, limits_path, automatic_path, Arc::clone(&enforcer), Arc::clone(&unsaved_usage))?;
+    let shield = Arc::new(Shield::default());
+    let protection = Protection::load(
+        &nettle_core::paths::data_dir(), default_geo_dir(), settings.geoip_auto_download, Arc::clone(&shield),
+    );
+    let rules = Rules::load(
+        &db_path, limits_path, automatic_path, Arc::clone(&enforcer), Arc::clone(&unsaved_usage), protection,
+    )?;
 
     let metrics_listener = match settings.metrics_listen {
         Some(address) => Some(TcpListener::bind(address).map_err(|e| format!("Cannot answer metrics on {address}: {e}"))?),
@@ -306,7 +318,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let shared_db = Database::open(&db_path).map_err(|e| format!("Cannot open {}: {e}", db_path.display()))?;
     let shared_db = Arc::new(Mutex::new(shared_db));
 
-    let capture = capture::start(Arc::clone(&stop), apps, Arc::clone(&enforcer), settings.include_loopback)?;
+    let capture = capture::start(Arc::clone(&stop), apps, Arc::clone(&enforcer), shield, settings.include_loopback)?;
     tracing::info!(existing_sockets = capture.existing_sockets, "Monitoring started");
 
     let state = Arc::new(api::State {
@@ -350,6 +362,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
                 let tick = recorder.record(&flows, now, seconds, lost);
                 state.recent.lock().unwrap().push(tick);
             }
+            Ok(Message::Refused(refused)) => {
+                let (host, country) = recorder.describe(refused.address, now_utc_secs());
+                state.rules.protection.refused(refused, host, country);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -358,6 +374,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
             if let Err(error) = state.rules.expire() {
                 tracing::error!(%error, "Could not update rules");
             }
+            state.rules.protection.tick();
             state.devices.tick();
         }
         if last_automatic.elapsed() >= AUTOMATIC_INTERVAL {
@@ -373,6 +390,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         if geoip_ready.swap(false, Ordering::SeqCst) {
             recorder.reload_geoip();
             *state.geoip_date.lock().unwrap() = recorder.geoip.status().country_db_date;
+            // Traffic is recorded meanwhile.
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.rules.protection.reload_countries());
         }
         if last_alerts.elapsed() >= ALERT_INTERVAL {
             last_alerts = Instant::now();

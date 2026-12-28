@@ -4,10 +4,7 @@
 //! amount of data is used up. `nettle-rules` decides, this keeps the settings and tells `enforce.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use nettle_core::alerts::format_bytes;
@@ -23,9 +20,8 @@ use serde_json::{json, Value};
 use crate::allowance::Meter;
 use crate::enforce::{ComputerRates, Enforcer};
 use crate::history::Unsaved;
+use crate::settings_file::{read, write};
 use crate::speed_limits::validate_rate;
-
-const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Saved {
@@ -110,31 +106,6 @@ pub fn label(rule: &AutoRule) -> String {
     if rule.name.is_empty() { format!("rule {}", rule.id) } else { format!("rule {} \"{}\"", rule.id, rule.name) }
 }
 
-fn read(path: &Path) -> Result<Saved, String> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Saved::default()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut text = Vec::new();
-    file.take(MAX_BYTES).read_to_end(&mut text).map_err(|e| e.to_string())?;
-    let saved: Saved = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
-    saved.check().map(|()| saved)
-}
-
-fn write(path: &Path, saved: &Saved) -> std::io::Result<()> {
-    let new = path.with_extension("json.new");
-    match std::fs::remove_file(&new) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
-    file.write_all(&serde_json::to_vec_pretty(saved)?)?;
-    file.sync_all()?;
-    std::fs::rename(&new, path)?;
-    path.parent().map_or(Ok(()), |folder| File::open(folder)?.sync_all())
-}
-
 fn source(rule: &AutoRule) -> Source {
     let apps = match &rule.target {
         // Stands for the whole computer.
@@ -194,7 +165,7 @@ impl State {
     }
 }
 
-fn name_of(db: &Database, exe_path: &str) -> String {
+pub fn name_of(db: &Database, exe_path: &str) -> String {
     db.connection()
         .query_row("SELECT name FROM apps WHERE exe_path = ?1", [exe_path], |row| row.get(0))
         .unwrap_or_else(|_| nettle_core::app_id::app_name(exe_path))
@@ -203,7 +174,7 @@ fn name_of(db: &Database, exe_path: &str) -> String {
 impl Automatic {
     pub fn load(path: PathBuf, enforcer: Arc<Enforcer>, unsaved: Arc<Mutex<Unsaved>>) -> Self {
         let mut state = State::default();
-        match read(&path) {
+        match read(&path).and_then(|saved: Saved| saved.check().map(|()| saved)) {
             Ok(saved) => state.saved = saved,
             Err(e) => {
                 let error = format!(
@@ -479,6 +450,8 @@ fn alert(db: &Database, rule: &AutoRule, bytes: u64, start: i64, now: i64) -> Re
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::allowance::tests::batch;
     use nettle_core::storage::AlertQuery;

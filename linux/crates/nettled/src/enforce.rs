@@ -32,7 +32,7 @@ type RawRule = [u8; RULE_LEN];
 /// systemd is here because connections that it hands to sshd can still count as its own.
 const REACHABLE: [&str; 5] = ["sshd", "sshd-session", "sshd-auth", "dropbear", "systemd"];
 /// Where they usually are, to be ready before their first packet.
-const REACHABLE_PATHS: [&str; 9] = [
+pub const REACHABLE_PATHS: [&str; 9] = [
     "/usr/sbin/sshd",
     "/usr/bin/sshd",
     "/usr/lib/openssh/sshd-session",
@@ -54,7 +54,10 @@ pub fn key_of(path: &Path) -> Option<AppKey> {
     let mut generation = 0u64;
     // SAFETY: the kernel writes at most a long into `generation`.
     unsafe { libc::ioctl(file.as_raw_fd(), FS_IOC_GETVERSION as _, &mut generation) };
-    let dev = (libc::major(meta.dev()) << 20) | libc::minor(meta.dev());
+    // Btrfs gives each subvolume a number of its own there, which the kernel does not know.
+    let own_number = libc::major(meta.dev()) == 0;
+    let dev = own_number.then(|| filesystem_of(&file)).flatten().unwrap_or(meta.dev());
+    let dev = (libc::major(dev) << 20) | libc::minor(dev);
     let mut key = [0; APP_LEN];
     key[..8].copy_from_slice(&meta.ino().to_ne_bytes());
     key[8..12].copy_from_slice(&dev.to_ne_bytes());
@@ -62,8 +65,21 @@ pub fn key_of(path: &Path) -> Option<AppKey> {
     Some(key)
 }
 
+/// The device number of the whole filesystem that a file is on.
+fn filesystem_of(file: &File) -> Option<libc::dev_t> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+    let mount = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?.trim();
+    device_of(&std::fs::read_to_string("/proc/self/mountinfo").ok()?, mount)
+}
+
+fn device_of(mounts: &str, mount: &str) -> Option<libc::dev_t> {
+    let mut lines = mounts.lines().map(str::split_whitespace);
+    let (major, minor) = lines.find_map(|mut line| (line.next()? == mount).then(|| line.nth(1)))??.split_once(':')?;
+    Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?))
+}
+
 /// Not a program of an ordinary user who gave it such a name.
-fn keeps_reachable(path: &str) -> bool {
+pub fn keeps_reachable(path: &str) -> bool {
     let path = Path::new(path);
     path.file_name().and_then(|name| name.to_str()).is_some_and(|name| REACHABLE.contains(&name))
         && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.uid() == 0)
@@ -365,6 +381,15 @@ mod tests {
         assert_eq!(keeps_reachable(path.to_str().unwrap()), root);
         assert!(!keeps_reachable("/usr/bin/env") && !keeps_reachable("/nothing/sshd"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn finds_the_filesystem_of_a_subvolume() {
+        let mounts = "29 1 0:26 /root / rw,relatime shared:1 - btrfs /dev/vda3 rw,subvol=/root\n\
+                      40 29 0:26 /home /home rw - btrfs /dev/vda3 rw\n41 29 254:2 / /boot rw - ext4 /dev/vda2 rw\n";
+        assert_eq!(device_of(mounts, "40"), Some(libc::makedev(0, 26)));
+        assert_eq!(device_of(mounts, "41"), Some(libc::makedev(254, 2)));
+        assert_eq!(device_of(mounts, "4"), None);
     }
 
     #[test]

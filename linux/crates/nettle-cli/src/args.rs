@@ -296,7 +296,48 @@ Examples:
         #[command(subcommand)]
         change: Option<AutoChange>,
     },
-    /// Remove every block and speed limit, and turn off all automatic rules
+    /// Show blocked countries, or change them
+    #[command(after_help = "\
+CODE has two letters, for example DE. Blocking counts in both directions and for all apps, except the
+ones you name. Addresses whose country is unknown, the local network and SSH to this computer
+always work.
+
+Examples:
+  nettle countries block CN RU
+  nettle countries except firefox
+  nettle countries off              Keeps the list for: nettle countries on")]
+    Countries {
+        #[command(subcommand)]
+        change: Option<CountryChange>,
+    },
+    /// Ask before a new program can use the internet
+    #[command(after_help = "\
+Everything that used the network before goes on working. A program that is new is refused until you
+allow it. If it does not connect by itself after that, try again in the program.
+
+Examples:
+  sudo nettle ask on
+  nettle ask                        Which programs wait for an answer
+  nettle ask allow curl --until-restart
+  nettle ask forget curl            Ask again the next time")]
+    Ask {
+        #[command(subcommand)]
+        change: Option<AskChange>,
+    },
+    /// Internet only through the VPN: when it drops, programs are blocked
+    #[command(after_help = "\
+While the VPN is down, only its own programs, the local network and SSH to this computer work.
+Without a change, this lists the network interfaces.
+
+Examples:
+  nettle vpn-guard on --adapter wg0
+  nettle vpn-guard on --adapter tun0 --program /usr/sbin/openvpn --no-lan
+  nettle vpn-guard off")]
+    VpnGuard {
+        #[command(subcommand)]
+        change: Option<GuardChange>,
+    },
+    /// Remove every block and speed limit, and turn off automatic rules, blocked countries, asking and the VPN guard
     Panic,
     /// Show the lock, or let only people with permission change anything
     #[command(after_help = "\
@@ -335,6 +376,73 @@ For the textfile collector of node_exporter:
         #[arg(long)]
         read_only: bool,
     },
+}
+
+#[derive(Subcommand)]
+pub enum CountryChange {
+    /// Block these countries too
+    Block {
+        #[arg(value_name = "CODE", required = true, value_parser = country)]
+        codes: Vec<String>,
+    },
+    /// Take these countries off the list
+    Unblock {
+        #[arg(value_name = "CODE", required = true, value_parser = country)]
+        codes: Vec<String>,
+    },
+    /// Let an app reach blocked countries
+    Except {
+        app: String,
+        /// Block them for this app again
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Block the countries on the list
+    On,
+    /// Block no country, and keep the list
+    Off,
+}
+
+#[derive(Subcommand)]
+pub enum AskChange {
+    /// Refuse new programs until you allow them
+    On,
+    /// Let every program connect. Keeps your answers
+    Off,
+    /// Let an app connect
+    Allow {
+        app: String,
+        /// Only until this computer restarts
+        #[arg(long)]
+        until_restart: bool,
+    },
+    /// Do not let an app connect
+    Block {
+        app: String,
+        /// Only until this computer restarts
+        #[arg(long)]
+        until_restart: bool,
+    },
+    /// Remove the answer about an app, so that it is asked about again
+    Forget { app: String },
+}
+
+#[derive(Subcommand)]
+pub enum GuardChange {
+    /// Allow the internet only through the VPN
+    On {
+        /// Network interface of the VPN, for example wg0 [default: the one from before]
+        #[arg(long, value_name = "NAME")]
+        adapter: Option<String>,
+        /// Program of the VPN, which may use any interface. Can be repeated [default: found by itself]
+        #[arg(long = "program", value_name = "APP")]
+        programs: Vec<String>,
+        /// Block the local network too
+        #[arg(long)]
+        no_lan: bool,
+    },
+    /// Allow the internet on every interface
+    Off,
 }
 
 #[derive(Args)]
@@ -536,6 +644,15 @@ fn owner_name(text: &str) -> Result<String, String> {
     }
 }
 
+/// The service knows which codes exist.
+fn country(text: &str) -> Result<String, String> {
+    if text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Ok(text.to_ascii_uppercase())
+    } else {
+        Err("use a code of two letters, for example DE".into())
+    }
+}
+
 /// Reads times such as 90s, 30m, 2h or 1d.
 fn seconds(text: &str) -> Result<i64, String> {
     let units = [('s', 1), ('m', 60), ('h', 3600), ('d', 86_400)];
@@ -719,6 +836,9 @@ fn has_table(command: &Command) -> bool {
         Command::Alerts(alerts) => !alerts.is_change(),
         Command::Devices { change, .. } => change.is_none(),
         Command::Auto { change } => change.is_none(),
+        Command::Countries { change } => change.is_none(),
+        Command::Ask { change } => change.is_none(),
+        Command::VpnGuard { change } => change.is_none(),
         Command::Top { .. }
         | Command::Connections { .. }
         | Command::Ports { .. }
@@ -819,6 +939,15 @@ mod tests {
             "nettle auto add limit firefox --down 500K --after 5G --per month --reset-day 1",
             "nettle auto add limit --computer --up 500K --after 5G --per week --reset-day mon",
             "nettle auto off 3",
+            "nettle countries --csv",
+            "nettle countries block cn RU",
+            "nettle countries except firefox --remove",
+            "nettle countries off --json",
+            "nettle ask on",
+            "nettle ask allow curl --until-restart",
+            "nettle ask forget curl",
+            "nettle vpn-guard on",
+            "nettle vpn-guard on --adapter wg0 --program openvpn --program /opt/vpn --no-lan",
             "nettle lock --json",
             "nettle lock on --passcode",
             "nettle lock on --grant",
@@ -861,6 +990,14 @@ mod tests {
             "nettle auto add block steam --after 5G --per week --reset-day 1",
             "nettle auto add block steam --after 5G --per month --reset-day mon",
             "nettle auto rm",
+            "nettle countries block",
+            "nettle countries block CHN",
+            "nettle countries block CN --csv",
+            "nettle ask curl",
+            "nettle ask allow",
+            "nettle ask forget curl --until-restart",
+            "nettle vpn-guard on wg0",
+            "nettle vpn-guard off --no-lan",
             "nettle auto rm 1 --csv",
             "nettle lock --csv",
             "nettle lock on secret1",

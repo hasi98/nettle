@@ -104,6 +104,21 @@ enum Request {
     AutoRules,
     AutoRuleSave { rule: Value },
     AutoRuleDelete { id: i64 },
+    Countries,
+    CountriesSet { enabled: bool, codes: Vec<String>, #[serde(default)] except_apps: Vec<String> },
+    Ask,
+    AskSet { mode: String },
+    AskAnswer { path: String, allow: bool, #[serde(rename = "for")] how_long: String },
+    AskForget { path: String },
+    VpnGuard,
+    VpnGuardSet {
+        enabled: bool,
+        adapter: Option<String>,
+        #[serde(default)]
+        programs: Vec<String>,
+        #[serde(default = "yes")]
+        allow_lan: bool,
+    },
     Panic,
     Lock,
     LockChallenge,
@@ -116,6 +131,10 @@ enum Request {
     LockGrant,
 }
 
+pub(crate) fn yes() -> bool {
+    true
+}
+
 /// What everyone may still do while Nettle is locked. Everything that is not in this list counts as a
 /// change, so a new request is refused until somebody decides. The requests of the lock check for
 /// themselves who may send them.
@@ -125,7 +144,7 @@ fn works_while_locked(request: &Request) -> bool {
         request,
         Status | Live | Recent | Flows | Feed { .. } | Ports | Metrics | Breakdown { .. } | Log { .. } | Alerts { .. }
             | AlertsRead { .. } | Plan | Devices | DeviceScan { .. } | Apps | Usage { .. } | History { .. }
-            | Connections { .. } | Rules | Limits | ComputerLimit | AutoRules | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
+            | Connections { .. } | Rules | Limits | ComputerLimit | AutoRules | Countries | Ask | VpnGuard | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
             | LockRemove { .. } | LockSetPasscode { .. } | LockOn { .. } | LockGrant
     )
 }
@@ -380,6 +399,16 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
         Request::AutoRules => Ok(state.rules.automatic_rules()),
         Request::AutoRuleSave { rule } => state.rules.save_automatic_rule(rule),
         Request::AutoRuleDelete { id } => state.rules.delete_automatic_rule(id),
+        Request::Countries => Ok(state.rules.protection.countries()),
+        Request::CountriesSet { enabled, codes, except_apps } => state.rules.set_countries(enabled, codes, except_apps),
+        Request::Ask => Ok(state.rules.protection.ask()),
+        Request::AskSet { mode } => state.rules.set_ask(&mode),
+        Request::AskAnswer { path, allow, how_long } => state.rules.answer_ask(&path, allow, &how_long),
+        Request::AskForget { path } => state.rules.forget_ask(&path),
+        Request::VpnGuard => Ok(state.rules.protection.guard()),
+        Request::VpnGuardSet { enabled, adapter, programs, allow_lan } => {
+            state.rules.set_vpn_guard(enabled, adapter, programs, allow_lan)
+        }
         Request::Panic => state.rules.panic(),
         Request::Lock => lock_requests::status(state, asker),
         Request::LockChallenge => lock_requests::challenge(state),
@@ -401,7 +430,11 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
             breakdown(&open()?, &by, app.as_deref(), first_day(today, days, tz), now, tz)
         }
         Request::Log { limit } => Ok(json!({ "log": open()?.read_fw_log(limit.max(1)).map_err(text)? })),
-        Request::Alerts { after, unread, limit } => alerts::list(&open()?, after, unread, limit),
+        Request::Alerts { after, unread, limit } => {
+            let mut answer = alerts::list(&open()?, after, unread, limit)?;
+            answer["questions"] = json!(state.rules.protection.questions());
+            Ok(answer)
+        }
         Request::AlertsRead { up_to } => alerts::mark_read(&change(), up_to, now),
         Request::AlertsMute { app, muted } => alerts::mute(&change(), &app, muted, now),
         Request::AlertsKind { kind, on } => alerts::set_kind(&mut change(), &kind, on, now),
@@ -418,6 +451,7 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
         Request::Status => {
             let (blocked, limited) = state.rules.counts();
             let ((limit_down, limit_up), auto_rules) = state.rules.automatic_summary();
+            let protection = state.rules.protection.summary();
             let live = state.recent.lock().unwrap().latest();
             let db = open()?;
             let apps = db.read_apps_with_today_totals(now, tz).map_err(text)?;
@@ -433,6 +467,11 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
                 "computer_limit_down": limit_down,
                 "computer_limit_up": limit_up,
                 "active_auto_rules": auto_rules,
+                "blocked_countries": protection.countries,
+                "ask": protection.ask,
+                "waiting_programs": protection.waiting,
+                "vpn_guard": protection.guard,
+                "vpn_guard_blocking": protection.blocking,
                 "uncounted_packets": live.dropped_events,
                 "reverse_dns": state.settings.reverse_dns,
                 "include_loopback": state.settings.include_loopback,
@@ -541,7 +580,7 @@ mod tests {
     }
 
     /// Every request, and whether everyone may send it while Nettle is locked.
-    const REQUESTS: [(&str, bool); 45] = [
+    const REQUESTS: [(&str, bool); 53] = [
         (r#"{"cmd":"status"}"#, true),
         (r#"{"cmd":"live"}"#, true),
         (r#"{"cmd":"recent"}"#, true),
@@ -559,6 +598,14 @@ mod tests {
         (r#"{"cmd":"auto_rules"}"#, true),
         (r#"{"cmd":"auto_rule_save","rule":{"id":null}}"#, false),
         (r#"{"cmd":"auto_rule_delete","id":1}"#, false),
+        (r#"{"cmd":"countries"}"#, true),
+        (r#"{"cmd":"countries_set","enabled":true,"codes":["CN"],"except_apps":[]}"#, false),
+        (r#"{"cmd":"ask"}"#, true),
+        (r#"{"cmd":"ask_set","mode":"ask"}"#, false),
+        (r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":true,"for":"always"}"#, false),
+        (r#"{"cmd":"ask_forget","path":"/usr/bin/curl"}"#, false),
+        (r#"{"cmd":"vpn_guard"}"#, true),
+        (r#"{"cmd":"vpn_guard_set","enabled":true,"adapter":"wg0","programs":[],"allow_lan":true}"#, false),
         (r#"{"cmd":"panic"}"#, false),
         (r#"{"cmd":"flows"}"#, true),
         (r#"{"cmd":"feed","after":null}"#, true),

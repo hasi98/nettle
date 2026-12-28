@@ -16,6 +16,7 @@ use crate::automatic::{label, Automatic, Clock};
 use crate::enforce::{ComputerRates, Enforcer};
 use crate::history::Unsaved;
 use crate::now_utc_secs;
+use crate::protection::{countries, vpn_guard, Protection};
 use crate::speed_limits::{SpeedLimit, SpeedManager};
 
 pub struct Rules {
@@ -24,6 +25,7 @@ pub struct Rules {
     enforcer: Arc<Enforcer>,
     limits: SpeedManager,
     automatic: Automatic,
+    pub protection: Protection,
 }
 
 fn clock() -> Clock<'static> {
@@ -52,11 +54,12 @@ impl Rules {
         automatic_path: PathBuf,
         enforcer: Arc<Enforcer>,
         unsaved: Arc<Mutex<Unsaved>>,
+        protection: Protection,
     ) -> Result<Self, String> {
         let db = Database::open(db_path).map_err(text)?;
         let limits = SpeedManager::new(limits_path, &db, Arc::clone(&enforcer));
         let automatic = Automatic::load(automatic_path, Arc::clone(&enforcer), unsaved);
-        let rules = Self { db: Mutex::new(db), enforcer, limits, automatic };
+        let rules = Self { db: Mutex::new(db), enforcer, limits, automatic, protection };
         rules.expire()?;
         rules.evaluate();
         if let Some(error) = rules.limits.status().error {
@@ -298,10 +301,98 @@ impl Rules {
         Ok(json!({}))
     }
 
+    /// Apps by name or path. One that is in `kept` stays as it is, even if that program is gone.
+    fn paths(&self, apps: Vec<String>, kept: &[String]) -> Result<Vec<String>, String> {
+        let mut db = self.db();
+        let path = |app: String| if kept.contains(&app) { Ok(app) } else { self.app(&mut db, &app).map(|a| a.exe_path) };
+        apps.into_iter().map(path).collect()
+    }
+
+    pub fn set_countries(&self, enabled: bool, codes: Vec<String>, except_apps: Vec<String>) -> Result<Value, String> {
+        let settings = countries::Settings { enabled, codes, except_apps: Vec::new() };
+        // Before anything is looked up or registered.
+        settings.clone().tidy().check()?;
+        let except_apps = self.paths(except_apps, &self.protection.excepted_apps())?;
+        self.protection.set_countries(countries::Settings { except_apps, ..settings })?;
+        let answer = self.protection.countries();
+        if enabled {
+            let codes: Vec<&str> = answer["codes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            log(&self.db(), "enable", &format!("Blocked countries: {}", codes.join(" ")));
+        } else {
+            log(&self.db(), "disable", "Blocking of countries turned off");
+        }
+        Ok(answer)
+    }
+
+    pub fn set_ask(&self, mode: &str) -> Result<Value, String> {
+        let on = match mode {
+            "ask" => true,
+            "off" => false,
+            _ => return Err("The mode must be ask or off.".into()),
+        };
+        let db = self.db();
+        let known = db.read_apps_with_today_totals(now_utc_secs(), 0).map_err(text)?;
+        self.protection.set_ask(on, known.into_iter().map(|app| (app.exe_path, app.name)).collect())?;
+        let (action, what) = if on { ("enable", "on") } else { ("disable", "off") };
+        log(&db, action, &format!("Asking about new programs turned {what}"));
+        Ok(self.protection.ask())
+    }
+
+    /// Programs that wait or have an answer come first, then all that Nettle knows.
+    fn asked_path(&self, query: &str) -> Result<String, String> {
+        match self.protection.find_asked(query) {
+            Some(path) => Ok(path),
+            None => self.app(&mut self.db(), query).map(|app| app.exe_path),
+        }
+    }
+
+    pub fn answer_ask(&self, query: &str, allow: bool, how_long: &str) -> Result<Value, String> {
+        let until_restart = match how_long {
+            "always" => false,
+            "restart" => true,
+            _ => return Err("The answer must be for always or restart.".into()),
+        };
+        let path = self.asked_path(query)?;
+        self.protection.answer(&path, allow, until_restart)?;
+        let (action, what) = if allow { ("disable", "allowed to connect") } else { ("create", "not allowed to connect") };
+        let end = if until_restart { " until the next restart" } else { "" };
+        log(&self.db(), action, &format!("{path} is {what}{end}"));
+        Ok(self.protection.ask())
+    }
+
+    pub fn forget_ask(&self, query: &str) -> Result<Value, String> {
+        let path = self.asked_path(query)?;
+        self.protection.forget(&path)?;
+        log(&self.db(), "delete", &format!("Answer about {path} removed"));
+        Ok(self.protection.ask())
+    }
+
+    pub fn set_vpn_guard(
+        &self,
+        enabled: bool,
+        adapter: Option<String>,
+        programs: Vec<String>,
+        allow_lan: bool,
+    ) -> Result<Value, String> {
+        let settings = vpn_guard::Settings { enabled, adapter, programs: Vec::new(), allow_lan };
+        settings.clone().tidy().check()?;
+        let programs = self.paths(programs, &self.protection.guard_programs())?;
+        self.protection.set_guard(vpn_guard::Settings { programs, ..settings })?;
+        let answer = self.protection.guard();
+        if enabled {
+            let adapter = answer["adapter"].as_str().unwrap_or_default();
+            log(&self.db(), "enable", &format!("VPN guard: internet only through {adapter}"));
+        } else {
+            log(&self.db(), "disable", "VPN guard turned off");
+        }
+        Ok(answer)
+    }
+
     pub fn panic(&self) -> Result<Value, String> {
         // Free the network first. Saving that comes second.
         let freed = self.enforcer.set_blocks(&[]);
         let freed = freed.and(self.enforcer.set_automatic(Vec::new(), (None, None)));
+        let protection = self.protection.panic();
         let limits = self.limits.clear();
         let db = &mut self.db();
         let automatic = self.automatic.panic();
@@ -311,7 +402,14 @@ impl Rules {
         if rules > 0 || computer {
             log(db, "disable", "Automatic rules and the limit of the whole computer turned off");
         }
-        Ok(json!({ "blocks": blocks?, "limits": limits?, "auto_rules": rules, "computer_limit": computer }))
+        let [countries, ask, vpn_guard] = protection?;
+        if countries || ask || vpn_guard {
+            log(db, "disable", "Blocked countries, asking about new programs, and the VPN guard turned off");
+        }
+        Ok(json!({
+            "blocks": blocks?, "limits": limits?, "auto_rules": rules, "computer_limit": computer,
+            "countries": countries, "ask": ask, "vpn_guard": vpn_guard,
+        }))
     }
 
     /// The limit of the whole computer that applies now, and the number of active automatic rules.

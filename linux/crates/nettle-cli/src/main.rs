@@ -10,6 +10,7 @@ mod follow;
 mod lock;
 mod notify;
 mod output;
+mod protect;
 mod report;
 mod requests;
 mod scan;
@@ -143,6 +144,11 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Auto { change: Some(AutoChange::Rm { id }) } => {
             (ask(&requests::auto_rule_delete(id))?, Views::message(output::auto_rule_removed))
         }
+        Command::Countries { change } => {
+            (protect::countries(change)?, Views::table(output::countries, csv::countries))
+        }
+        Command::Ask { change } => (protect::ask(change)?, Views::table(output::ask, csv::ask)),
+        Command::VpnGuard { change } => (protect::vpn_guard(change)?, Views::table(output::vpn_guard, csv::vpn_guard)),
         Command::Lock { change } => {
             let (answer, show) = lock::run(change)?;
             (answer, Views::message(show))

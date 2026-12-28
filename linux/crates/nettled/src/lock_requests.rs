@@ -149,6 +149,18 @@ enum Command {
     ComputerLimitSet { down: Option<u64>, up: Option<u64> },
     AutoRuleSave { rule: Value },
     AutoRuleDelete { id: i64 },
+    CountriesSet { enabled: bool, codes: Vec<String>, #[serde(default)] except_apps: Vec<String> },
+    AskSet { mode: String },
+    AskAnswer { path: String, allow: bool, #[serde(rename = "for")] how_long: String },
+    AskForget { path: String },
+    VpnGuardSet {
+        enabled: bool,
+        adapter: Option<String>,
+        #[serde(default)]
+        programs: Vec<String>,
+        #[serde(default = "crate::api::yes")]
+        allow_lan: bool,
+    },
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -179,6 +191,16 @@ fn check_rule_apps(rules: &Rules, db_path: &Path, rule: &Value) -> Result<(), St
     let named = rule["id"].as_i64().map(|id| rules.apps_of_rule(id)).unwrap_or_default();
     let apps = rule["target"]["apps"].as_array().into_iter().flatten().filter_map(Value::as_str);
     apps.filter(|app| !named.iter().any(|n| n == app)).try_for_each(|app| check_app(db_path, app))
+}
+
+/// Only by the full path.
+fn check_asked(state: &State, path: &str) -> Result<(), String> {
+    if state.rules.protection.find_asked(path).as_deref() == Some(path) { Ok(()) } else { check_app(&state.db_path, path) }
+}
+
+/// Apps that Nettle knows, or that `kept` names.
+fn check_apps(db_path: &Path, apps: &[String], kept: &[String]) -> Result<(), String> {
+    apps.iter().filter(|app| !kept.contains(app)).try_for_each(|app| check_app(db_path, app))
 }
 
 /// Works at any time, whoever passes it on.
@@ -228,9 +250,44 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
             sent("delete", &format!("automatic rule {id}"));
             Ok(answer)
         }
+        Command::CountriesSet { enabled, codes, except_apps } => {
+            check_apps(&state.db_path, &except_apps, &state.rules.protection.excepted_apps())?;
+            let answer = state.rules.set_countries(enabled, codes, except_apps)?;
+            sent(if enabled { "enable" } else { "disable" }, "blocked countries");
+            Ok(answer)
+        }
+        Command::AskSet { mode } => {
+            let answer = state.rules.set_ask(&mode)?;
+            sent(if mode == "off" { "disable" } else { "enable" }, "asking about new programs");
+            Ok(answer)
+        }
+        Command::AskAnswer { path, allow, how_long } => {
+            check_asked(state, &path)?;
+            let answer = state.rules.answer_ask(&path, allow, &how_long)?;
+            sent(if allow { "disable" } else { "create" }, &format!("answer about {path}"));
+            Ok(answer)
+        }
+        Command::AskForget { path } => {
+            check_asked(state, &path)?;
+            let answer = state.rules.forget_ask(&path)?;
+            sent("delete", &format!("answer about {path}"));
+            Ok(answer)
+        }
+        Command::VpnGuardSet { enabled, adapter, programs, allow_lan } => {
+            let mut kept = state.rules.protection.guard_programs();
+            if programs.iter().any(|program| !kept.contains(program)) {
+                let guard = state.rules.protection.guard();
+                let suggested = guard["adapters"].as_array().into_iter().flatten().filter_map(|a| a["program"].as_str());
+                kept.extend(suggested.map(String::from));
+            }
+            check_apps(&state.db_path, &programs, &kept)?;
+            let answer = state.rules.set_vpn_guard(enabled, adapter, programs, allow_lan)?;
+            sent(if enabled { "enable" } else { "disable" }, "VPN guard");
+            Ok(answer)
+        }
         Command::Panic => {
             let answer = state.rules.panic()?;
-            sent("panic", "turn off every block, limit and automatic rule");
+            sent("panic", "turn off every block, limit and rule");
             Ok(answer)
         }
         Command::LockPasscode { sealed } => {
@@ -249,6 +306,7 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protection::Protection;
 
     #[test]
     fn the_kernel_tells_who_is_asking() {
@@ -272,6 +330,11 @@ mod tests {
             r#"{"cmd":"computer_limit_set","down":65536,"up":null}"#,
             r#"{"cmd":"auto_rule_save","rule":{"id":null,"target":{"kind":"computer"}}}"#,
             r#"{"cmd":"auto_rule_delete","id":1}"#,
+            r#"{"cmd":"countries_set","enabled":true,"codes":["CN"],"except_apps":[]}"#,
+            r#"{"cmd":"ask_set","mode":"off"}"#,
+            r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":false,"for":"restart"}"#,
+            r#"{"cmd":"ask_forget","path":"/usr/bin/curl"}"#,
+            r#"{"cmd":"vpn_guard_set","enabled":false,"adapter":null,"programs":[],"allow_lan":false}"#,
             r#"{"cmd":"panic"}"#,
             r#"{"cmd":"lock_passcode","sealed":null}"#,
             r#"{"cmd":"lock_passcode","sealed":{"key":"00","data":"00"}}"#,
@@ -282,7 +345,8 @@ mod tests {
         for bad in [
             "", "x", r#"{"cmd":"plan_off"}"#, r#"{"cmd":"lock_on","owner":null}"#, r#"{"cmd":"signed"}"#,
             r#"{"cmd":"lock_open","passcode":null}"#, r#"{"cmd":"block","app":"/x"}"#,
-            r#"{"cmd":"auto_rules"}"#, r#"{"cmd":"auto_rule_save"}"#,
+            r#"{"cmd":"auto_rules"}"#, r#"{"cmd":"auto_rule_save"}"#, r#"{"cmd":"ask"}"#,
+            r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":true}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -299,7 +363,8 @@ mod tests {
         let (gone, other) = ("/opt/nettle-test/gone", "/opt/nettle-test/other");
         db.ensure_app_for_exe(gone, "gone", 1).unwrap();
         let (limits, automatic) = (folder.join("limits.json"), folder.join("auto-rules.json"));
-        let rules = Rules::load(&path, limits, automatic, Default::default(), Default::default()).unwrap();
+        let protection = Protection::load(&folder, folder.join("geo"), false, Default::default());
+        let rules = Rules::load(&path, limits, automatic, Default::default(), Default::default(), protection).unwrap();
         let rule = |id: Option<i64>, enabled: bool, apps: &[&str]| json!({
             "id": id, "enabled": enabled, "target": { "kind": "apps", "apps": apps },
             "when": { "kind": "schedule", "days": [1], "from": "22:00", "to": "07:00" }, "then": { "kind": "block" },

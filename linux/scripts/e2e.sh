@@ -5,6 +5,7 @@
 #   insight   who is behind traffic: service, user, container, port; metrics and CSV
 #   control   blocking and speed limits
 #   auto      the limit of the whole computer, and rules by time and by amount of data
+#   protect   blocked countries, asking before a new program connects, the VPN guard
 #   alerts    alerts, data plan, devices, countries, report
 #   lock      who may change things, the passcode, and the PC that manages the lock
 #   remote    the Windows app over SSH
@@ -17,8 +18,8 @@ cd "$(dirname "$0")/.." || exit 2
 
 part=${1:-}
 case $part in
-    monitor | insight | control | auto | alerts | lock | remote | package) ;;
-    *) echo "Usage: e2e.sh monitor|insight|control|auto|alerts|lock|remote|package"; exit 2 ;;
+    monitor | insight | control | auto | protect | alerts | lock | remote | package) ;;
+    *) echo "Usage: e2e.sh monitor|insight|control|auto|protect|alerts|lock|remote|package"; exit 2 ;;
 esac
 
 failed=0 failures=0 notices=0 summary=""
@@ -294,6 +295,7 @@ fi
 
 if [ "$part" = insight ]; then . scripts/e2e-insight.sh; fi
 if [ "$part" = auto ]; then . scripts/e2e-auto.sh; fi
+if [ "$part" = protect ]; then . scripts/e2e-protect.sh; fi
 if [ "$part" = alerts ]; then . scripts/e2e-alerts.sh; fi
 if [ "$part" = lock ]; then . scripts/e2e-lock.sh; fi
 

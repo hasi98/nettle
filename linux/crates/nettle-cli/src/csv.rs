@@ -8,7 +8,9 @@ use crate::output::auto_rule_parts;
 use crate::text::{clean, clock, date, rows};
 use crate::views;
 
-const TIMES: [&str; 7] = ["ts", "first_seen", "last_seen", "created_at", "expires_at", "next_change", "hour"];
+const TIMES: [&str; 10] = [
+    "last_time", "first", "last", "ts", "first_seen", "last_seen", "created_at", "expires_at", "next_change", "hour",
+];
 
 /// Names, paths and domains are chosen by others, and a spreadsheet would run some as formulas.
 fn text(value: &str) -> String {
@@ -127,6 +129,21 @@ pub fn auto_rules(v: &Value) -> String {
         (rule["rule"], rule["for"], rule["when"]) = (does.into(), target.into(), when.into());
     }
     table(&columns, &list)
+}
+
+/// What was refused today.
+pub fn countries(v: &Value) -> String {
+    table(&["code", "count", "last_app", "last_time"], &v["blocked_today"])
+}
+
+/// The programs that wait.
+pub fn ask(v: &Value) -> String {
+    let columns = ["name", "path", "remote_ip", "host", "country", "port", "protocol", "first", "last", "tries"];
+    table(&columns, &v["waiting"])
+}
+
+pub fn vpn_guard(v: &Value) -> String {
+    table(&["name", "up", "likely_vpn", "program"], &v["adapters"])
 }
 
 pub fn log(v: &Value) -> String {

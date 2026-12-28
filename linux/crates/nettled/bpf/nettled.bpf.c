@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Counts traffic per executable and remote endpoint, enforces blocks and speed limits, and copies
-// DNS answers to the service. Packets are only dropped for executables listed in `rules`, or for all
-// when the whole computer has a limit. Traffic inside this computer is never dropped.
+// DNS answers to the service. Packets are only dropped for executables listed in `rules`, for all
+// when the whole computer has a limit, and for what `protection` turns on: blocked countries, new
+// programs, and the VPN guard. Traffic inside this computer is never dropped.
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/in.h>
@@ -11,6 +12,9 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
 
+#ifndef __noinline
+#define __noinline __attribute__((noinline))
+#endif
 #ifndef barrier_var
 #define barrier_var(var) asm volatile("" : "+r"(var))
 #endif
@@ -26,6 +30,26 @@
 #define UNKNOWN 0
 #define OUTGOING 1
 #define INCOMING 2
+
+// What `protection` turns on, which is also why something was refused.
+#define ASK 1
+#define COUNTRIES 2
+#define VPN_GUARD 4
+// The VPN guard leaves the local network alone.
+#define GUARD_LAN 8
+
+// What the service knows about a program, in `programs`.
+#define MAY_CONNECT 1
+#define ANY_COUNTRY 2
+#define VPN_PROGRAM 4
+#define ALWAYS_FREE 8
+
+// In `addresses`.
+#define DNS_SERVER 1
+#define OWN_ADDRESS 2
+
+// Per program and second. The service does not need to hear of every packet.
+#define MAX_REFUSALS 20
 
 struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode { unsigned long i_ino; __u32 i_generation; struct super_block *i_sb; } __attribute__((preserve_access_index));
@@ -65,6 +89,15 @@ struct flow {
 	__u64 cgroup; __u32 pid; __u32 incoming;
 };
 struct bytes { __u64 rx, tx; };
+// `netns` is the network of the host, `vpn` the interface of the VPN or 0 while it is down, and
+// `ranges` the set in the map `ranges` that is in use.
+struct protection { __u32 netns, vpn, features, ranges; };
+// The key of an LPM trie. All of `set` always has to match. IPv4 is written as ::ffff:a.b.c.d.
+struct range { __u32 prefixlen, set, address[4]; };
+// The other side of a packet, or of a connection that somebody wants to open.
+struct target { struct range range; __u32 pid; __u16 port; __u8 proto, local, outgoing, pad[3]; };
+struct refusal { struct app app; __u32 address[4]; __u32 pid, why; __u16 port; __u8 proto, pad[5]; };
+struct burst { __u64 start, count; };
 struct app_event { struct app app; __u32 pid; char comm[16]; __u32 pad; };
 struct dns_event { __u32 len; __u8 data[DNS_MAX]; };
 
@@ -72,6 +105,9 @@ struct dns_event { __u32 len; __u8 data[DNS_MAX]; };
 _Static_assert(sizeof(struct owner) == 40, "struct owner");
 _Static_assert(sizeof(struct rule) == 32, "struct rule");
 _Static_assert(sizeof(struct computer) == 24, "struct computer");
+_Static_assert(sizeof(struct protection) == 16, "struct protection");
+_Static_assert(sizeof(struct range) == 24, "struct range");
+_Static_assert(sizeof(struct refusal) == 48, "struct refusal");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
@@ -125,6 +161,50 @@ struct {
 	__type(key, __u32);
 	__type(value, __u8);
 } tunnels SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct protection);
+} protection SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 65536);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct app);
+	__type(value, __u8);
+} programs SEC(".maps");
+
+// Blocked countries. The service loads a new set next to the old one and then switches.
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__uint(max_entries, 2000000);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct range);
+	__type(value, __u8);
+} ranges SEC(".maps");
+
+// The DNS servers of this computer, and its own addresses.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1024);
+	__type(key, __u32[4]);
+	__type(value, __u8);
+} addresses SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, struct app);
+	__type(value, struct burst);
+} told SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 64 * 1024);
+} refusals SEC(".maps");
 
 // Executables already announced to the service.
 struct {
@@ -364,13 +444,13 @@ static __always_inline int over_computer_limit(struct __sk_buff *skb, struct own
 }
 
 // The local network, as in `is_local_or_lan_ip` of the service.
-static __always_inline int is_local(struct flow *flow)
+static __always_inline int is_local(const void *remote, int family)
 {
 	__u32 a[4], ip;
 
-	__builtin_memcpy(a, flow->remote, sizeof(a));
+	__builtin_memcpy(a, remote, sizeof(a));
 	ip = bpf_ntohl(a[0]);
-	if (flow->family == 6) {
+	if (family == 6) {
 		if ((ip >> 24) == 0xff || (ip & 0xfe000000) == 0xfc000000 || (ip & 0xffc00000) == 0xfe800000)
 			return 1;
 		if (a[0] || a[1])
@@ -436,39 +516,197 @@ static __always_inline int allowed(struct __sk_buff *skb, __u32 state, struct ow
 	return 1;
 }
 
-// Makes a blocked app fail at once instead of waiting for a timeout.
-static __always_inline int may_connect(struct bpf_sock_addr *ctx)
+// Tells the service that something was refused. Always returns 1.
+static __always_inline int tell(struct app *app, struct target *to, __u32 why)
+{
+	__u64 now = bpf_ktime_get_ns();
+	struct burst *burst = bpf_map_lookup_elem(&told, app);
+	struct refusal *refusal;
+
+	if (!burst) {
+		struct burst fresh = { .start = now, .count = 1 };
+
+		bpf_map_update_elem(&told, app, &fresh, BPF_ANY);
+	} else if (now - burst->start > NSEC) {
+		burst->start = now;
+		burst->count = 1;
+	} else if (burst->count >= MAX_REFUSALS) {
+		return 1;
+	} else {
+		burst->count++;
+	}
+	refusal = bpf_ringbuf_reserve(&refusals, sizeof(*refusal), 0);
+	if (!refusal)
+		return 1;
+	__builtin_memset(refusal, 0, sizeof(*refusal));
+	refusal->app = *app;
+	__builtin_memcpy(refusal->address, to->range.address, sizeof(refusal->address));
+	refusal->pid = to->pid;
+	refusal->why = why;
+	refusal->port = to->port;
+	refusal->proto = to->proto;
+	bpf_ringbuf_submit(refusal, 0);
+	return 1;
+}
+
+// Whether blocked countries, the question about new programs, or the VPN guard stop this.
+// `ifindex` is 0 while a connection is being opened, because its way out is not known yet.
+// Not inlined, to keep the stack of `count` small.
+static __noinline int refused(struct app *app, __u32 netns, struct target *to,
+			      struct protection *set, __u32 ifindex)
+{
+	__u8 *known = bpf_map_lookup_elem(&programs, app), *address;
+	__u32 program = known ? *known : 0, features = set->features, vpn = set->vpn;
+	// Programs in containers have a network of their own. DNS is plain or over TLS.
+	int on_host = netns == set->netns, dns = to->port == 53 || to->port == 853, passes;
+
+	if (program & ALWAYS_FREE)
+		return 0;
+	address = bpf_map_lookup_elem(&addresses, to->range.address);
+	if (address && *address == OWN_ADDRESS)
+		return 0;
+	if ((features & VPN_GUARD) && on_host && !(program & VPN_PROGRAM) &&
+	    (!vpn || (ifindex && ifindex != vpn))) {
+		// Until the VPN is up, its server has to be found. After that, no question may leave
+		// outside of it, also not through a router in the local network.
+		if (dns)
+			passes = !vpn && address;
+		else
+			passes = to->local && (features & GUARD_LAN);
+		if (!passes)
+			return tell(app, to, VPN_GUARD);
+	}
+	if (to->local)
+		return 0;
+	if ((features & COUNTRIES) && !(program & ANY_COUNTRY) && !address) {
+		to->range.prefixlen = 160;
+		to->range.set = set->ranges;
+		if (bpf_map_lookup_elem(&ranges, &to->range))
+			return tell(app, to, COUNTRIES);
+	}
+	// A new program may look up names, so that the question can say where it wants to go.
+	if ((features & ASK) && on_host && to->outgoing && !(program & MAY_CONNECT) && !(dns && address))
+		return tell(app, to, ASK);
+	return 0;
+}
+
+static __always_inline int is_loopback(struct target *to)
+{
+	__u32 *a = to->range.address;
+
+	if (a[0] || a[1])
+		return 0;
+	if (a[2] == bpf_htonl(0xffff))
+		return (bpf_ntohl(a[3]) >> 24) == 127;
+	return !a[2] && a[3] == bpf_htonl(1);
+}
+
+// Makes a program that is not allowed fail at once instead of waiting for a timeout.
+static __always_inline int may_connect(struct bpf_sock_addr *ctx, struct target *to)
+{
+	struct bpf_sock *sk = ctx->sk;
+	struct owner *owner;
+	struct protection *set;
+	struct app app = {};
+	__u32 zero = 0, netns;
+
+	if (is_loopback(to))
+		return 1;
+	set = bpf_map_lookup_elem(&protection, &zero);
+	to->port = bpf_ntohs(ctx->user_port);
+	// Port 0 is how programs ask which address they would use. Nothing is sent.
+	if (!set || !set->features || !to->port)
+		return 1;
+	to->proto = ctx->protocol;
+	to->local = is_local(to->range.address, 6);
+	if (to->proto == IPPROTO_UDP && is_dhcp(to->port))
+		return 1;
+	to->outgoing = 1;
+	to->pid = bpf_get_current_pid_tgid() >> 32;
+	owner = sk ? bpf_sk_storage_get(&owners, sk, 0, 0) : 0;
+	if (owner) {
+		netns = owner->netns;
+		// A server that answers.
+		if (owner->opened == INCOMING)
+			to->outgoing = 0;
+	} else {
+		struct task_struct *task = (void *)bpf_get_current_task();
+
+		netns = BPF_CORE_READ(task, nsproxy, net_ns, ns.inum);
+	}
+	if (current_app(&app) && refused(&app, netns, to, set, 0))
+		return 0;
+	// The packets count for the program that opened the socket, which can be another one.
+	if (owner && (owner->app.ino != app.ino || owner->app.dev != app.dev || owner->app.gen != app.gen) &&
+	    refused(&owner->app, netns, to, set, 0))
+		return 0;
+	return 1;
+}
+
+static __always_inline int is_blocked(struct bpf_sock_addr *ctx, struct target *to)
 {
 	struct bpf_sock *sk = ctx->sk;
 	struct owner *owner;
 	struct rule *rule;
 
-	if (!sk)
-		return 1;
+	if (!sk || is_loopback(to))
+		return 0;
 	owner = bpf_sk_storage_get(&owners, sk, 0, 0);
 	if (!owner)
-		return 1;
+		return 0;
 	rule = bpf_map_lookup_elem(&rules, &owner->app);
-	return !(rule && rule->block_out);
+	return rule && rule->block_out;
+}
+
+static __always_inline void set_ipv4(struct target *to, __u32 address)
+{
+	to->range.address[2] = bpf_htonl(0xffff);
+	to->range.address[3] = address;
+}
+
+static __always_inline void set_ipv6(struct target *to, struct bpf_sock_addr *ctx)
+{
+	to->range.address[0] = ctx->user_ip6[0];
+	to->range.address[1] = ctx->user_ip6[1];
+	to->range.address[2] = ctx->user_ip6[2];
+	to->range.address[3] = ctx->user_ip6[3];
 }
 
 SEC("cgroup/connect4")
 int on_connect4(struct bpf_sock_addr *ctx)
 {
-	if ((bpf_ntohl(ctx->user_ip4) >> 24) == 127)
-		return 1;
-	return may_connect(ctx);
+	struct target to = {};
+
+	set_ipv4(&to, ctx->user_ip4);
+	return !is_blocked(ctx, &to) && may_connect(ctx, &to);
 }
 
 SEC("cgroup/connect6")
 int on_connect6(struct bpf_sock_addr *ctx)
 {
-	__u32 a = ctx->user_ip6[0], b = ctx->user_ip6[1], c = ctx->user_ip6[2], d = ctx->user_ip6[3];
+	struct target to = {};
 
-	// ::1, and IPv4 written as IPv6, which the packet programs handle.
-	if (!a && !b && (c == bpf_htonl(0xffff) || (!c && d == bpf_htonl(1))))
-		return 1;
-	return may_connect(ctx);
+	set_ipv6(&to, ctx);
+	return !is_blocked(ctx, &to) && may_connect(ctx, &to);
+}
+
+// UDP that is sent without connecting first.
+SEC("cgroup/sendmsg4")
+int on_sendmsg4(struct bpf_sock_addr *ctx)
+{
+	struct target to = {};
+
+	set_ipv4(&to, ctx->user_ip4);
+	return may_connect(ctx, &to);
+}
+
+SEC("cgroup/sendmsg6")
+int on_sendmsg6(struct bpf_sock_addr *ctx)
+{
+	struct target to = {};
+
+	set_ipv6(&to, ctx);
+	return may_connect(ctx, &to);
 }
 
 static __always_inline int count(struct __sk_buff *skb, int egress)
@@ -479,7 +717,8 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	struct owner *owner;
 	__u32 zero = 0, offset;
 	__u16 ports[2] = {}, local, remote;
-	int first_fragment = 1, internet, verdict;
+	int first_fragment = 1, tcp, udp, near, dhcp, verdict;
+	struct protection *set;
 	__u64 *missed;
 
 	if (!sk)
@@ -517,18 +756,43 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	} else {
 		return 1;
 	}
-	if (flow.proto != IPPROTO_TCP && flow.proto != IPPROTO_UDP)
-		return 1;
-	if (first_fragment)
+	tcp = flow.proto == IPPROTO_TCP;
+	udp = flow.proto == IPPROTO_UDP;
+	if (first_fragment && (tcp || udp))
 		bpf_skb_load_bytes(skb, offset, ports, sizeof(ports));
 	local = bpf_ntohs(egress ? ports[0] : ports[1]);
 	remote = bpf_ntohs(egress ? ports[1] : ports[0]);
-	if (!egress && flow.proto == IPPROTO_UDP && remote == 53)
+	near = is_local(flow.remote, flow.family);
+	dhcp = udp && is_dhcp(local) && is_dhcp(remote);
+
+	set = bpf_map_lookup_elem(&protection, &zero);
+	if (set && set->features && !dhcp && skb->ifindex != LOOPBACK_IFINDEX &&
+	    flow.proto != IPPROTO_ESP && flow.proto != IPPROTO_AH) {
+		struct target to = {};
+
+		if (flow.family == 6) {
+			__builtin_memcpy(to.range.address, flow.remote, 16);
+		} else {
+			to.range.address[2] = bpf_htonl(0xffff);
+			__builtin_memcpy(&to.range.address[3], flow.remote, 4);
+		}
+		to.pid = owner->pid;
+		to.port = remote;
+		to.proto = flow.proto;
+		to.local = near;
+		if (owner->opened == UNKNOWN || !(tcp || udp))
+			to.outgoing = egress && (!tcp || sk->state == BPF_TCP_SYN_SENT);
+		else
+			to.outgoing = owner->opened == OUTGOING;
+		if (refused(&owner->app, owner->netns, &to, set, skb->ifindex))
+			return 0;
+	}
+	if (!tcp && !udp)
+		return 1;
+	if (!egress && udp && remote == 53)
 		copy_dns(skb, offset + 8);
 
-	internet = !is_local(&flow) && local != 53 && remote != 53 &&
-		   !(flow.proto == IPPROTO_UDP && is_dhcp(local) && is_dhcp(remote));
-	verdict = allowed(skb, sk->state, owner, egress, flow.proto == IPPROTO_TCP, internet);
+	verdict = allowed(skb, sk->state, owner, egress, tcp, !near && local != 53 && remote != 53 && !dhcp);
 	if (verdict != 1)
 		return verdict;
 	flow.incoming = owner->opened != OUTGOING;

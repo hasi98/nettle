@@ -1,6 +1,22 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog of Nettle for Linux
 
+## [0.4.0] - unreleased
+
+### Added
+- `nettle countries`: block all connections to and from chosen countries, except for the apps you name.
+- `nettle ask`: a program that is new on this computer cannot use the internet until you allow it. What you used before goes on working.
+- `nettle vpn-guard`: internet only through the VPN. When it drops, programs on this computer are blocked and do not go around it.
+- `nettle status` and `nettle report` show what of this is on. `nettle alerts --follow` also shows new questions, and with `--notify` on the desktop.
+- Another PC that manages the lock can set all of this too.
+
+### Changed
+- `nettle panic` also turns off blocked countries, asking and the VPN guard. It keeps their settings.
+
+### Fixed
+- Blocks given by path should now also match programs on Btrfs before their first connection.
+- A command that ended before Nettle could look at it is recognized more often, instead of being listed as exited.
+
 ## [0.3.0] - unreleased
 
 ### Added

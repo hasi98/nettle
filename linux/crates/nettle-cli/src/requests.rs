@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::args::{name, Action, AutoAdd, By, Days, Direction, Every, Kind, Lan, StartDay};
 
 /// Requests without fields: `status`, `live`, `flows`, `ports`, `apps`, `metrics`, `plan`,
-/// `devices`, `rules`, `limits`, `computer_limit`, `auto_rules`, `panic`, `plan_off`, `lock`, `lock_close` and `lock_grant`.
+/// `devices`, `rules`, `limits`, `computer_limit`, `auto_rules`, `countries`, `ask`, `vpn_guard`, `panic`, `plan_off`, `lock`, `lock_close` and `lock_grant`.
 pub fn simple(cmd: &str) -> Value {
     json!({ "cmd": cmd })
 }
@@ -78,6 +78,27 @@ pub fn auto_rule_save(rule: &Value) -> Value {
 
 pub fn auto_rule_delete(id: i64) -> Value {
     json!({ "cmd": "auto_rule_delete", "id": id })
+}
+
+pub fn countries_set(enabled: bool, codes: &[String], except_apps: &[String]) -> Value {
+    json!({ "cmd": "countries_set", "enabled": enabled, "codes": codes, "except_apps": except_apps })
+}
+
+pub fn ask_set(on: bool) -> Value {
+    json!({ "cmd": "ask_set", "mode": if on { "ask" } else { "off" } })
+}
+
+pub fn ask_answer(app: &str, allow: bool, until_restart: bool) -> Value {
+    let how_long = if until_restart { "restart" } else { "always" };
+    json!({ "cmd": "ask_answer", "path": app, "allow": allow, "for": how_long })
+}
+
+pub fn ask_forget(app: &str) -> Value {
+    json!({ "cmd": "ask_forget", "path": app })
+}
+
+pub fn vpn_guard_set(enabled: bool, adapter: Option<&str>, programs: &[String], allow_lan: bool) -> Value {
+    json!({ "cmd": "vpn_guard_set", "enabled": enabled, "adapter": adapter, "programs": programs, "allow_lan": allow_lan })
 }
 
 /// A new rule. Its apps are what was typed, and the service finds their paths.
@@ -185,6 +206,7 @@ mod tests {
         let mut requests: Vec<Value> = [
             "status", "live", "flows", "ports", "apps", "metrics", "plan", "devices", "rules", "limits", "panic",
             "plan_off", "lock", "lock_close", "lock_grant", "computer_limit", "auto_rules",
+            "countries", "ask", "vpn_guard",
         ]
         .map(simple)
         .into();
@@ -204,6 +226,11 @@ mod tests {
             computer_limit_set(Some(1), None),
             auto_rule_save(&json!({})),
             auto_rule_delete(1),
+            countries_set(true, &[], &[]),
+            ask_set(true),
+            ask_answer("curl", true, false),
+            ask_forget("curl"),
+            vpn_guard_set(true, None, &[], true),
             plan_set(None, None, None, None, None),
             device_scan(None),
             device_rename("tv", ""),
