@@ -41,6 +41,7 @@ use crate::auto_rules::AutoRules;
 use crate::computer_limit::{ComputerLimit, Rates};
 use crate::lock::Lock;
 use crate::presets;
+use crate::protection::{AnswerDuration, CountrySettings, Mode, Protection};
 use crate::runner::now_utc_secs;
 use crate::service_scm::grant_interactive_read_acl;
 use crate::speed_limits::{SpeedLimit, SpeedManager, SpeedStatus};
@@ -201,6 +202,7 @@ pub struct ApiState {
     pub speed_limits: Arc<SpeedManager>,
     pub computer_limit: Arc<ComputerLimit>,
     pub auto_rules: Arc<AutoRules>,
+    pub protection: Arc<Protection>,
     pub lock: Arc<Lock>,
 }
 
@@ -374,6 +376,11 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/computer-limit", get(get_computer_limit).put(put_computer_limit))
         .route("/v1/auto-rules", get(get_auto_rules).post(post_auto_rule))
         .route("/v1/auto-rules/{id}", axum::routing::put(put_auto_rule).delete(delete_auto_rule))
+        .route("/v1/countries", get(get_countries).put(put_countries))
+        .route("/v1/ask", get(get_ask).put(put_ask))
+        .route("/v1/ask/answer", post(post_ask_answer))
+        .route("/v1/ask/forget", post(post_ask_forget))
+        .route("/v1/vpn-guard", get(get_vpn_guard).put(put_vpn_guard))
         .merge(crate::remote_commands::routes())
         .layer(middleware::from_fn_with_state(state.clone(), lock_middleware))
         .layer(middleware::from_fn_with_state(
@@ -749,9 +756,14 @@ async fn handle_ws_alerts(mut socket: WebSocket, mut rx: broadcast::Receiver<Ale
     loop {
         match rx.recv().await {
             Ok(alert) => {
-                let Ok(json) = serde_json::to_string(&alert) else {
+                let Ok(mut alert) = serde_json::to_value(&alert) else {
                     continue;
                 };
+                // A question about a new program, which is not saved.
+                if alert["kind"] == "ask" {
+                    (alert["path"], alert["name"]) = (alert["exe_path"].clone(), alert["app_name"].clone());
+                }
+                let json = alert.to_string();
                 if socket.send(Message::Text(json.into())).await.is_err() {
                     break;
                 }
@@ -993,6 +1005,83 @@ async fn put_computer_limit(
         return response;
     }
     in_background(move || state.computer_limit.set(rates)).await
+}
+
+type Peer = Option<axum::Extension<ConnectInfo<SocketAddr>>>;
+
+/// A change of who may connect.
+async fn change_protection<T: Serialize + Send + 'static>(
+    state: ApiState,
+    peer: Peer,
+    change: impl FnOnce(&Protection) -> Result<T, String> + Send + 'static,
+) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    in_background(move || change(&state.protection)).await
+}
+
+async fn get_countries(State(state): State<ApiState>) -> Response {
+    in_background(move || Ok(state.protection.countries())).await
+}
+
+async fn put_countries(State(state): State<ApiState>, peer: Peer, Json(body): Json<CountrySettings>) -> Response {
+    change_protection(state, peer, move |p| p.set_countries(body)).await
+}
+
+async fn get_ask(State(state): State<ApiState>) -> Response {
+    in_background(move || Ok(state.protection.ask())).await
+}
+
+#[derive(Deserialize)]
+struct AskBody {
+    mode: Mode,
+}
+
+async fn put_ask(State(state): State<ApiState>, peer: Peer, Json(body): Json<AskBody>) -> Response {
+    change_protection(state, peer, move |p| p.set_ask(body.mode)).await
+}
+
+#[derive(Deserialize)]
+struct AnswerBody {
+    path: String,
+    allow: bool,
+    r#for: AnswerDuration,
+}
+
+async fn post_ask_answer(State(state): State<ApiState>, peer: Peer, Json(body): Json<AnswerBody>) -> Response {
+    change_protection(state, peer, move |p| p.answer(&body.path, body.allow, body.r#for)).await
+}
+
+#[derive(Deserialize)]
+struct ForgetBody {
+    path: String,
+}
+
+async fn post_ask_forget(State(state): State<ApiState>, peer: Peer, Json(body): Json<ForgetBody>) -> Response {
+    change_protection(state, peer, move |p| p.forget(&body.path)).await
+}
+
+async fn get_vpn_guard(State(state): State<ApiState>) -> Response {
+    in_background(move || Ok(state.protection.guard())).await
+}
+
+#[derive(Deserialize)]
+struct GuardBody {
+    enabled: bool,
+    adapter: Option<String>,
+    #[serde(default)]
+    programs: Vec<String>,
+    #[serde(default = "yes")]
+    allow_lan: bool,
+}
+
+pub(crate) fn yes() -> bool {
+    true
+}
+
+async fn put_vpn_guard(State(state): State<ApiState>, peer: Peer, Json(body): Json<GuardBody>) -> Response {
+    change_protection(state, peer, move |p| p.set_guard(body.enabled, body.adapter.as_deref(), body.programs, body.allow_lan)).await
 }
 
 async fn get_auto_rules(State(state): State<ApiState>) -> Response {
@@ -1702,10 +1791,12 @@ pub(crate) fn clear_rules(state: &ApiState) -> Result<Cleared, String> {
     // First, or an active rule would block again what is removed here.
     let auto_rules = state.auto_rules.turn_all_off("ui");
     let computer_limit = state.computer_limit.clear();
+    let protection = state.protection.turn_all_off();
     let blocks = {
         let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
         state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui").map_err(|e| e.0)
     };
+    protection?;
     Ok(Cleared { blocks: blocks?, auto_rules: auto_rules?, computer_limit: computer_limit? })
 }
 
@@ -1892,6 +1983,7 @@ mod tests {
             speed_limits,
             computer_limit,
             auto_rules,
+            protection: Arc::new(crate::protection::tests::FakePc::default().protection(&dir)),
             lock: Arc::new(Lock::new(None)),
         };
         (state, dir)
@@ -1954,6 +2046,11 @@ mod tests {
         ("POST", "/v1/auto-rules", NIGHT),
         ("PUT", "/v1/auto-rules/1", NIGHT),
         ("DELETE", "/v1/auto-rules/1", ""),
+        ("PUT", "/v1/countries", r#"{"enabled":true,"codes":["CN"]}"#),
+        ("PUT", "/v1/ask", r#"{"mode":"ask"}"#),
+        ("POST", "/v1/ask/answer", r#"{"path":"C:\\test.exe","allow":false,"for":"always"}"#),
+        ("POST", "/v1/ask/forget", r#"{"path":"C:\\test.exe"}"#),
+        ("PUT", "/v1/vpn-guard", r#"{"enabled":true,"adapter":"wg0","programs":[],"allow_lan":true}"#),
         ("POST", "/v1/commands", r#"{"command":"{\"cmd\":\"panic\"}"}"#),
     ];
 
@@ -2016,7 +2113,7 @@ mod tests {
     #[tokio::test]
     async fn the_emergency_command_lasts() {
         use crate::emergency::{clear_running, clear_saved, Step};
-        const STEPS: [Step; 4] = [Step::AutoRules, Step::Firewall, Step::ComputerLimit, Step::SpeedLimits];
+        const STEPS: [Step; 5] = [Step::AutoRules, Step::Protection, Step::Firewall, Step::ComputerLimit, Step::SpeedLimits];
         for running in [true, false] {
             let (state, dir) = setup_test_state();
             let changes = [
@@ -2024,6 +2121,9 @@ mod tests {
                 ("POST", "/v1/firewall/rules", r#"{"app_id":1,"direction":"out","action":"block"}"#),
                 ("PUT", "/v1/computer-limit", r#"{"download_bps":100000,"upload_bps":null}"#),
                 ("PUT", "/v1/speed-limits", r#"{"app_id":1,"upload_bps":100000,"download_bps":null}"#),
+                ("PUT", "/v1/countries", r#"{"enabled":true,"codes":["CN"]}"#),
+                ("PUT", "/v1/ask", r#"{"mode":"ask"}"#),
+                ("PUT", "/v1/vpn-guard", r#"{"enabled":true,"adapter":"wg0"}"#),
             ];
             for (method, path, body) in changes {
                 let (status, answer) = json_of(send(&state, method, path, body).await.unwrap()).await;
@@ -2041,6 +2141,15 @@ mod tests {
                 assert_eq!(state.computer_limit.status().source, None);
                 assert!(state.speed_limits.status().limits.is_empty());
                 assert!(!state.auto_rules.list().rules[0].active);
+                assert!(!state.protection.countries().settings.enabled);
+            }
+            for (file, off, kept) in [
+                ("countries.json", r#""enabled": false"#, "CN"),
+                ("ask.json", r#""mode": "off""#, "test.exe"),
+                ("vpn-guard.json", r#""enabled": false"#, "wg0"),
+            ] {
+                let saved = std::fs::read_to_string(dir.join(file)).unwrap();
+                assert!(saved.contains(off) && saved.contains(kept), "{file} {saved}");
             }
             // What the service finds the next time it starts.
             let mut db = Database::open(&state.db_path).unwrap();
@@ -2092,6 +2201,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn who_may_connect_over_http_and_from_another_pc() {
+        use crate::lock::tests::locked;
+        let (mut state, dir) = setup_test_state();
+        let ask = |state: &ApiState, command: serde_json::Value| {
+            let state = state.clone();
+            async move { json_of(send(&state, "POST", "/v1/commands", &serde_json::json!({ "command": command.to_string() }).to_string()).await.unwrap()).await }
+        };
+        assert_eq!(json_of(send(&state, "GET", "/v1/vpn-guard", "").await.unwrap()).await.1, serde_json::json!({
+            "enabled": false, "adapter": null, "adapter_name": null, "programs": [], "allow_lan": true, "available": true, "error": null, "adapter_up": false, "blocking": false,
+            "adapters": [{ "id": "{2}", "name": "wg0", "up": true, "likely_vpn": true, "program": null }, { "id": "{1}", "name": "Ethernet", "up": true, "likely_vpn": false, "program": null }],
+        }));
+        let (status, countries) = ask(&state, serde_json::json!({ "cmd": "countries_set", "enabled": true, "codes": ["cn"], "except_apps": [r"C:\test.exe"] })).await;
+        assert_eq!((status, countries), (StatusCode::OK, serde_json::json!({
+            "enabled": true, "codes": ["CN"], "except_apps": [r"C:\test.exe"], "available": true, "error": null, "data_date": 7, "ranges": 1, "blocked_today": [],
+        })));
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "ask_set", "mode": "ask" })).await.1["answers"][0]["known_before"], true);
+        let blocked = ask(&state, serde_json::json!({ "cmd": "ask_answer", "path": r"c:\TEST.exe", "allow": false, "for": "restart" })).await.1;
+        assert_eq!((&blocked["answers"][0]["allow"], &blocked["answers"][0]["until_restart"], blocked["answers"][0].get("boot")), (&false.into(), &true.into(), None));
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "ask_forget", "path": r"C:\test.exe" })).await.1["answers"].as_array().unwrap().len(), 1);
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "vpn_guard_set", "enabled": true, "adapter": "{2}", "programs": [], "allow_lan": false })).await.1["allow_lan"], false);
+
+        // Locked: looking works, changing and answering do not, and what is on stays on.
+        state.lock = Arc::new(locked(&["on"]).0);
+        for (look, on) in [("countries", "enabled"), ("ask", "mode"), ("vpn_guard", "enabled")] {
+            let (status, answer) = ask(&state, serde_json::json!({ "cmd": look })).await;
+            assert!(status == StatusCode::OK && answer[on] != false && answer[on] != "off", "{answer}");
+        }
+        for change in [serde_json::json!({ "cmd": "ask_answer", "path": "x", "allow": true, "for": "always" }), serde_json::json!({ "cmd": "vpn_guard_set", "enabled": false })] {
+            assert_eq!(ask(&state, change).await.0, StatusCode::LOCKED);
+        }
+        state.lock = Arc::new(Lock::new(None));
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::OK);
+        for path in ["/v1/countries", "/v1/vpn-guard"] {
+            assert_eq!(json_of(send(&state, "GET", path, "").await.unwrap()).await.1["enabled"], false);
+        }
+        assert_eq!(json_of(send(&state, "GET", "/v1/ask", "").await.unwrap()).await.1["mode"], "off");
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn a_locked_service_refuses_every_change_and_answers_every_look() {
         use crate::lock::tests::{as_admin, locked};
         let (mut state, dir) = setup_test_state();
@@ -2114,7 +2264,7 @@ mod tests {
             assert!(matches!(status, StatusCode::LOCKED | StatusCode::NOT_FOUND), "{path}: {status}");
         }
         assert_eq!(send(&state, "POST", "/v1/firewall/rules/1/read", "").await.unwrap().status(), StatusCode::LOCKED);
-        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/computer-limit", "/v1/auto-rules", "/v1/alerts"] {
+        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/computer-limit", "/v1/auto-rules", "/v1/countries", "/v1/ask", "/v1/vpn-guard", "/v1/alerts"] {
             assert_eq!(send(&state, "GET", path, "").await.unwrap().status(), StatusCode::OK, "{path}");
         }
         assert_eq!(send(&state, "PUT", "/v1/remote-access", r#"{"enabled":true}"#).await.unwrap().status(), StatusCode::NO_CONTENT);

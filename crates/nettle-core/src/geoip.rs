@@ -4,12 +4,13 @@
 //!
 //! Attribution: IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
-use maxminddb::{geoip2, Mmap, Reader};
+use maxminddb::{geoip2, Mmap, PathElement, Reader};
 use serde::Serialize;
 
 pub const CITY_DB_FILENAME: &str = "dbip-city-lite.mmdb";
@@ -96,6 +97,65 @@ impl GeoIpReader {
             asn_db_date: self.asn.as_ref().map(|r| r.metadata().build_epoch),
             source: GEOIP_ATTRIBUTION,
         }
+    }
+}
+
+/// All addresses of some countries, first and last of each range. Sorted, and ranges that touch are one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CountryRanges {
+    pub v4: Vec<(u32, u32)>,
+    pub v6: Vec<(u128, u128)>,
+    /// Of the database they come from.
+    pub date: i64,
+}
+
+/// Reads the whole database, which takes a second or so. An address without a country is in no range.
+/// `codes` are in upper case.
+pub fn country_ranges(dir: &Path, codes: &[String]) -> Result<CountryRanges, String> {
+    let fail = |e: maxminddb::MaxMindDbError| format!("The country data could not be read: {e}");
+    // SAFETY: MMDB files are only replaced via atomic temp-file swap when reloading.
+    let reader = unsafe { Reader::open_mmap(dir.join(CITY_DB_FILENAME)) }.map_err(fail)?;
+    let mut ranges = CountryRanges { date: reader.metadata().build_epoch as i64, ..Default::default() };
+    let path = [PathElement::Key("country"), PathElement::Key("iso_code")];
+    // Many networks share a record.
+    let mut wanted: HashMap<usize, bool> = HashMap::new();
+    for found in reader.networks(Default::default()).map_err(fail)? {
+        let found = found.map_err(fail)?;
+        let Some(record) = found.offset() else { continue };
+        let is_wanted = match wanted.get(&record) {
+            Some(known) => *known,
+            None => {
+                let code: Option<&str> = found.decode_path(&path).map_err(fail)?;
+                let is_wanted = code.is_some_and(|c| codes.iter().any(|w| w == c));
+                wanted.insert(record, is_wanted);
+                is_wanted
+            }
+        };
+        if !is_wanted {
+            continue;
+        }
+        let network = found.network().map_err(fail)?;
+        match network.network() {
+            IpAddr::V4(ip) => {
+                let first = u32::from(ip);
+                let size = u32::MAX.checked_shr(network.prefix().into()).unwrap_or(0);
+                extend(&mut ranges.v4, first, first | size, |end| end.checked_add(1));
+            }
+            IpAddr::V6(ip) => {
+                let first = u128::from(ip);
+                let size = u128::MAX.checked_shr(network.prefix().into()).unwrap_or(0);
+                extend(&mut ranges.v6, first, first | size, |end| end.checked_add(1));
+            }
+        }
+    }
+    Ok(ranges)
+}
+
+/// The networks of the database come in order and do not overlap.
+fn extend<T: Copy + PartialEq>(ranges: &mut Vec<(T, T)>, first: T, last: T, next: impl Fn(T) -> Option<T>) {
+    match ranges.last_mut() {
+        Some((_, end)) if next(*end) == Some(first) => *end = last,
+        _ => ranges.push((first, last)),
     }
 }
 
@@ -288,6 +348,97 @@ mod tests {
         mmdb.extend_from_slice(&[0xe1, 0x42, b'e', b'n', 0x44, b'T', b'e', b's', b't']);
 
         mmdb
+    }
+
+    /// A database with these networks. A code of `None` is a record without a country.
+    fn build_mmdb(networks: &[(&str, Option<&str>)]) -> Vec<u8> {
+        #[derive(Clone, Copy)]
+        enum Slot {
+            Empty,
+            Node(usize),
+            Record(usize),
+        }
+        let (mut nodes, mut data) = (vec![[Slot::Empty; 2]], Vec::new());
+        for (network, code) in networks {
+            let (ip, prefix) = network.split_once('/').unwrap();
+            let mut prefix: usize = prefix.parse().unwrap();
+            let bits = match ip.parse().unwrap() {
+                IpAddr::V4(ip) => {
+                    prefix += 96;
+                    u128::from(u32::from(ip))
+                }
+                IpAddr::V6(ip) => u128::from(ip),
+            };
+            let record = data.len();
+            match code {
+                Some(code) => {
+                    data.extend_from_slice(b"\xe1\x47country\xe1\x48iso_code\x42");
+                    data.extend_from_slice(code.as_bytes());
+                }
+                None => data.extend_from_slice(b"\xe1\x44city\xe0"),
+            }
+            let mut node = 0;
+            for depth in 0..prefix {
+                let side = (bits >> (127 - depth) & 1) as usize;
+                if depth + 1 == prefix {
+                    nodes[node][side] = Slot::Record(record);
+                } else if let Slot::Node(next) = nodes[node][side] {
+                    node = next;
+                } else {
+                    nodes.push([Slot::Empty; 2]);
+                    let next = nodes.len() - 1;
+                    nodes[node][side] = Slot::Node(next);
+                    node = next;
+                }
+            }
+        }
+        let count = nodes.len();
+        let mut mmdb = Vec::new();
+        for slot in nodes.iter().flatten() {
+            let value = match slot {
+                Slot::Empty => count,
+                Slot::Node(node) => *node,
+                Slot::Record(at) => count + 16 + at,
+            };
+            mmdb.extend_from_slice(&(value as u32).to_be_bytes());
+        }
+        mmdb.extend_from_slice(&[0; 16]);
+        mmdb.extend_from_slice(&data);
+        mmdb.extend_from_slice(b"\xab\xcd\xefMaxMind.com\xe9\x4anode_count\xc4");
+        mmdb.extend_from_slice(&(count as u32).to_be_bytes());
+        mmdb.extend_from_slice(b"\x4brecord_size\xa1\x20\x4aip_version\xa1\x06\x4ddatabase_type\x44Test\x49languages\x01\x04\x42en");
+        mmdb.extend_from_slice(b"\x5bbinary_format_major_version\xa1\x02\x5bbinary_format_minor_version\xa0");
+        mmdb.extend_from_slice(b"\x4bbuild_epoch\x01\x02\x07\x4bdescription\xe1\x42en\x44Test");
+        mmdb
+    }
+
+    #[test]
+    fn country_ranges_are_merged_and_leave_out_what_is_not_known() {
+        let dir = std::env::temp_dir().join(format!("nettle_ranges_{}", std::process::id()));
+        let database = build_mmdb(&[
+            ("1.0.0.0/24", Some("CN")),
+            ("1.0.1.0/24", Some("CN")),
+            ("1.0.2.0/23", Some("RU")),
+            ("1.0.4.0/24", Some("US")),
+            ("1.0.5.0/24", None),
+            ("9.9.9.9/32", Some("RU")),
+            ("223.0.0.0/8", Some("CN")),
+            ("2001:db8::/33", Some("RU")),
+            ("2001:db8:8000::/33", Some("CN")),
+            ("2a00::/12", Some("US")),
+        ]);
+        install_mmdb_bytes_atomic(&dir.join(CITY_DB_FILENAME), &database).unwrap();
+        let ip = |text: &str| u32::from(text.parse::<Ipv4Addr>().unwrap());
+        let ranges = |codes: &[&str]| country_ranges(&dir, &codes.iter().map(|c| c.to_string()).collect::<Vec<_>>()).unwrap();
+        let both = ranges(&["CN", "RU"]);
+        assert_eq!(both.date, 7);
+        assert_eq!(both.v4, [(ip("1.0.0.0"), ip("1.0.3.255")), (ip("9.9.9.9"), ip("9.9.9.9")), (ip("223.0.0.0"), ip("223.255.255.255"))]);
+        let v6 = 0x2001_0db8 << 96;
+        assert_eq!(both.v6, [(v6, v6 | u128::MAX >> 32)]);
+        assert_eq!(ranges(&["RU"]).v4, [(ip("1.0.2.0"), ip("1.0.3.255")), (ip("9.9.9.9"), ip("9.9.9.9"))]);
+        assert_eq!(ranges(&["DE"]).v4, []);
+        assert!(country_ranges(&dir.join("missing"), &[]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

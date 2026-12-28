@@ -9,6 +9,7 @@ pub mod emergency;
 pub mod lock;
 mod policy_check;
 mod presets;
+mod protection;
 mod remote_commands;
 pub mod runner;
 pub mod service_scm;

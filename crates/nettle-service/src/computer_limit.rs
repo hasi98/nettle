@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 
 use nettle_rules::{MAX_RATE, MIN_RATE};
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::Networking::WinSock::AF_UNSPEC;
 
 use crate::computer_engine::DirectionLimit;
 use crate::speed_limits::{assets, save_file};
@@ -57,8 +61,26 @@ pub struct Adapter {
     pub description: String,
 }
 
+const IF_TYPE_LOOPBACK: u32 = 24;
 const IF_TYPE_PPP: u32 = 23;
 const IF_TYPE_TUNNEL: u32 = 131;
+
+/// `description` is in lower case.
+pub(crate) fn is_vpn(if_type: u32, description: &str) -> bool {
+    matches!(if_type, IF_TYPE_PPP | IF_TYPE_TUNNEL)
+        || [
+            "vpn",
+            "tunnel",
+            "wintun",
+            "wireguard",
+            "tap-",
+            "tap adapter",
+            "zerotier",
+            "tailscale",
+        ]
+        .iter()
+        .any(|w| description.contains(w))
+}
 
 /// The adapters whose traffic is not counted, because it is seen a second time on another one.
 ///
@@ -69,19 +91,11 @@ const IF_TYPE_TUNNEL: u32 = 131;
 pub fn not_counted(adapters: &[Adapter]) -> Vec<u32> {
     let is_real = |a: &Adapter| {
         let name = a.description.to_lowercase();
-        let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
-        !matches!(a.if_type, IF_TYPE_PPP | IF_TYPE_TUNNEL)
-            && !has(&[
-                "vpn",
-                "tunnel",
-                "wintun",
-                "wireguard",
-                "tap-",
-                "tap adapter",
-                "zerotier",
-                "tailscale",
-            ])
-            && (a.hardware || has(&["hyper-v", "multiplexor", "bridge"]))
+        !is_vpn(a.if_type, &name)
+            && (a.hardware
+                || ["hyper-v", "multiplexor", "bridge"]
+                    .iter()
+                    .any(|w| name.contains(w)))
     };
     let is_ppp = |a: &Adapter| a.if_type == IF_TYPE_PPP;
     let mut skip: Vec<u32> = if adapters.iter().any(|a| is_real(a) && a.gateway) {
@@ -104,17 +118,11 @@ pub fn not_counted(adapters: &[Adapter]) -> Vec<u32> {
     skip
 }
 
-/// None if Windows does not tell.
-fn read_adapters() -> Option<Vec<Adapter>> {
-    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
-    use windows::Win32::NetworkManagement::IpHelper::*;
-    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-    use windows::Win32::Networking::WinSock::AF_UNSPEC;
-    const IF_TYPE_LOOPBACK: u32 = 24;
-    let flags = GAA_FLAG_INCLUDE_GATEWAYS
-        | GAA_FLAG_SKIP_ANYCAST
-        | GAA_FLAG_SKIP_MULTICAST
-        | GAA_FLAG_SKIP_DNS_SERVER;
+/// What `read` makes of each network adapter. None if Windows does not tell.
+pub(crate) fn each_adapter<T>(
+    flags: GET_ADAPTERS_ADDRESSES_FLAGS,
+    read: impl Fn(&IP_ADAPTER_ADDRESSES_LH) -> Option<T>,
+) -> Option<Vec<T>> {
     let mut size = 16 * 1024u32;
     let mut buffer: Vec<usize> = Vec::new();
     for _ in 0..4 {
@@ -123,7 +131,7 @@ fn read_adapters() -> Option<Vec<Adapter>> {
         let code = unsafe {
             GetAdaptersAddresses(
                 AF_UNSPEC.0 as u32,
-                flags,
+                flags | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
                 None,
                 Some(buffer.as_mut_ptr().cast()),
                 &mut size,
@@ -140,39 +148,48 @@ fn read_adapters() -> Option<Vec<Adapter>> {
         // SAFETY: Windows filled the buffer with a list whose pointers stay inside it.
         while let Some(a) = unsafe { next.as_ref() } {
             next = a.Next;
-            if a.OperStatus != IfOperStatusUp
-                || a.IfType == IF_TYPE_LOOPBACK
-                || a.FirstUnicastAddress.is_null()
-            {
-                continue;
+            if a.IfType != IF_TYPE_LOOPBACK {
+                adapters.extend(read(a));
             }
-            // SAFETY: a member of a union of plain numbers.
-            let v4 = unsafe { a.Anonymous1.Anonymous.IfIndex };
-            let index = if v4 != 0 { v4 } else { a.Ipv6IfIndex };
-            let mut row = MIB_IF_ROW2 {
-                InterfaceIndex: index,
-                ..Default::default()
-            };
-            // SAFETY: `row` is valid during the call. HardwareInterface is the first flag.
-            let hardware = unsafe { GetIfEntry2(&mut row) } == NO_ERROR
-                && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
-            // SAFETY: a text of Windows that ends with a zero, or null.
-            let description = if a.Description.is_null() {
-                String::new()
-            } else {
-                unsafe { a.Description.to_string() }.unwrap_or_default()
-            };
-            adapters.push(Adapter {
-                index,
-                if_type: a.IfType,
-                hardware,
-                gateway: !a.FirstGatewayAddress.is_null(),
-                description,
-            });
         }
         return Some(adapters);
     }
     None
+}
+
+pub(crate) fn is_connected(a: &IP_ADAPTER_ADDRESSES_LH) -> bool {
+    a.OperStatus == IfOperStatusUp && !a.FirstUnicastAddress.is_null()
+}
+
+fn read_adapters() -> Option<Vec<Adapter>> {
+    each_adapter(GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_DNS_SERVER, |a| {
+        if !is_connected(a) {
+            return None;
+        }
+        // SAFETY: a member of a union of plain numbers.
+        let v4 = unsafe { a.Anonymous1.Anonymous.IfIndex };
+        let index = if v4 != 0 { v4 } else { a.Ipv6IfIndex };
+        let mut row = MIB_IF_ROW2 {
+            InterfaceIndex: index,
+            ..Default::default()
+        };
+        // SAFETY: `row` is valid during the call. HardwareInterface is the first flag.
+        let hardware = unsafe { GetIfEntry2(&mut row) } == NO_ERROR
+            && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+        // SAFETY: a text of Windows that ends with a zero, or null.
+        let description = if a.Description.is_null() {
+            String::new()
+        } else {
+            unsafe { a.Description.to_string() }.unwrap_or_default()
+        };
+        Some(Adapter {
+            index,
+            if_type: a.IfType,
+            hardware,
+            gateway: !a.FirstGatewayAddress.is_null(),
+            description,
+        })
+    })
 }
 
 /// A running limit of one direction.

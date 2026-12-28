@@ -18,9 +18,10 @@ use nettle_rules::AutoRule;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::api::{check_fw_write_guard, clear_rules, create_rule, delete_rule, json_error, locked_error, still_blocked_note, ApiState, CreateRuleBody, RuleDuration};
+use crate::api::{check_fw_write_guard, clear_rules, create_rule, delete_rule, json_error, locked_error, still_blocked_note, yes, ApiState, CreateRuleBody, RuleDuration};
 use crate::computer_limit::Rates;
 use crate::lock::{Lock, Signed};
+use crate::protection::{AnswerDuration, CountrySettings, Mode};
 use crate::speed_limits::SpeedLimit;
 
 const DAY: i64 = 86_400;
@@ -50,6 +51,14 @@ enum Command {
     /// Without an id the rule is new.
     AutoRuleSave { rule: AutoRule },
     AutoRuleDelete { id: i64 },
+    Countries,
+    CountriesSet(CountrySettings),
+    Ask,
+    AskSet { mode: Mode },
+    AskAnswer { path: String, allow: bool, r#for: AnswerDuration },
+    AskForget { path: String },
+    VpnGuard,
+    VpnGuardSet { enabled: bool, adapter: Option<String>, #[serde(default)] programs: Vec<String>, #[serde(default = "yes")] allow_lan: bool },
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -86,7 +95,7 @@ async fn post_command(State(state): State<ApiState>, peer: Peer, Json(body): Jso
     // Through a `Value`, so that a repeated key means the same thing everywhere.
     let command = serde_json::from_str::<Value>(&body.command).and_then(serde_json::from_value::<Command>);
     // Looking is always allowed, as it is with a GET.
-    if let Ok(command @ (Command::ComputerLimit | Command::AutoRules)) = command {
+    if let Ok(command @ (Command::ComputerLimit | Command::AutoRules | Command::Countries | Command::Ask | Command::VpnGuard)) = command {
         return answer(away(move || run(&state, command, None)).await);
     }
     let signed = match &body.signed {
@@ -116,6 +125,16 @@ fn run(state: &ApiState, command: Command, signed: Option<Signed>) -> Result<Val
         (Command::AutoRules, _) => Ok(json!(state.auto_rules.list())),
         (Command::AutoRuleSave { rule }, _) => state.auto_rules.save(rule).map(|r| json!(r)),
         (Command::AutoRuleDelete { id }, _) => state.auto_rules.delete(id).map(|()| json!({})),
+        (Command::Countries, _) => Ok(json!(state.protection.countries())),
+        (Command::CountriesSet(new), _) => state.protection.set_countries(new).map(|s| json!(s)),
+        (Command::Ask, _) => Ok(json!(state.protection.ask())),
+        (Command::AskSet { mode }, _) => state.protection.set_ask(mode).map(|s| json!(s)),
+        (Command::AskAnswer { path, allow, r#for }, _) => state.protection.answer(&path, allow, r#for).map(|s| json!(s)),
+        (Command::AskForget { path }, _) => state.protection.forget(&path).map(|s| json!(s)),
+        (Command::VpnGuard, _) => Ok(json!(state.protection.guard())),
+        (Command::VpnGuardSet { enabled, adapter, programs, allow_lan }, _) => {
+            state.protection.set_guard(enabled, adapter.as_deref(), programs, allow_lan).map(|s| json!(s))
+        }
         (Command::Panic, _) => panic(state),
         (Command::LockPasscode { sealed }, Some(signed)) => {
             state.lock.choose_passcode_signed(signed, sealed.as_ref()).map(|()| json!({}))
@@ -201,7 +220,8 @@ fn limit(state: &ApiState, app: &str, down: Option<u64>, up: Option<u64>, off: b
     Ok(answer)
 }
 
-/// Removes every block and every speed limit, and switches the automatic rules off.
+/// Removes every block and every speed limit, and switches the automatic rules, blocked countries,
+/// questions about new programs and the VPN guard off.
 fn panic(state: &ApiState) -> Result<Value, String> {
     let cleared = clear_rules(state)?;
     let limits = state.speed_limits.status().limits;

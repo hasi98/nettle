@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -1015,11 +1016,26 @@ pub fn close_connections_for_exe(exe_path: &str) -> Result<CloseConnectionsRepor
         return Ok(CloseConnectionsReport::default());
     }
 
-    let mut report = CloseConnectionsReport {
-        matched_pids: pids.len(),
-        ..Default::default()
-    };
+    let report = close_connections_where(|pid, _| pids.contains(&pid))?;
+    Ok(CloseConnectionsReport { matched_pids: pids.len(), ..report })
+}
 
+/// The same for the connections of all other programs to some addresses.
+pub fn close_connections_to(
+    is_blocked: impl Fn(Ipv4Addr) -> bool,
+    except: &[String],
+) -> Result<CloseConnectionsReport, FwError> {
+    let mut keep = HashSet::new();
+    for path in except {
+        keep.extend(find_pids_for_exe(path)?);
+    }
+    close_connections_where(|pid, remote| is_blocked(remote) && !keep.contains(&pid))
+}
+
+fn close_connections_where(
+    matches: impl Fn(u32, Ipv4Addr) -> bool,
+) -> Result<CloseConnectionsReport, FwError> {
+    let mut report = CloseConnectionsReport::default();
     unsafe {
         let mut size: u32 = 0;
         let first_err = GetExtendedTcpTable(
@@ -1060,7 +1076,8 @@ pub fn close_connections_for_exe(exe_path: &str) -> Result<CloseConnectionsRepor
             std::slice::from_raw_parts(rows_ptr, table.dwNumEntries as usize);
 
         for row in rows {
-            if !pids.contains(&row.dwOwningPid) {
+            // The address is in network order.
+            if !matches(row.dwOwningPid, Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes())) {
                 continue;
             }
             if row.dwState == MIB_TCP_STATE_LISTEN.0 as u32

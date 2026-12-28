@@ -372,6 +372,18 @@ pub fn run_with_ready(
             crate::api::close_connections_on_block(path);
         }),
     }));
+    let protection = Arc::new(crate::protection::Protection::new(
+        db_path.parent().unwrap_or(std::path::Path::new(".")),
+        Box::new(crate::protection::ThisPc {
+            geo_dir: geo_dir.clone(),
+            geoip: Arc::clone(&geoip),
+            dns_map: Arc::clone(&dns_map),
+            db: Mutex::new(Database::open_read_only(&db_path)
+                .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?),
+            batcher: Arc::clone(&batcher),
+        }),
+        alert_tx.clone(),
+    ));
     let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
     let api_state = ApiState {
         devices,
@@ -395,12 +407,18 @@ pub fn run_with_ready(
         speed_limits: Arc::clone(&speed_limits),
         computer_limit: Arc::clone(&computer_limit),
         auto_rules: Arc::clone(&auto_rules),
+        protection: Arc::clone(&protection),
         lock: Arc::new(crate::lock::Lock::new(match portable_parent {
             Some(_) => None,
             None => Some(Box::new(crate::lock::RegistryStore::default())),
         })),
     };
     let emergency_state = api_state.clone();
+    let guard = Arc::clone(&protection);
+    let protection_thread = std::thread::Builder::new()
+        .name("nettle-protection".to_string())
+        .spawn(move || guard.run())
+        .map_err(|e| format!("Failed to spawn the protection thread: {e}"))?;
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
         .name("nettle-api".to_string())
@@ -450,6 +468,8 @@ pub fn run_with_ready(
         Ok(capture) => capture,
         Err(err) => {
             running.store(true, Ordering::SeqCst);
+            protection.stop();
+            let _ = protection_thread.join();
             let _ = api_thread.join();
             return Err(format!("Failed to start ETW session '{}': {err}", capture_cfg.session_name));
         }
@@ -591,6 +611,8 @@ pub fn run_with_ready(
     auto_rules.stop(portable_parent.is_some());
     computer_limit.stop();
     speed_limits.stop();
+    protection.stop();
+    let _ = protection_thread.join();
     if let Ok(thread) = rules_thread {
         let _ = thread.join();
     }

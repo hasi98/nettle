@@ -146,11 +146,11 @@ fn apps(rule: &AutoRule) -> &[String] {
     }
 }
 
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
 }
 
-fn tidy_path(path: &str) -> String {
+pub(crate) fn tidy_path(path: &str) -> String {
     Path::new(path.trim())
         .components()
         .collect::<PathBuf>()
@@ -159,7 +159,7 @@ fn tidy_path(path: &str) -> String {
 }
 
 /// The checks of protected programs compare texts, so there must be only one way to write a path.
-fn is_plain_path(path: &str) -> bool {
+pub(crate) fn is_plain_path(path: &str) -> bool {
     use std::path::{Component, Prefix};
     let path = Path::new(path);
     let plain = path.components().all(|part| match part {

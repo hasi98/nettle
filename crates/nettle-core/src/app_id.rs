@@ -118,7 +118,7 @@ impl ProcessInspector for WindowsProcessInspector {
         let name = if fallback_name.eq_ignore_ascii_case("svchost.exe") {
             "svchost.exe".to_string()
         } else {
-            query_file_description(&exe_path).unwrap_or(fallback_name)
+            file_description(&exe_path).unwrap_or(fallback_name)
         };
 
         ProcessProbe::Alive {
@@ -140,7 +140,7 @@ fn query_process_start_time(handle: HANDLE) -> Option<u64> {
     Some(((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64))
 }
 
-fn query_file_description(exe_path: &str) -> Option<String> {
+pub fn file_description(exe_path: &str) -> Option<String> {
     let wide_path: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
     let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(wide_path.as_ptr()), None) };
     if size == 0 {

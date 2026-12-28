@@ -130,6 +130,11 @@ impl EventBatcher {
         (app.exe_path, app.name)
     }
 
+    /// Path and name of the apps that may not be in the database yet.
+    pub fn pending_apps(&self) -> Vec<(String, String)> {
+        self.pending.apps.iter().map(|(path, app)| (path.clone(), app.name.clone())).collect()
+    }
+
     /// Traffic that is not in the database yet, counted as `Database::read_internet_bytes` does.
     /// `apps` are lower-case paths.
     pub fn pending_internet_bytes(&self, apps: Option<&HashSet<String>>, from_ts: i64) -> u64 {
