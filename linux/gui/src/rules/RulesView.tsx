@@ -152,7 +152,7 @@ function Row({ rule, place, style, now, busy, shown, onToggle, onEdit, onDelete 
   );
 }
 
-function Toggle({ label, on, busy = false, onChange }: { label: string; on: boolean; busy?: boolean; onChange: () => void }) {
+export function Toggle({ label, on, busy = false, onChange }: { label: string; on: boolean; busy?: boolean; onChange: () => void }) {
   return <label className="rm-switch"><input type="checkbox" role="switch" aria-label={label} checked={on} disabled={busy} onChange={onChange} /></label>;
 }
 

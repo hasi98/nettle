@@ -9,6 +9,9 @@ import {
   readApps, readConnections, readIcon, readLimits, readLive, readLock, readRecent, readRules, readStatus, readUsage,
 } from "./remote/read";
 import { readAutoRules, readComputerLimit, sameFolder, type AutoRule, type ComputerLimit } from "./rules/logic";
+import {
+  readAsk, readCountries, readVpnGuard, type Ask, type Countries, type GuardDraft, type VpnGuard,
+} from "./protection/logic";
 import type { PickableApp } from "./rules/RuleDialog";
 import type {
   FoundPc, HostKey, HostStatus, LockStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
@@ -138,3 +141,34 @@ export const remoteRules = (id: string, os: "linux" | "windows", apps: PickableA
   remove: rule => remote.deleteAutoRule(id, rule),
   related: async app => sameFolder(app, apps, os),
 });
+
+/** Ask before connecting, blocked countries and the VPN guard of one computer. */
+export interface ProtectionApi {
+  ask: () => Promise<Ask>;
+  setAsk: (on: boolean) => Promise<unknown>;
+  answer: (path: string, allow: boolean, untilRestart: boolean) => Promise<unknown>;
+  /** The program is asked about again. */
+  forget: (path: string) => Promise<unknown>;
+  countries: () => Promise<Countries>;
+  setCountries: (enabled: boolean, codes: string[], exceptApps: string[]) => Promise<unknown>;
+  guard: () => Promise<VpnGuard>;
+  setGuard: (enabled: boolean, draft: GuardDraft) => Promise<unknown>;
+}
+
+/** The service of this computer and another one understand the same requests. */
+const protection = (send: (cmd: string, params?: Record<string, unknown>) => Promise<unknown>): ProtectionApi => ({
+  ask: () => send("ask").then(readAsk),
+  setAsk: on => send("ask_set", { mode: on ? "ask" : "off" }),
+  answer: (path, allow, untilRestart) => send("ask_answer", { path, allow, for: untilRestart ? "restart" : "always" }),
+  forget: path => send("ask_forget", { path }),
+  countries: () => send("countries").then(readCountries),
+  setCountries: (enabled, codes, except_apps) => send("countries_set", { enabled, codes, except_apps }),
+  guard: () => send("vpn_guard").then(readVpnGuard),
+  setGuard: (enabled, draft) => send("vpn_guard_set", { enabled, ...draft }),
+});
+
+export const localProtection = protection(local);
+export const remoteProtection = (id: string) => protection((cmd, params) => ask(id, { ...params, cmd }));
+
+/** Someone clicked the notification about a new program. `path` is null when it was about more than one. */
+export const onQuestion = (handler: (path: string | null) => void) => on("nettle:ask", handler, () => {});

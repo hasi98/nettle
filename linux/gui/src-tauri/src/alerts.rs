@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Desktop notifications for new alerts, also while the window is hidden.
+//! Desktop notifications for new alerts and questions about new programs, also while the window is hidden.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use notify_rust::{Hint, Notification, Urgency};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::settings::Settings;
 use crate::tray::Tray;
@@ -18,11 +19,20 @@ const MOST_AT_ONCE: usize = 3;
 /// Notifications that still wait for a click. Each holds a thread and a D-Bus connection.
 const MOST_WAITING: usize = 16;
 
+/// What a click shows.
+#[derive(Debug, PartialEq)]
+enum Click {
+    Alerts,
+    /// The question about this program, or all of them.
+    Question(Option<String>),
+}
+
 #[derive(Debug, PartialEq)]
 struct Note {
     title: String,
     body: String,
     urgent: bool,
+    click: Click,
 }
 
 /// The newest alert we know. Alerts from before the start are never shown.
@@ -55,6 +65,7 @@ impl Cursor {
                 title: text(alert, "title"),
                 body: text(alert, "body"),
                 urgent: alert["severity"] == "high",
+                click: Click::Alerts,
             })
             .collect();
         // The service sends the newest first.
@@ -65,15 +76,53 @@ impl Cursor {
                 title: format!("{} new alerts", notes.len()),
                 body: format!("{} and more", newest.join("\n")),
                 urgent: notes.iter().any(|n| n.urgent),
+                click: Click::Alerts,
             }];
         }
         notes
     }
 }
 
-/// App and host names can hold anything.
+/// Programs that wait for an answer and were already shown. Ids start again with the service, so the time counts too.
+#[derive(Default)]
+struct Questions(HashSet<(i64, i64)>);
+
+impl Questions {
+    /// One note at a time, however many programs ask. Questions from before the start count as new.
+    fn take(&mut self, answer: &Value) -> Option<Note> {
+        // Older services have no questions.
+        let empty = Vec::new();
+        let waiting = answer["questions"].as_array().unwrap_or(&empty);
+        let key = |q: &Value| (q["id"].as_i64().unwrap_or(0), q["created_at"].as_i64().unwrap_or(0));
+        let new: Vec<&Value> = waiting.iter().filter(|q| !self.0.contains(&key(q))).collect();
+        let text = |q: &Value, field: &str| clean(q[field].as_str().unwrap_or_default());
+        let note = match new[..] {
+            [] => None,
+            [q] => Some(Note {
+                title: text(q, "title"),
+                body: format!("{}\n{}", text(q, "body"), text(q, "path")),
+                urgent: q["severity"] == "high",
+                click: Click::Question(q["path"].as_str().map(String::from)),
+            }),
+            _ => {
+                let names = new.iter().take(MOST_AT_ONCE).map(|q| text(q, "name")).collect::<Vec<_>>().join("\n");
+                Some(Note {
+                    title: format!("{} new programs want to connect", new.len()),
+                    body: if new.len() > MOST_AT_ONCE { format!("{names} and more") } else { names },
+                    urgent: false,
+                    click: Click::Question(None),
+                })
+            }
+        };
+        self.0 = waiting.iter().map(key).collect();
+        note
+    }
+}
+
+/// App and host names can hold anything, also characters that turn the direction of the text around.
 fn clean(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect()
+    let hidden = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    text.chars().map(|c| if c.is_control() || hidden(c) { ' ' } else { c }).take(300).collect()
 }
 
 fn escape(text: &str) -> String {
@@ -84,9 +133,11 @@ fn escape(text: &str) -> String {
 pub fn watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut cursor = Cursor::default();
+        let mut questions = Questions::default();
         loop {
             if let Ok(answer) = crate::client::ask(&cursor.request()) {
-                let notes = cursor.take(&answer);
+                let mut notes = cursor.take(&answer);
+                notes.extend(questions.take(&answer));
                 if app.state::<Settings>().stored().notifications {
                     notes.into_iter().for_each(|note| show(&app, note));
                 }
@@ -118,8 +169,15 @@ fn show(app: &AppHandle, note: Note) {
         let Ok(shown) = shown else { return };
         if WAITING.fetch_add(1, Ordering::Relaxed) < MOST_WAITING {
             shown.wait_for_action(|action| {
-                if action == "default" {
-                    crate::open(&app, Some("alerts"));
+                if action != "default" {
+                    return;
+                }
+                match note.click {
+                    Click::Alerts => crate::open(&app, Some("alerts")),
+                    Click::Question(path) => {
+                        crate::open(&app, None);
+                        let _ = app.emit("nettle:ask", path);
+                    }
                 }
             });
         }
@@ -175,7 +233,7 @@ mod tests {
         high["severity"] = json!("high");
         high["title"] = json!("a\nb\u{1b}[31m");
         let notes = Cursor(Some(1)).take(&json!({ "last_id": 3, "alerts": [high, quiet] }));
-        assert_eq!(notes, [Note { title: "a b [31m".into(), body: "Body".into(), urgent: true }]);
+        assert_eq!(notes, [Note { title: "a b [31m".into(), body: "Body".into(), urgent: true, click: Click::Alerts }]);
     }
 
     #[test]
@@ -183,6 +241,41 @@ mod tests {
         let notes = Cursor(Some(1)).take(&answer(6, &[6, 5, 4, 3, 2]));
         assert_eq!(titles(&notes), ["5 new alerts"]);
         assert_eq!(notes[0].body, "Alert 6\nAlert 5\nAlert 4 and more");
+    }
+
+    fn question(id: i64, created_at: i64) -> Value {
+        json!({
+            "id": id, "kind": "ask", "severity": "warning", "path": format!("/opt/p{id}"), "name": format!("p{id}"),
+            "title": format!("p{id} wants to connect"), "body": "Body", "created_at": created_at,
+        })
+    }
+
+    #[test]
+    fn a_question_is_shown_once_until_it_is_asked_again() {
+        let mut questions = Questions::default();
+        let one = json!({ "last_id": 9, "questions": [question(1, 100)] });
+        let note = questions.take(&one).unwrap();
+        assert_eq!((note.title.as_str(), note.body.as_str()), ("p1 wants to connect", "Body\n/opt/p1"));
+        assert_eq!(note.click, Click::Question(Some("/opt/p1".into())));
+        assert_eq!(questions.take(&one), None);
+        let two = json!({ "questions": [question(1, 100), question(2, 101)] });
+        assert_eq!(questions.take(&two).unwrap().title, "p2 wants to connect");
+        // The service started again, and counts from the beginning.
+        assert!(questions.take(&json!({ "questions": [question(1, 200)] })).is_some());
+        assert_eq!(questions.take(&json!({ "alerts": [] })), None);
+    }
+
+    #[test]
+    fn many_questions_become_one_note() {
+        let many = json!({ "questions": (1..=5).map(|id| question(id, 1)).collect::<Vec<_>>() });
+        let note = Questions::default().take(&many).unwrap();
+        assert_eq!((note.title.as_str(), note.body.as_str()), ("5 new programs want to connect", "p1\np2\np3 and more"));
+        assert_eq!(note.click, Click::Question(None));
+    }
+
+    #[test]
+    fn names_cannot_turn_around() {
+        assert_eq!(clean("invoice\u{202e}fdp.run"), "invoice fdp.run");
     }
 
     #[test]

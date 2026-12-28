@@ -65,7 +65,13 @@ def history(ask):
     return {"from": start, "to": end, "resolution": wanted, "bucket_secs": step, "series": series}
 
 
-CHANGES = {"block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
+CHANGES = {"block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete",
+           "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
+
+QUESTION = {
+    "id": 1, "path": "/opt/backup/backup-tool", "name": "backup-tool", "publisher": None, "remote_ip": "203.0.113.9",
+    "host": None, "country": "NL", "port": 443, "protocol": "tcp", "tries": 4,
+}
 
 
 def lock_state():
@@ -83,11 +89,12 @@ def answer(ask):
     total = {"ts": now, "total_down_bps": sum(f["down_bps"] for f in flows), "total_up_bps": sum(f["up_bps"] for f in flows)}
     if cmd == "status":
         return {
-            "version": "0.3.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
+            "version": "0.4.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
             "today_bytes_up": 700 * MB, "down_bps": total["total_down_bps"], "up_bps": total["total_up_bps"],
             "blocked_apps": 1, "limited_apps": 1, "uncounted_packets": 0, "reverse_dns": True, "include_loopback": False,
             "geoip_auto_download": True, "geoip_date": now - 86_400, "unread_alerts": 12, "database_bytes": 5 * MB,
             "metrics_listen": None, "computer_limit_down": 5 * MB, "computer_limit_up": None, "active_auto_rules": 1,
+            "blocked_countries": 1, "ask": True, "waiting_programs": 1, "vpn_guard": False, "vpn_guard_blocking": False,
         }
     if cmd == "lock":
         return lock_state()
@@ -138,7 +145,10 @@ def answer(ask):
         after = ask.get("after") or 0
         kinds = dict.fromkeys(["new-app", "new-hosts", "spike", "data-plan", "new-device"], True)
         alerts = [alert(n) for n in range(NEWEST, 0, -1) if n > after][: ask.get("limit") or 50]
-        return {"unread": 12, "last_id": NEWEST, "kinds": kinds, "muted": [], "alerts": alerts}
+        return {"unread": 12, "last_id": NEWEST, "kinds": kinds, "muted": [], "alerts": alerts, "questions": [{
+            "id": 1, "kind": "ask", "severity": "warning", "path": QUESTION["path"], "name": QUESTION["name"],
+            "title": "backup-tool wants to connect", "body": "It cannot use the internet until you allow it.", "created_at": int(STARTED),
+        }]}
     if cmd == "plan":
         return {
             "enabled": False, "limit_bytes": 0, "cycle": "monthly", "reset_day": 1, "include_lan": False, "cycle_start": now,
@@ -161,6 +171,19 @@ def answer(ask):
             "app_names": ["rsync"], "active": True, "next_change": now + 3600, "used_bytes": 1296 * MB,
             "period_start": now - 7200, "period_end": now + 3600, "error": None,
         }]}
+    if cmd == "countries":
+        return {
+            "enabled": True, "codes": ["KP"], "except_apps": [], "available": True, "error": None, "data_date": now - 86_400,
+            "ranges": 12, "blocked_today": [{"code": "KP", "count": 3, "last_app": "rsync", "last_time": now - 60}],
+        }
+    if cmd == "ask":
+        question = {**QUESTION, "first": int(STARTED), "last": now}
+        return {"mode": "ask", "available": True, "error": None, "waiting": [question], "answers": []}
+    if cmd == "vpn_guard":
+        return {
+            "enabled": False, "adapter": None, "adapter_name": None, "programs": [], "allow_lan": True, "available": True, "error": None,
+            "adapter_up": False, "blocking": False, "adapters": [{"id": "wg0", "name": "wg0", "up": True, "likely_vpn": True, "program": None}],
+        }
     return {"rules": {"rules": []}, "limits": {"limits": [], "error": None}, "log": {"log": []}}.get(cmd)
 
 

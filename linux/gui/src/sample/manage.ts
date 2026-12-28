@@ -2,6 +2,7 @@
 // Made-up blocks, alerts, data plan and devices that react to changes like the service does.
 import type { Params } from "../api";
 import { formatRate } from "../format";
+import { sampleProtection } from "../protection/sample";
 import { sampleRules } from "../rules/sample";
 import type { Alert, AlertKind, Alerts, Device, Devices, Limit, LogEntry, Plan, Rule } from "../types";
 
@@ -18,6 +19,7 @@ let rules: Rule[] = [
   { app_name: "rclone", exe_path: "/usr/bin/rclone", direction: "in", action: "block", expires_at: null, enabled: true },
   { app_name: "rclone", exe_path: "/usr/bin/rclone", direction: "out", action: "block", expires_at: null, enabled: true },
 ];
+export const protection = sampleProtection([FIREFOX, "/usr/bin/git", "/usr/bin/node", "/usr/bin/curl"].map((path) => ({ name: nameOf(path), path })), "linux");
 const autoRules = sampleRules(["/usr/bin/python3.12", "/usr/bin/node", "/usr/bin/git", "/usr/bin/restic", FIREFOX].map((path) => ({ name: nameOf(path), path })));
 let limits: Limit[] = [{ app: "dockerd", exe_path: "/usr/bin/dockerd", download_bps: 5_000_000, upload_bps: null }];
 let log: LogEntry[] = [
@@ -197,7 +199,7 @@ function rename(wanted: string, name: string) {
 export function answer(cmd: string, p: Params): unknown {
   expire();
   const path = String(p.app ?? "");
-  const ruled = autoRules.answer(cmd, p);
+  const ruled = autoRules.answer(cmd, p) ?? protection.answer(cmd, p);
   if (ruled !== undefined) return ruled;
   switch (cmd) {
     case "rules": return { rules };
@@ -208,6 +210,7 @@ export function answer(cmd: string, p: Params): unknown {
     case "limit": return limit(path, p.down as number | null, p.up as number | null, Boolean(p.off), Boolean(p.replace));
     case "panic": {
       const answered = { blocks: rules.length, limits: limits.length, ...autoRules.off() };
+      protection.off();
       rules = [];
       limits = [];
       record("panic", "Panic: removed all Nettle firewall rules");

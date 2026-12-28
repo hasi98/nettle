@@ -62,6 +62,9 @@ enum Request {
     Limits,
     ComputerLimit,
     AutoRules,
+    Countries,
+    Ask,
+    VpnGuard,
     Icon { app: String },
     Lock,
     LockChallenge,
@@ -76,6 +79,11 @@ enum Request {
     ComputerLimitSet { down: Option<u64>, up: Option<u64> },
     AutoRuleSave { rule: Value },
     AutoRuleDelete { id: i64 },
+    CountriesSet { enabled: bool, codes: Vec<String>, #[serde(default)] except_apps: Vec<String> },
+    AskSet { mode: String },
+    AskAnswer { path: String, allow: bool, #[serde(rename = "for")] how_long: String },
+    AskForget { path: String },
+    VpnGuardSet { enabled: bool, adapter: Option<String>, #[serde(default)] programs: Vec<String>, allow_lan: Option<bool> },
     Panic,
 }
 
@@ -86,7 +94,7 @@ impl Request {
         matches!(
             self,
             Hello | Status | Live | Recent | Apps | Usage { .. } | History { .. } | Connections { .. } | Rules | Limits | ComputerLimit
-                | AutoRules | Icon { .. } | Lock
+                | AutoRules | Countries | Ask | VpnGuard | Icon { .. } | Lock
         )
     }
 }
@@ -100,7 +108,7 @@ fn read(request: &[u8]) -> Option<Request> {
 #[derive(Debug, PartialEq)]
 pub enum After {
     Nothing,
-    /// Blocks, speed limits or automatic rules may have changed.
+    /// Blocks, speed limits, automatic rules or Protection may have changed.
     Refresh,
     /// Also the lock.
     RefreshLock,
@@ -111,7 +119,8 @@ pub fn after(request: &[u8]) -> After {
     use Request::*;
     match read(request) {
         Some(
-            Block { .. } | Unblock { .. } | Limit { .. } | ComputerLimitSet { .. } | AutoRuleSave { .. } | AutoRuleDelete { .. } | Panic,
+            Block { .. } | Unblock { .. } | Limit { .. } | ComputerLimitSet { .. } | AutoRuleSave { .. } | AutoRuleDelete { .. }
+            | CountriesSet { .. } | AskSet { .. } | AskAnswer { .. } | AskForget { .. } | VpnGuardSet { .. } | Panic,
         ) => After::Refresh,
         Some(Signed { .. }) => After::RefreshLock,
         Some(AskForLock) => After::AskForLock,
@@ -132,6 +141,14 @@ const COMPUTER: &[&str] =
 const RULE: &[&str] = &[
     "id", "name", "enabled", "target", "when", "then", "app_names", "active", "next_change", "used_bytes", "period_start", "period_end", "error",
 ];
+const COUNTRIES: &[&str] = &["enabled", "codes", "except_apps", "available", "error", "data_date", "ranges", "blocked_today"];
+const ASK: &[&str] = &["mode", "available", "error"];
+const QUESTION: &[&str] =
+    &["id", "path", "name", "publisher", "remote_ip", "host", "country", "port", "protocol", "first", "last", "tries"];
+const ANSWERED: &[&str] = &["path", "name", "allow", "until_restart", "time", "known_before"];
+const GUARD: &[&str] =
+    &["enabled", "adapter", "adapter_name", "programs", "allow_lan", "available", "error", "adapter_up", "blocking"];
+const ADAPTER: &[&str] = &["id", "name", "up", "likely_vpn", "program"];
 
 pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> Result<Value, String> {
     let request = read(request).ok_or(UNKNOWN)?;
@@ -195,6 +212,9 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             let rules = ask(json!({ "cmd": "auto_rules" })).await?;
             Ok(json!({ "rules": rows(&rules["rules"], RULE), "error": rules["error"] }))
         }
+        Request::Countries => Ok(countries(&ask(json!({ "cmd": "countries" })).await?)),
+        Request::Ask => Ok(questions(&ask(json!({ "cmd": "ask" })).await?)),
+        Request::VpnGuard => Ok(guard(&ask(json!({ "cmd": "vpn_guard" })).await?)),
         Request::Icon { app } => icon(find_app(service, &app).await?).await,
         Request::Lock => {
             let lock = ask(json!({ "cmd": "lock" })).await?;
@@ -224,6 +244,30 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             ask(json!({ "cmd": "auto_rule_save", "rule": rule })).await
         }
         Request::AutoRuleDelete { id } => ask(json!({ "cmd": "auto_rule_delete", "id": id })).await,
+        Request::CountriesSet { enabled, codes, except_apps } => {
+            let now = ask(json!({ "cmd": "countries" })).await?;
+            check_apps(service, &except_apps, &list(&now["except_apps"])).await?;
+            let set = json!({ "cmd": "countries_set", "enabled": enabled, "codes": codes, "except_apps": except_apps });
+            Ok(countries(&ask(set).await?))
+        }
+        Request::AskSet { mode } => Ok(questions(&ask(json!({ "cmd": "ask_set", "mode": mode })).await?)),
+        Request::AskAnswer { path, allow, how_long } => {
+            let path = find_asked(service, path).await?;
+            Ok(questions(&ask(json!({ "cmd": "ask_answer", "path": path, "allow": allow, "for": how_long })).await?))
+        }
+        Request::AskForget { path } => {
+            let path = find_asked(service, path).await?;
+            Ok(questions(&ask(json!({ "cmd": "ask_forget", "path": path })).await?))
+        }
+        Request::VpnGuardSet { enabled, adapter, programs, allow_lan } => {
+            let now = ask(json!({ "cmd": "vpn_guard" })).await?;
+            let mut kept = list(&now["programs"]);
+            kept.extend(list(&now["adapters"]).iter().map(|a| a["program"].clone()));
+            check_apps(service, &programs, &kept).await?;
+            let allow_lan = allow_lan.unwrap_or(true);
+            let set = json!({ "cmd": "vpn_guard_set", "enabled": enabled, "adapter": adapter, "programs": programs, "allow_lan": allow_lan });
+            Ok(guard(&ask(set).await?))
+        }
         Request::Panic => ask(json!({ "cmd": "panic" })).await,
     }
 }
@@ -234,6 +278,27 @@ fn keep(value: &Value, fields: &[&str]) -> Value {
 
 fn rows(list: &Value, fields: &[&str]) -> Value {
     list.as_array().map(|rows| rows.iter().map(|row| keep(row, fields)).collect::<Vec<_>>()).unwrap_or_default().into()
+}
+
+fn countries(answer: &Value) -> Value {
+    keep(answer, COUNTRIES)
+}
+
+fn questions(answer: &Value) -> Value {
+    let mut kept = keep(answer, ASK);
+    kept["waiting"] = rows(&answer["waiting"], QUESTION);
+    kept["answers"] = rows(&answer["answers"], ANSWERED);
+    kept
+}
+
+fn guard(answer: &Value) -> Value {
+    let mut kept = keep(answer, GUARD);
+    kept["adapters"] = rows(&answer["adapters"], ADAPTER);
+    kept
+}
+
+fn list(answer: &Value) -> Vec<Value> {
+    answer.as_array().cloned().unwrap_or_default()
 }
 
 fn live(tick: &Value) -> Value {
@@ -253,15 +318,30 @@ async fn find_app(service: &dyn Service, path: &str) -> Result<String, String> {
 /// An app that a rule here already names is fine too, so that a rule for an app that is gone can still be changed.
 async fn check_rule_apps(service: &dyn Service, rule: &Value) -> Result<(), String> {
     let Some(wanted) = rule["target"]["apps"].as_array() else { return Ok(()) };
-    let apps = service.ask(json!({ "cmd": "apps" })).await?;
     let rules = service.ask(json!({ "cmd": "auto_rules" })).await?;
-    let list = |answer: &Value| answer.as_array().cloned().unwrap_or_default();
+    let kept: Vec<Value> = list(&rules["rules"]).iter().flat_map(|r| list(&r["target"]["apps"])).collect();
+    if let Some(odd) = wanted.iter().find(|app| !app.is_string()) {
+        return Err(format!("Nettle on that PC does not know the app {odd}."));
+    }
+    check_apps(service, &wanted.iter().filter_map(|app| app.as_str().map(String::from)).collect::<Vec<_>>(), &kept).await
+}
+
+/// Apps that Nettle knows, or that `kept` names.
+async fn check_apps(service: &dyn Service, wanted: &[String], kept: &[Value]) -> Result<(), String> {
+    let apps = service.ask(json!({ "cmd": "apps" })).await?;
     let mut known: Vec<Value> = list(&apps["apps"]).iter().map(|a| a["exe_path"].clone()).collect();
-    known.extend(list(&rules["rules"]).iter().flat_map(|r| list(&r["target"]["apps"])));
-    match wanted.iter().find(|app| !app.is_string() || !known.contains(app)) {
-        Some(app) => Err(format!("Nettle on that PC does not know the app {}.", app.as_str().unwrap_or_default())),
+    known.extend_from_slice(kept);
+    match wanted.iter().find(|app| !known.iter().any(|k| k == app.as_str())) {
+        Some(app) => Err(format!("Nettle on that PC does not know the app {app}.")),
         None => Ok(()),
     }
+}
+
+/// A program that waits for an answer may be too new for the list of apps.
+async fn find_asked(service: &dyn Service, path: String) -> Result<String, String> {
+    let asked = service.ask(json!({ "cmd": "ask" })).await?;
+    let rows = [list(&asked["waiting"]), list(&asked["answers"])].concat();
+    if rows.iter().any(|row| row["path"] == path.as_str()) { Ok(path) } else { find_app(service, &path).await }
 }
 
 async fn known_app(service: &dyn Service, path: Option<String>) -> Result<Option<String>, String> {

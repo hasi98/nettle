@@ -5,7 +5,7 @@ const invoke = vi.hoisted(() => vi.fn());
 const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-import { localRules, lockApi, remote } from "../remoteApi";
+import { localProtection, localRules, lockApi, remote, remoteProtection } from "../remoteApi";
 import { isOutdated, type AutoRule } from "../rules/logic";
 import contract from "../remoteTypes.ts?raw";
 
@@ -79,10 +79,27 @@ describe("remote commands", () => {
     expect(await sent(() => localRules([]).save({ ...rule, id: 3 }))).toEqual({ cmd: "auto_rule_save", rule: { ...rule, id: 3 } });
   });
 
+  it("changes the protection of both computers with the same requests", async () => {
+    const draft = { adapter: "wg0", programs: ["/a"], allow_lan: false };
+    for (const [api, request] of [[remoteProtection("d"), () => invoke.mock.lastCall![1].request], [localProtection, () => invoke.mock.lastCall![1].request]] as const) {
+      const sent = async (run: () => Promise<unknown>) => { await run(); return request(); };
+      expect(await sent(api.ask)).toEqual({ cmd: "ask" });
+      expect(await sent(() => api.setAsk(true))).toEqual({ cmd: "ask_set", mode: "ask" });
+      expect(await sent(() => api.answer("/a", true, false))).toEqual({ cmd: "ask_answer", path: "/a", allow: true, for: "always" });
+      expect(await sent(() => api.answer("/a", false, true))).toEqual({ cmd: "ask_answer", path: "/a", allow: false, for: "restart" });
+      expect(await sent(() => api.forget("/a"))).toEqual({ cmd: "ask_forget", path: "/a" });
+      expect(await sent(api.countries)).toEqual({ cmd: "countries" });
+      expect(await sent(() => api.setCountries(true, ["CN"], ["/a"]))).toEqual({ cmd: "countries_set", enabled: true, codes: ["CN"], except_apps: ["/a"] });
+      expect(await sent(api.guard)).toEqual({ cmd: "vpn_guard" });
+      expect(await sent(() => api.setGuard(true, draft))).toEqual({ cmd: "vpn_guard_set", enabled: true, ...draft });
+    }
+  });
+
   it("knows an older service by its answer", async () => {
     // From src-tauri/src/client.rs.
     invoke.mockRejectedValue("This app and the Nettle service are different versions. Update both, then restart the service with: sudo systemctl restart nettled");
     expect(isOutdated(await localRules([]).rules().then(() => "", (e: Error) => e.message))).toBe(true);
+    expect(isOutdated(await localProtection.guard().then(() => "", (e: Error) => e.message))).toBe(true);
     invoke.mockRejectedValue("Nettle is locked on this PC.");
     expect(await localRules([]).remove(1).catch((e: Error) => e.message)).toBe("Nettle is locked on this PC.");
   });

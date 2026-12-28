@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { remote, remoteRules } from "../remoteApi";
+import { remote, remoteProtection, remoteRules } from "../remoteApi";
 import type { RemoteConnection, RemoteDevice, RemoteHello, RemoteLive, RemoteLockStatus, RemoteStatusInfo, RemoteUsage } from "../remoteTypes";
 import { formatBytes, formatRate } from "../format";
 import { AppsPanel, BlockDialog, LimitDialog, loadApps, type AppsData } from "./AppsPanel";
@@ -12,6 +12,9 @@ import { HistoryPanel, type HistoryRange } from "./HistoryPanel";
 import { appMarks, pathKey, stillBlocked, type RuleRow } from "../rules/logic";
 import { RulesView } from "../rules/RulesView";
 import { useRules } from "../rules/useRules";
+import { askMarks } from "../protection/logic";
+import { ProtectionView } from "../protection/ProtectionView";
+import { useProtection } from "../protection/useProtection";
 import { changeRefusal, plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
 import { Problem } from "./Problem";
 import { RemoteLock } from "./RemoteLock";
@@ -71,7 +74,7 @@ export function Waiting({ text, busy = false, children }: { text: string; busy?:
   return <div className="rm-waiting">{busy && <i className="rm-spinner" aria-hidden="true" />}<strong>{text}</strong>{children}</div>;
 }
 
-type Tab = "apps" | "connections" | "history" | "limits";
+type Tab = "apps" | "connections" | "history" | "limits" | "protection";
 const NO_RULES: RuleRow[] = [];
 type Open = { kind: "block" | "limit"; app: AppRow } | { kind: "panic" | "lock" } | null;
 const CONNECTIONS = 200;
@@ -94,6 +97,8 @@ function Connected({ device, hello, live, trail, paused }: {
   const [usage, setUsage] = useState<{ range: HistoryRange; data: RemoteUsage } | null>(null);
   const [loadError, setLoadError] = useState("");
   const failed = (e: { message: string }) => setLoadError(plain(e.message));
+  /** Tabs on which something can be changed. */
+  const changing = tab === "apps" || tab === "limits" || tab === "protection";
   const show = <T,>(set: (value: T) => void) => (value: T) => { set(value); setLoadError(""); };
 
   useTable({ name: `${id} status`, on: !paused, again: changes, load: () => remote.status(id), done: setTotals, failed });
@@ -102,7 +107,7 @@ function Connected({ device, hello, live, trail, paused }: {
   // An older Nettle has no lock and answers with an error.
   const canLock = device.kind === "pc" && hello.can_control && lock?.available === true;
   useTable({ name: `${id} lock`, on: !paused && device.kind === "pc" && hello.can_control, again: changes, load: () => remote.lockStatus(id), done: setLock, failed: () => setLock(null) });
-  useTable({ name: `${id} apps`, on: !paused && (tab === "apps" || tab === "limits"), again: changes, load: () => loadApps(id), done: show(setApps), failed });
+  useTable({ name: `${id} apps`, on: !paused && changing, again: changes, load: () => loadApps(id), done: show(setApps), failed });
   useTable({
     name: `${id} connections`, on: !paused && tab === "connections", again: 0,
     load: () => remote.connections(id, CONNECTIONS), done: show(setConnections), failed,
@@ -118,6 +123,10 @@ function Connected({ device, hello, live, trail, paused }: {
   const autoRules = useRules(id, api, !paused && (tab === "apps" || tab === "limits"), changes);
   const auto = autoRules.data?.rules ?? NO_RULES;
   const marks = useMemo(() => appMarks(auto, hello.os), [auto, hello.os]);
+  const protectionApi = remoteProtection(id);
+  const protection = useProtection(id, protectionApi, { ask: !paused && tab === "apps", all: !paused && tab === "protection" }, changes);
+  const asking = useMemo(() => askMarks(protection.ask.data, hello.os), [protection.ask.data, hello.os]);
+  const known = useMemo(() => (apps?.apps ?? []).filter(a => /[\\/]/.test(a.exe_path)).map(a => ({ path: a.exe_path, name: plain(a.name) || plain(a.exe_path) })), [apps]);
   const [shownRule, setShownRule] = useState<{ id: number; turn: number } | null>(null);
 
   useEffect(() => {
@@ -158,16 +167,16 @@ function Connected({ device, hello, live, trail, paused }: {
     <div className="rm-tools">
       <Choice<Tab> tabs label="What to show" value={tab} onChange={next => { setTab(next); setSearch(""); setLoadError(""); setShownRule(null); }} options={[
         { id: "apps", label: "Apps" }, { id: "connections", label: "Connections" }, { id: "history", label: "History" },
-        { id: "limits", label: "Limits & schedules" },
+        { id: "limits", label: "Limits & schedules" }, { id: "protection", label: "Protection" },
       ]} />
       {tab === "history"
         ? <Choice<HistoryRange> label="Period" value={range} onChange={setRange} options={([7, 30, 90] as const).map(days => ({ id: days, label: `${days} days` }))} />
-        : tab !== "limits" && <label className="rm-search"><Icon path="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" size={13} />
+        : tab !== "limits" && tab !== "protection" && <label className="rm-search"><Icon path="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" size={13} />
           <input type="search" aria-label={`Search ${tab}`} placeholder={tab === "apps" ? "Search apps…" : "Search connections…"} autoComplete="off" spellCheck={false}
             value={search} onChange={e => setSearch(e.target.value)} /></label>}
     </div>
-    {!canChange && (tab === "apps" || tab === "limits") && <p className="rm-strip"><b>View only.</b> {viewOnlyReason(device)}</p>}
-    {(tab === "apps" || tab === "limits") && lock?.locked && !lock.mine && <p className="rm-strip"><b>Locked.</b> {lock.owner ? `Only ${plain(lock.owner.name)} can change this computer.` : "Changes have to be allowed on that computer."}</p>}
+    {!canChange && changing && <p className="rm-strip"><b>View only.</b> {viewOnlyReason(device)}</p>}
+    {changing && lock?.locked && !lock.mine && <p className="rm-strip"><b>Locked.</b> {lock.owner ? `Only ${plain(lock.owner.name)} can change this computer.` : "Changes have to be allowed on that computer."}</p>}
     {tab === "apps" && apps?.limitsError && <p className="rm-strip" data-bad>Speed limits do not work on this computer now: {plain(apps.limitsError)}</p>}
     {loadError && <p className="rm-strip" data-bad role="status">Could not refresh. {loadError}</p>}
     <div role="status">
@@ -175,11 +184,19 @@ function Connected({ device, hello, live, trail, paused }: {
         <button type="button" aria-label="Close message" onClick={() => setNotice(null)}>✕</button></p>}
     </div>
     <div role="tabpanel" aria-label={tab} className="rm-panel">
-      {tab === "apps" && <AppsPanel iconsFrom={iconsFrom} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy} marks={marks}
+      {tab === "apps" && <AppsPanel iconsFrom={iconsFrom} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy} marks={marks} asking={asking} onAsk={() => { setTab("protection"); setSearch(""); }}
         onRule={rule => { setShownRule(old => ({ id: rule, turn: (old?.turn ?? 0) + 1 })); setTab("limits"); setSearch(""); }}
         onBlock={app => setOpen({ kind: "block", app })} onLimit={app => setOpen({ kind: "limit", app })} onUnblock={app => void unblock(app)} />}
       {tab === "connections" && <ConnectionsPanel rows={connections} search={search} />}
       {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={iconsFrom} />}
+      {tab === "protection" && (
+        <div className="rm-scroll">
+          <ProtectionView protection={protection} place={{
+            api: protectionApi, computer, os: hello.os, canChange, apps: known, server: device.kind === "server", knownOnly: device.kind === "pc" && hello.os === "linux",
+            icon: (name, path) => <AppMark name={name} path={path} from={iconsFrom} />,
+          }} />
+        </div>
+      )}
       {tab === "limits" && (
         <div className="rm-scroll">
           <RulesView rules={autoRules} show={shownRule} place={{
@@ -201,6 +218,7 @@ function Connected({ device, hello, live, trail, paused }: {
       <Confirm title={`Remove all blocks and limits on ${computer}?`} action="Remove all" onClose={() => setOpen(null)}
         onConfirm={() => remote.panic(id)} onDone={() => changed(`All blocks and limits on ${computer} are removed.`)}>
         Every app on that computer can use the network again, at full speed.{autoRules.data && " The whole computer limit and all automatic rules there are turned off too. Automatic rules stay in the list."}
+        {protection.ask.data && " Everything in Protection is turned off, and its settings are kept."}
       </Confirm>
     )}
   </>;

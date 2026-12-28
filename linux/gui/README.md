@@ -31,14 +31,26 @@ Members of the `nettle` group can see every user's traffic and block any app.
 ## Good to know
 
 - **Tray.** With a tray, closing the window keeps Nettle running, so alerts still arrive. Quit with the tray menu, or turn this off in the settings. Without a tray (GNOME without the AppIndicator extension) closing the window quits.
-- **Alerts** become desktop notifications while the app runs. Clicking one opens the alerts. If you turned on the user service `nettle-notify`, turn one of the two off, or each alert appears twice.
+- **Alerts** become desktop notifications while the app runs. Clicking one opens the alerts, or the question about a new program. If you turned on the user service `nettle-notify`, turn one of the two off, or each alert appears twice.
 - **Start with the desktop** writes `~/.config/autostart/nettle-monitor-gui.desktop` and starts hidden. Start Nettle again from the menu to see the window.
 - Settings of the app are in `~/.config/io.github.hasi98.Nettle/settings.json`. Settings of the service are in `/etc/nettle/config.json`.
 - `NETTLE_SOCKET` sets another socket path, as for the `nettle` command.
 
+## Protection
+
+**Firewall > Protection** has three switches. All are off until you turn them on.
+
+- **Ask before connecting.** A program that is new here cannot use the internet until you allow it. Programs that Nettle has already seen stay allowed.
+- **Blocked countries.** No program reaches addresses there, except those you choose. Needs the country data that the service downloads.
+- **VPN guard.** Without your VPN, nothing uses the internet. You choose the network interface of the VPN, for example `wg0` or `tun0`.
+
+A question comes as a desktop notification while the app runs. Click it to see the full path and where the program wants to go, then choose **Block** or **Allow** in the window. The notification itself has no such buttons, and nothing is allowed until you answer. Without notifications, questions wait on this page. In a terminal, use `nettle ask`.
+
+The SSH server is never blocked. Nettle does not know the publisher of a program on Linux, so look at the path.
+
 ## Lock
 
-With the lock on, everyone in the `nettle` group can still look at everything, but blocks, speed limits, automatic rules and settings of the service can only be changed with permission. Useful for a child's PC, or one that several people share.
+With the lock on, everyone in the `nettle` group can still look at everything, but blocks, speed limits, automatic rules, Protection and settings of the service can only be changed with permission. Useful for a child's PC, or one that several people share.
 
 - **Turn it on:** **Settings > Lock**, or from another PC: **Remote > the paired PC > Lock changes…**. Either way an administrator has to agree once, in the password window of the desktop.
 - **Open it for 10 minutes:** choose **Unlock** above the Firewall page, or just make a change. It takes the passcode, or an administrator.
@@ -49,7 +61,7 @@ The service checks all of this, not this app. It needs the service from the same
 
 ## Remote
 
-The **Remote** page shows other computers with Nettle and, if you are allowed to, blocks apps and sets speed limits and automatic rules there. There is no account and no server of ours in between.
+The **Remote** page shows other computers with Nettle and, if you are allowed to, blocks apps, sets speed limits and automatic rules, and changes Protection there. A server often has nobody at its screen: its questions wait on its **Protection** tab here, without a notification. There is no account and no server of ours in between.
 
 | Other computer | How |
 | --- | --- |
@@ -117,4 +129,4 @@ npm run tauri build -- --bundles deb       # src-tauri/target/release/bundle/deb
 | `remote_...` | The same commands and events as in the Windows app, listed in `src/remoteTypes.ts` |
 | `problem_report()` | Text without app names, paths or addresses |
 
-The event `nettle:locked` says that a change was refused because of the lock. The event `nettle:open` carries the name of the view to open.
+The event `nettle:locked` says that a change was refused because of the lock. The event `nettle:open` carries the name of the view to open, and `nettle:ask` the path of the new program whose notification was clicked, or null when it was about several.

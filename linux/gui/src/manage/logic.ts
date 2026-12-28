@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import type { AskMark } from "../protection/logic";
 import type { AppMark } from "../rules/logic";
 import type { AppRow, Limit, Live, LogEntry, Plan, Rule } from "../types";
 
@@ -9,17 +10,22 @@ export interface FirewallApp {
   blocked: Direction[]; limit: Limit | null;
   /** An automatic rule that blocks or slows it now. */
   mark?: AppMark;
+  /** It waits for an answer, or got a no, so it cannot connect. */
+  ask?: AskMark;
 }
 
 const active = (rule: Rule) => rule.enabled && rule.action === "block";
 
 /** One row per program file, also for blocked or limited programs without traffic. */
-export function mergeApps(apps: AppRow[], live: Live | null, rules: Rule[], limits: Limit[], marks: ReadonlyMap<string, AppMark> = new Map()): FirewallApp[] {
+export function mergeApps(
+  apps: AppRow[], live: Live | null, rules: Rule[], limits: Limit[],
+  marks: ReadonlyMap<string, AppMark> = new Map(), asking: ReadonlyMap<string, AskMark> = new Map(),
+): FirewallApp[] {
   const rows = new Map<string, FirewallApp>();
   const row = (exe_path: string, name: string) => {
     let found = rows.get(exe_path);
     if (!found) {
-      found = { name, exe_path, today: 0, down_bps: 0, up_bps: 0, blocked: [], limit: null, mark: marks.get(exe_path) };
+      found = { name, exe_path, today: 0, down_bps: 0, up_bps: 0, blocked: [], limit: null, mark: marks.get(exe_path), ask: asking.get(exe_path) };
       rows.set(exe_path, found);
     }
     return found;
@@ -44,7 +50,7 @@ export function groupApps(apps: FirewallApp[]): AppGroup[] {
   ];
   const [managed, active, idle, unidentified] = groups;
   for (const app of apps) {
-    const group = isUnidentified(app.exe_path) ? unidentified : app.blocked.length || app.limit || app.mark ? managed : app.down_bps + app.up_bps > 0 ? active : idle;
+    const group = isUnidentified(app.exe_path) ? unidentified : app.blocked.length || app.limit || app.mark || app.ask ? managed : app.down_bps + app.up_bps > 0 ? active : idle;
     group.apps.push(app);
   }
   managed.apps.sort((a, b) => a.name.localeCompare(b.name) || a.exe_path.localeCompare(b.exe_path));

@@ -13,6 +13,7 @@
 //   ?preview&lockme    another PC asks to manage this one after 2 seconds
 //   ?preview&firewall  a firewall is on, on this PC
 //   ?preview&rules=…   see ../rules/sample.ts
+//   ?preview&protect=… see ../protection/sample.ts, also for &askme
 //   ?preview&old       the other computers have no `recent`
 //   ?preview&asking    another PC asks for access after 2 seconds, on any tab
 // The code 1234 5678 is right. A server address that contains an error code, such as
@@ -21,6 +22,7 @@
 import type {
   HostStatus, LockStatus, RemoteAccess, RemoteConnection, RemoteDevice, RemoteErrorCode, RemoteHello, RemoteLimit, RemoteLockStatus, RemoteRule, RemoteState, ServerInput,
 } from "../remoteTypes";
+import { sampleProtection, type SampleProtection } from "../protection/sample";
 import { sampleRules, type SampleRules } from "../rules/sample";
 
 type Args = Record<string, unknown>;
@@ -65,7 +67,7 @@ const linux: Computer = {
   ],
 };
 const desktop: Computer = {
-  hello: { version: "0.3.0", os: "linux", name: "loft-linux", can_control: true },
+  hello: { version: "0.4.0", os: "linux", name: "loft-linux", can_control: true },
   apps: [
     { name: "firefox", path: "/usr/lib/firefox/firefox", down: 860 * KB, up: 42 * KB, today: 2.9 * GB },
     { name: "steam", path: "/home/sam/.local/share/Steam/ubuntu12_32/steam", down: 3.4 * MB, up: 70 * KB, today: 14.8 * GB },
@@ -125,6 +127,7 @@ function setHost(change: Partial<HostStatus>): HostStatus {
 const askSoon = (ms: number) => { request = setTimeout(() => setHost({ pairing: null, request: { id: `r${now()}`, name: "KITCHEN-LAPTOP" } }), ms); };
 if (options.has("asking")) askSoon(2000);
 
+if (options.has("askme")) setTimeout(() => emit("nettle:ask", null), 1200);
 if (options.has("lockme")) setTimeout(() => setHost({ lock_request: { id: "tablet", name: "GARDEN-LAPTOP" } }), 2000);
 
 const OPEN: LockStatus = { available: true, locked: false, open_until: null, owner: null, has_passcode: false, wait_until: null, admin_account: options.has("admin") };
@@ -145,7 +148,8 @@ function checkPasscode(tried: unknown) {
   throw "Wrong passcode. Wait 1 minute before the next try.";
 }
 
-const FIREWALL_CHANGES = ["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete"];
+const FIREWALL_CHANGES = ["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete",
+  "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set"];
 const CHANGES = [...FIREWALL_CHANGES, "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"];
 
 /** Like the service and the window: refuses the change and asks for permission. */
@@ -201,6 +205,12 @@ function rulesOf(id: string, { apps }: Computer): SampleRules {
   computerRules.set(id, found);
   return found;
 }
+const computerProtection = new Map<string, SampleProtection>();
+function protectionOf(id: string, { apps, hello }: Computer): SampleProtection {
+  const found = computerProtection.get(id) ?? sampleProtection(apps, hello.os);
+  computerProtection.set(id, found);
+  return found;
+}
 
 function answerRequest(id: string, ask: Args): unknown {
   const computer = computers.get(id);
@@ -209,7 +219,7 @@ function answerRequest(id: string, ask: Args): unknown {
   const app = apps.find(a => a.path === ask.app) ?? { name: String(ask.app).split(/[/\\]/).pop()!, path: String(ask.app) };
   const isBlocked = (path: string) => computer.rules.some(r => r.exe_path === path);
   if (FIREWALL_CHANGES.includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
-  const ruled = rulesOf(id, computer).answer(ask.cmd as string, ask, false);
+  const ruled = rulesOf(id, computer).answer(ask.cmd as string, ask, false) ?? protectionOf(id, computer).answer(ask.cmd as string, ask, false);
   if (ruled !== undefined) return ruled;
   switch (ask.cmd) {
     case "recent":
@@ -282,7 +292,7 @@ function answerRequest(id: string, ask: Args): unknown {
       }
       return {};
     }
-    case "panic": computer.rules = []; computer.limits = []; rulesOf(id, computer).off(); return {};
+    case "panic": computer.rules = []; computer.limits = []; rulesOf(id, computer).off(); protectionOf(id, computer).off(); return {};
     default: return fail("other", `Unknown request ${String(ask.cmd)}`);
   }
 }

@@ -152,6 +152,7 @@ export interface RemoteLockStatus extends LockStatus {
 //   "nettle:remote-host"   HostStatus
 //   "nettle:lock-changed"  nothing
 //   "nettle:locked"        "main"   a change was refused; the window asks for permission
+//   "nettle:ask"           string | null   a notification about a new program was clicked: its path, or null for several
 
 export interface RemoteStatusInfo {
   version: string;

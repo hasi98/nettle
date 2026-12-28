@@ -16,7 +16,7 @@ export interface Opening {
   app?: string;
   action?: "block" | "limit";
   /** Firewall: the tab to start with. */
-  tab?: "limits";
+  tab?: "limits" | "protection";
   /** Alerts: the alert to open. */
   alert?: number;
   /** Settings: the section to start with. */
