@@ -11,10 +11,13 @@ import { AppIcon } from "./AppIcon";
 import { BlockConfirmModal, type BlockDirectionChoice } from "./BlockConfirmModal";
 import type { RelatedAppExe } from "./BlockConfirmModal";
 import { FirewallPresetsView } from "./FirewallPresetsView";
-import { localRules } from "../remoteApi";
+import { localProtection, localRules } from "../remoteApi";
 import { appMarks, pathKey, stillBlocked, type RuleRow } from "./rules/logic";
 import { RulesView } from "./rules/RulesView";
 import { useRules } from "./rules/useRules";
+import { askMarks } from "./protection/logic";
+import { ProtectionView } from "./protection/ProtectionView";
+import { useProtection } from "./protection/useProtection";
 
 interface CloseConnectionsReport {
   matched_pids: number;
@@ -48,7 +51,7 @@ interface SpeedLimitStatus {
   error: string | null;
 }
 
-type SubTab = "apps" | "rules" | "presets" | "limits";
+type SubTab = "apps" | "rules" | "presets" | "limits" | "protection";
 const NO_RULES: RuleRow[] = [];
 type FilterChip = "all" | "active" | "blocked";
 type SortKey = "name" | "down" | "up" | "today";
@@ -60,6 +63,8 @@ export function FirewallAppsView({
   logs,
   onSelectApp,
   onRefresh,
+  showProtection,
+  notifications,
 }: {
   apps: AppSummary[];
   fwStatus: FirewallStatus | null;
@@ -67,9 +72,13 @@ export function FirewallAppsView({
   logs: FwLogRow[];
   onSelectApp: (app: AppSummary) => void;
   onRefresh: () => void;
+  /** More than 0 opens the Protection page, each time it changes. */
+  showProtection: number;
+  notifications: boolean;
 }) {
   const windowVisible = useWindowVisibility();
-  const [subTab, setSubTab] = useState<SubTab>("apps");
+  const [subTab, setSubTab] = useState<SubTab>(showProtection ? "protection" : "apps");
+  useEffect(() => { if (showProtection) setSubTab("protection"); }, [showProtection]);
   const [filter, setFilter] = useState<FilterChip>("all");
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("down");
@@ -142,6 +151,9 @@ export function FirewallAppsView({
     setShownRule(null);
     setSubTab(tab);
   };
+  const protection = useProtection("this pc", localProtection, { ask: windowVisible && subTab === "apps", all: windowVisible && subTab === "protection" }, `${subTab} ${limitsRevision}`);
+  const asking = useMemo(() => askMarks(protection.ask.data, "windows"), [protection.ask.data]);
+  const known = useMemo(() => apps.filter((a) => !isUnidentifiedPath(a.exe_path)).map((a) => ({ path: a.exe_path, name: a.name })), [apps]);
   const pickable = useMemo(
     () => apps.filter((a) => !getBlockRefusal(a.exe_path)).map((a) => ({ path: a.exe_path, name: a.name, id: a.app_id > 0 ? a.app_id : undefined })),
     [apps],
@@ -420,6 +432,7 @@ export function FirewallAppsView({
       await invoke("panic_firewall");
       setConfirmPanic(false);
       autoRules.reload();
+      protection.ask.reload();
       onRefresh();
     } catch (e) {
       setError(String(e));
@@ -507,6 +520,13 @@ export function FirewallAppsView({
 
   const renderMark = (app: AppSummary) => {
     const mark = markOf(app);
+    const ask = asking.get(pathKey(app.exe_path, "windows"));
+    if (ask) return (
+      <button type="button" className="ar-mark" data-blocked title="Show in Protection"
+        onClick={(e) => { e.stopPropagation(); openTab("protection"); }}>
+        {ask.text}
+      </button>
+    );
     return mark && (
       <button type="button" className="ar-mark" data-blocked={mark.blocked || undefined} title="Show the rule"
         onClick={(e) => { e.stopPropagation(); showRule(mark.rule); }}>
@@ -614,6 +634,18 @@ export function FirewallAppsView({
               }
             >
               Limits &amp; schedules
+            </button>
+            <button
+              type="button"
+              onClick={() => openTab("protection")}
+              className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+              style={
+                subTab === "protection"
+                  ? { backgroundColor: "var(--accent)", color: "var(--on-accent)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Protection
             </button>
           </div>
 
@@ -813,6 +845,11 @@ export function FirewallAppsView({
         ) : subTab === "limits" ? (
           <RulesView rules={autoRules} show={shownRule} place={{
             api: localRules, computer: null, os: "windows", canChange: true, apps: pickable,
+            icon: (name, path) => <AppIcon exePath={path} name={name} size={22} />,
+          }} />
+        ) : subTab === "protection" ? (
+          <ProtectionView protection={protection} place={{
+            api: localProtection, computer: null, os: "windows", canChange: true, apps: known, quiet: !notifications,
             icon: (name, path) => <AppIcon exePath={path} name={name} size={22} />,
           }} />
         ) : subTab === "apps" ? (
@@ -1221,8 +1258,8 @@ export function FirewallAppsView({
             <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
               This deletes every rule in the Windows Firewall &quot;Nettle&quot; group and clears
               Nettle&apos;s rule list. Speed limits, the whole computer limit and all automatic rules
-              are turned off too. Automatic rules stay in the list. Windows rules outside Nettle
-              remain untouched.
+              are turned off too, and so is everything in Protection. Automatic rules and the settings
+              of Protection are kept. Windows rules outside Nettle remain untouched.
             </p>
             <div className="flex items-center justify-end gap-2">
               <button

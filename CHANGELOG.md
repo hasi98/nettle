@@ -2,6 +2,19 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.4.0] - Unreleased
+
+### Added
+- **Protection**, a new tab on the Firewall page, with three features. All are off until you turn them on. See [the guide](Docs/protection.md).
+  - **Ask before connecting:** a program that is new on this PC cannot use the internet until you allow it. Nettle asks in a small window.
+  - **Blocked countries:** block all connections to and from the countries you choose, or allow only some countries. Programs can be excepted.
+  - **VPN guard:** the internet is only used through your VPN. When the VPN drops, the internet is blocked.
+- The same page for other computers in **Remote**, when they run Nettle 1.4 or Nettle for Linux 0.4.
+- The Apps list shows when an app waits for your answer or is blocked in Protection.
+
+### Changed
+- **Clear all rules** and `nettle-service.exe panic` also turn off everything in Protection. The settings are kept.
+
 ## [1.3.0] - Unreleased
 
 ### Added

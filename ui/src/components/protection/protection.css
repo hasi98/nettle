@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Protection, on the Firewall page and in Remote, and the window that asks. Cards, rows and buttons come from rules.css and remote.css. */
+.pt .ar-card {align-content:start}
+.pt .ar-card h3 {font-weight:600}
+.pt p b {color:var(--text-primary);font-weight:600}
+.pt .pt-good {color:var(--accent-text)}
+.pt-pair {display:grid;gap:14px}
+.pt-row {display:flex;align-items:center;justify-content:space-between;gap:8px 14px}
+.pt-row > p {min-width:0;overflow-wrap:anywhere}
+.pt-names {color:var(--text-primary)}
+.pt-lines,.pt-lines > span {display:block}
+.pt-lines > span + span {margin-top:8px}
+
+.pt-ask {display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:start;gap:6px 12px;padding:10px 14px}
+.pt-ask + .pt-ask {border-top:1px solid var(--line)}
+.pt-answer {display:grid;justify-items:end;gap:7px}
+.pt-answer .rm-btn {min-width:62px}
+.pt-check {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px;cursor:pointer}
+.pt-check input {accent-color:var(--accent)}
+:is(.pt,.pt-popup) .pt-unknown {color:var(--status-warn)}
+.pt-answers summary {width:fit-content;color:var(--accent-text);cursor:pointer}
+.pt-answers[open] summary {margin-bottom:9px}
+.pt-answers .rm-search {margin-bottom:9px}
+.pt-scroll {max-height:min(380px,50vh);overflow:auto}
+
+.pt-chips {display:flex;flex-wrap:wrap;gap:6px}
+.pt-chip {display:flex;align-items:center;gap:6px;min-height:25px;padding:1px 9px;border:1px solid var(--edge);border-radius:20px}
+.pt-chip button {margin-right:-4px;padding:0 4px;border-radius:6px;color:var(--muted);cursor:pointer}
+.pt-chip button:hover {color:var(--status-err)}
+.pt-label {align-self:center;color:var(--muted)}
+.pt-today {display:grid;gap:5px}
+.pt-today ul {max-height:190px}
+.pt-today li {display:grid;grid-template-columns:18px minmax(90px,auto) minmax(0,1fr);align-items:baseline;gap:8px;padding:3px 0}
+.pt-today li small {overflow-wrap:anywhere}
+.pt-adapter {max-width:420px}
+.pt-adapter select {width:100%}
+.pt-facts {display:grid;gap:6px}
+.pt-facts > div {display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px}
+.pt-facts dt {color:var(--muted)}
+
+@container (min-width:1180px) {
+  .pt-pair {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+
+/* Dialogs */
+.pt-picker {min-height:min(330px,50vh)}
+.pt-countries .rm-search {width:200px;height:30px}
+.pt-list {display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));align-content:start;height:min(330px,46vh);overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--glass-subtle-bg)}
+.pt-list label {display:flex;align-items:center;gap:8px;padding:6px 9px;cursor:pointer}
+.pt-list label:hover {background:var(--wash)}
+.pt-list input {flex:none;accent-color:var(--accent)}
+.pt-below {display:grid;gap:8px;min-height:34px}
+.rm-dialog p.pt-warning {padding:9px 11px;border-radius:8px;background:color-mix(in srgb,var(--status-warn) 12%,transparent);color:var(--text-primary)}
+.pt-countries .rm-actions {align-items:center}
+
+/* The window that asks about a new program */
+.pt-popup {display:flex;flex-direction:column;gap:7px;width:100vw;height:100vh;padding:12px 14px;border:1px solid var(--glass-border);border-radius:12px;background:var(--chart-surface);color:var(--text-primary);
+  --muted:var(--text-secondary);--line:var(--glass-border);--edge:color-mix(in srgb,var(--text-secondary) 38%,transparent);--wash:color-mix(in srgb,var(--accent) 12%,transparent);font-size:12px;line-height:1.4}
+.pt-popup header {display:flex;align-items:flex-start;gap:10px}
+.pt-popup h1 {display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-size:13px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
+.pt-popup .pt-title {flex:1;min-width:0}
+.pt-popup small {color:var(--muted);font-size:11px}
+.pt-popup .rm-path {flex:0 1 auto;min-height:34px;max-height:66px;padding:5px 8px;overflow:auto;border-radius:7px;background:var(--glass-subtle-bg)}
+.pt-popup p {overflow-wrap:anywhere}
+.pt-popup > p:only-child {margin:auto 0;text-align:center}
+.pt-popup .pt-target {display:-webkit-box;flex:none;overflow:hidden;-webkit-line-clamp:4;-webkit-box-orient:vertical;color:var(--muted)}
+.pt-popup footer {display:flex;align-items:center;gap:8px;margin-top:auto}
+.pt-popup footer > :first-child {margin-right:auto}
+.pt-popup .rm-btn {height:30px;min-width:74px}
+.pt-popup [aria-disabled=true] {opacity:.55}
+.pt-popup :focus-visible,.pt-popup [data-default]:focus {outline:2px solid var(--accent-text);outline-offset:1px}
+.pt-close {flex:none;width:22px;height:22px;border-radius:6px;color:var(--muted);cursor:pointer}
+.pt-close:hover {background:var(--glass-hover)}

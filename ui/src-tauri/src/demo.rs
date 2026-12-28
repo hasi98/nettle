@@ -716,6 +716,62 @@ pub fn demo_set_preset(id: &str, enabled: bool) {
     }
 }
 
+fn demo_protection_store() -> std::sync::MutexGuard<'static, serde_json::Value> {
+    static STORE: OnceLock<Mutex<serde_json::Value>> = OnceLock::new();
+    let store = STORE.get_or_init(|| {
+        let now = now_secs();
+        let vpn = r"C:\Program Files\Example VPN\vpn.exe";
+        Mutex::new(serde_json::json!({
+            "countries": { "enabled": true, "codes": ["CN", "KP", "RU"], "except_apps": [], "available": true, "error": null, "data_date": now - 864_000, "ranges": 9120,
+                "blocked_today": [{ "code": "RU", "count": 214, "last_app": "firefox.exe", "last_time": now - 400 }] },
+            "ask": { "mode": "ask", "available": true, "error": null,
+                "waiting": [{ "id": 1, "path": r"C:\Program Files\Example Notes\notes.exe", "name": "Example Notes", "publisher": "Example Software Ltd", "remote_ip": "203.0.113.9",
+                    "host": "sync.notes.example.com", "country": "DE", "port": 443, "protocol": "tcp", "first": now - 90, "last": now - 20, "tries": 3 }],
+                "answers": demo_apps().iter().map(|a| serde_json::json!({
+                    "path": a.exe_path, "name": a.name, "allow": true, "until_restart": false, "time": now - 90_000, "known_before": true,
+                })).collect::<Vec<_>>() },
+            "vpn-guard": { "enabled": false, "adapter": "{demo}", "adapter_name": "Example VPN", "programs": [vpn], "allow_lan": true, "available": true, "error": null,
+                "adapter_up": true, "blocking": false, "adapters": [
+                    { "id": "{demo}", "name": "Example VPN", "up": true, "likely_vpn": true, "program": vpn },
+                    { "id": "{lan}", "name": "Ethernet", "up": true, "likely_vpn": false, "program": null },
+                ] },
+        }))
+    });
+    store.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn demo_protection(part: &str) -> serde_json::Value {
+    demo_protection_store()[part].clone()
+}
+
+pub fn demo_set_protection(part: &str, body: serde_json::Value) -> serde_json::Value {
+    let state = &mut demo_protection_store()[part];
+    for (key, value) in body.as_object().into_iter().flatten() {
+        state[key] = value.clone();
+    }
+    state.clone()
+}
+
+pub fn demo_ask_action(action: &str, body: serde_json::Value) -> serde_json::Value {
+    let ask = &mut demo_protection_store()["ask"];
+    let mut found = None;
+    for list in ["waiting", "answers"] {
+        if let Some(rows) = ask[list].as_array_mut() {
+            rows.retain(|row| {
+                let is_it = row["path"] == body["path"];
+                if is_it { found.get_or_insert(row["name"].clone()); }
+                !is_it
+            });
+        }
+    }
+    if let (Some(name), "answer", Some(answers)) = (found, action, ask["answers"].as_array_mut()) {
+        answers.insert(0, serde_json::json!({
+            "path": body["path"], "name": name, "allow": body["allow"], "until_restart": body["for"] == "restart", "time": now_secs(), "known_before": false,
+        }));
+    }
+    ask.clone()
+}
+
 pub fn demo_policy_check() -> serde_json::Value {
     serde_json::json!({
         "standard": "Microsoft Windows Defender Firewall with Advanced Security STIG, Version 2 Release 2",
@@ -749,5 +805,13 @@ mod tests {
         assert_eq!(usage.resolution, "1m");
         assert_eq!(usage.series.len(), 5);
         assert!(!usage.series[0].points.is_empty());
+    }
+
+    #[test]
+    fn demo_question_can_be_answered() {
+        let path = demo_protection("ask")["waiting"][0]["path"].clone();
+        let ask = demo_ask_action("answer", serde_json::json!({ "path": path, "allow": true, "for": "restart" }));
+        assert_eq!(ask["waiting"], serde_json::json!([]));
+        assert_eq!((&ask["answers"][0]["name"], &ask["answers"][0]["until_restart"]), (&"Example Notes".into(), &true.into()));
     }
 }

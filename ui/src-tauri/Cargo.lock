@@ -3371,7 +3371,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "dns-lookup",
  "ferrisetw",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-lock"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "ring",
  "serde",
@@ -3397,14 +3397,14 @@ dependencies = [
 
 [[package]]
 name = "nettle-rules"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "nettle-service"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "axum",
  "ctrlc",

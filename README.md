@@ -32,6 +32,7 @@
 | 📈 **See your traffic** | A live graph for each app, a world map, and the history by app, host and country |
 | 🚫 **Block apps** | Incoming, outgoing or both, for good or for a limited time |
 | 🐢 **Limit speed** | Separate download and upload limits for each app |
+| 🛡️ **Decide who may connect** | Ask about new programs, block countries, or use the internet only through your VPN |
 | 🔎 **Understand connections** | "Amazon server" and "Web (encrypted)" next to the bare address and port |
 | 🖥️ **Control other computers** | Your servers and PCs in one window, on Windows and Linux |
 | 🔒 **Lock it** | Others can look, but not change blocks, limits and settings |
@@ -118,6 +119,7 @@ It also shows traffic by service, container and user.
 | --- | :---: | :---: |
 | Desktop app: traffic, map, history, connections | ✅ | ✅ |
 | Block apps and limit speed | ✅ | ✅ |
+| Ask about new programs, block countries, VPN guard | ✅ | ✅ |
 | Alerts, data plan and devices | ✅ | ✅ |
 | Remote and lock | ✅ | ✅ |
 | Firewall presets and Windows Firewall check | ✅ | – |
@@ -155,7 +157,7 @@ Choose **Clear all rules** on the **Firewall** page. If the app does not open, r
 & "C:\Program Files\Nettle\nettle-service.exe" panic
 ```
 
-This removes all blocks and speed limits and turns automatic rules off, also if the service does not work.
+This removes all blocks and speed limits and turns automatic rules and everything in **Protection** off, also if the service does not work.
 
 On Linux, run `sudo nettle panic`. More help is in [Troubleshooting](Docs/troubleshooting.md).
 </details>
@@ -180,7 +182,7 @@ No. Nettle uses parts of Windows and Linux that macOS does not have.
 
 ## Guides
 
-[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/master/linux/README.md)
+[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Protection](Docs/protection.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/master/linux/README.md)
 
 ## Help and contribute
 

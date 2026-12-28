@@ -78,33 +78,36 @@ function ToastBadge({ kind, severity }: { kind: string; severity: string }) {
   );
 }
 
+/** Colours of a popup window, which has no settings of its own. */
+export function usePopupTheme(onSettings?: (settings: UiSettings) => void) {
+  useEffect(() => {
+    document.body.classList.add("nettle-tray-bg");
+    const apply = (s: UiSettings) => {
+      if (resolveIsDark(s.theme)) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", "light");
+      document.documentElement.setAttribute("data-accent", s.accent_color ?? "emerald");
+      document.documentElement.classList.toggle("reduce-transparency", s.reduce_transparency);
+      onSettings?.(s);
+    };
+    invoke<UiSettings>("get_ui_settings").then(apply).catch(() => {});
+    const unlisten = listen<UiSettings>("nettle:ui-settings-changed", ev => apply(ev.payload));
+    return () => { unlisten.then(fn => fn(), () => {}); };
+  }, []);
+}
+
 export function ToastPopupView() {
   const [payload, setPayload] = useState<ToastPayload | null>(null);
   const [hovered, setHovered] = useState(false);
   const [durationSecs, setDurationSecs] = useState(7);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  usePopupTheme(s => setDurationSecs(Math.max(2, Math.min(60, s.notification_duration_secs ?? 7))));
 
   useEffect(() => {
-    document.body.classList.add("nettle-tray-bg");
-    const applyTheme = (s: UiSettings) => {
-      const isDark = resolveIsDark(s.theme);
-      if (isDark) document.documentElement.removeAttribute("data-theme");
-      else document.documentElement.setAttribute("data-theme", "light");
-      document.documentElement.setAttribute("data-accent", s.accent_color ?? "emerald");
-      document.documentElement.classList.toggle("reduce-transparency", s.reduce_transparency);
-      setDurationSecs(Math.max(2, Math.min(60, s.notification_duration_secs ?? 7)));
-    };
-
-    invoke<UiSettings>("get_ui_settings").then(applyTheme).catch(() => {});
-    const unlistenSettings = listen<UiSettings>("nettle:ui-settings-changed", (ev) => {
-      applyTheme(ev.payload);
-    });
     const unlistenToast = listen<ToastPayload>("nettle:show-toast", (ev) => {
       setPayload(ev.payload);
     });
 
     return () => {
-      unlistenSettings.then((fn) => fn());
       unlistenToast.then((fn) => fn());
     };
   }, []);

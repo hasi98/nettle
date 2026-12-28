@@ -23,10 +23,11 @@ What Nettle sends, what it changes on your PC, how updates and uninstalling work
 - **Program files:** `C:\Program Files\Nettle\` with `Nettle.exe`, `nettle-service.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and the `windivert` folder.
 - **Windows service:** `Nettle`, which runs as `LocalSystem`, starts automatically (delayed) and restarts after a failure.
 - **Driver:** speed limits use the signed WinDivert driver from the `windivert` folder. Windows can keep a driver service entry after use.
-- **Data:** `%ProgramData%\Nettle\` with `nettle.db` (history and rules), `speed-limits.json`, `computer-limit.json`, `auto-rules.json`, `api.token`, `logs\` and `geo\`.
+- **Data:** `%ProgramData%\Nettle\` with `nettle.db` (history and rules), `speed-limits.json`, `computer-limit.json`, `auto-rules.json`, `countries.json`, `ask.json`, `vpn-guard.json`, `api.token`, `logs\` and `geo\`.
 - **Settings for each user:** `%APPDATA%\Nettle\` with `ui-settings.json` and `window.json`. The Remote tab adds `remote.json` (saved computers and pairings), `known_hosts` (servers you trusted) and `remote-icons\`. App icons are cached in `%LOCALAPPDATA%\Nettle\icon-cache`.
 - **Windows Firewall:** rules in the group `Nettle`, with names that start with `Nettle:`, or with `Nettle automatic:` for the blocks of automatic rules. The latter come and go with their rule. While remote control is in use, there is one more rule, `Nettle remote control`. It lets only Nettle receive UDP, only from your local subnet, and only on private and domain networks. Nettle never changes or deletes other rules.
-- **Registry:** `HKLM\SOFTWARE\Nettle`, which only administrators can change, with the lock. `nettle-service panic` leaves the value `ClearAll` there until the service has removed all blocks and limits.
+- **Windows Filtering Platform:** while a feature of [Protection](protection.md) is on, the service adds its own filters there. They are not rules of Windows Firewall, and they exist only while the service runs: Windows removes them when it stops, also after a crash. They cannot open what Windows Firewall or another product blocks.
+- **Registry:** `HKLM\SOFTWARE\Nettle`, which only administrators can change, with the lock. `nettle-service panic` leaves the value `ClearAll` there until the service has removed all blocks and limits and turned Protection off.
 - **Autostart (optional):** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Nettle` with `--hidden`, only if you turn it on in the installer or in Settings.
 
 ## The local API and its limits
@@ -34,10 +35,8 @@ What Nettle sends, what it changes on your PC, how updates and uninstalling work
 - The app talks to `nettle-service` at `127.0.0.1:47821`. The service creates a random 256-bit token in `%ProgramData%\Nettle\api.token`. Interactive users (`*S-1-5-4`) can read it, so that the app runs without administrator rights.
 - Requests with an `Origin` header or an unexpected `Host` header are rejected.
 - Any program that runs as the logged-in user can read the token, and with it your traffic data.
-- For firewall changes (`POST/PATCH/DELETE /v1/firewall/...`), speed limits and automatic rules, the service also finds the calling process with `GetExtendedTcpTable`. It accepts only the Nettle app in its own install folder, and at most 20 changes per minute. Firewall changes, and automatic rules that change, start or end, are recorded in `fw_log`. Debug builds also accept the path in `NETTLE_DEV_ALLOW_UI_PATH`; release builds ignore it.
+- For firewall changes (`POST/PATCH/DELETE /v1/firewall/...`), speed limits, automatic rules and Protection, the service also finds the calling process with `GetExtendedTcpTable`. It accepts only the Nettle app in its own install folder, and at most 20 changes per minute. Firewall changes, and automatic rules that change, start or end, are recorded in `fw_log`. Debug builds also accept the path in `NETTLE_DEV_ALLOW_UI_PATH`; release builds ignore it.
 - This check is a **speed bump, not a security boundary** against malware that runs as the same user.
-- A WFP lockdown mode is planned for a later release.
-
 
 ## Update
 

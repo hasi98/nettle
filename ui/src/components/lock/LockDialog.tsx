@@ -72,9 +72,11 @@ export function LockDialog({ task, lock, onClose }: { task: LockTask; lock: Lock
 }
 
 /** Opens by itself when the service refuses a change made in this window. */
-export function UnlockPrompt({ window }: { window: "main" | "settings" }) {
+export function UnlockPrompt({ window, turn = 0 }: { window: "main" | "settings"; turn?: number }) {
   const { lock } = useLock();
   const [open, setOpen] = useState(false);
   useEffect(() => lockApi.onRefused(target => { if (target === window) setOpen(true); }), [window]);
+  // Someone wants to unlock Nettle from another window.
+  useEffect(() => { if (turn) setOpen(true); }, [turn]);
   return open && lock?.locked ? <LockDialog task="open" lock={lock} onClose={() => setOpen(false)} /> : null;
 }

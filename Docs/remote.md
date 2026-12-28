@@ -1,6 +1,6 @@
 # See and control other computers
 
-The **Remote** tab shows other computers running Nettle: live speeds, apps, connections and history. If you are allowed to, you can also block apps, and set speed limits and schedules there.
+The **Remote** tab shows other computers running Nettle: live speeds, apps, connections and history. If you are allowed to, you can also block apps, set speed limits and schedules, and use [Protection](protection.md) there.
 
 There is no Nettle account and no Nettle server in between. Linux servers are reached through SSH. Desktop PCs, with Windows or Linux, talk to each other directly on the same network. Controlling a home PC over the internet is planned.
 
@@ -45,11 +45,14 @@ To stop the person at another desktop PC from undoing your changes, [lock it](lo
 | --- | --- | --- |
 | Speeds, apps, history | yes | yes |
 | Sites and addresses the apps contacted | yes | yes |
-| See speed limits and automatic rules | yes | yes |
-| Block and unblock apps, change speed limits and automatic rules | no | yes |
+| See speed limits, automatic rules and Protection | yes | yes |
+| Block and unblock apps, change speed limits, automatic rules and Protection | no | yes |
+| Answer questions about new programs | no | yes |
 | Files, screen, keyboard, other settings | no | no |
 
-**Limits & schedules** of another computer needs Nettle 1.3 or newer there, or the Linux version that came with it. Times in its rules are the local time of that computer.
+**Limits & schedules** of another computer needs Nettle 1.3 or newer there, or the Linux version that came with it. Times in its rules are the local time of that computer. **Protection** needs Nettle 1.4 or newer there, or Nettle for Linux 0.4.
+
+Be careful with **Allow only these countries** and the **VPN guard** on a computer you cannot walk to. They can cut off its internet. Nettle itself is never blocked, and neither is the SSH server on Linux, so you can turn them off again from here.
 
 Only allow people you trust: the list of contacted sites is private information.
 

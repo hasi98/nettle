@@ -8,6 +8,9 @@ import {
   readApps, readConnections, readIcon, readLimits, readLive, readLock, readRules, readStatus, readUsage,
 } from "./components/remote/read";
 import { readAutoRules, readComputerLimit, sameFolder, type AutoRule, type ComputerLimit } from "./components/rules/logic";
+import {
+  readAsk, readCountries, readVpnGuard, type Ask, type Countries, type GuardDraft, type VpnGuard,
+} from "./components/protection/logic";
 import type { PickableApp } from "./components/rules/RuleDialog";
 import type {
   FoundPc, HostKey, HostStatus, LockStatus, RemoteAccess, RemoteDevice, RemoteState, ServerInput,
@@ -132,3 +135,54 @@ export const remoteRules = (id: string, os: "linux" | "windows", apps: PickableA
   remove: rule => remote.deleteAutoRule(id, rule),
   related: async app => sameFolder(app, apps, os),
 });
+
+/** Ask before connecting, blocked countries and the VPN guard of one computer. */
+export interface ProtectionApi {
+  ask: () => Promise<Ask>;
+  setAsk: (on: boolean) => Promise<unknown>;
+  answer: (path: string, allow: boolean, untilRestart: boolean) => Promise<unknown>;
+  /** The program is asked about again. */
+  forget: (path: string) => Promise<unknown>;
+  countries: () => Promise<Countries>;
+  setCountries: (enabled: boolean, codes: string[], exceptApps: string[]) => Promise<unknown>;
+  guard: () => Promise<VpnGuard>;
+  setGuard: (enabled: boolean, draft: GuardDraft) => Promise<unknown>;
+}
+
+const duration = (untilRestart: boolean) => (untilRestart ? "restart" : "always");
+
+export const localProtection: ProtectionApi = {
+  ask: () => call<unknown>("get_ask").then(readAsk),
+  setAsk: on => call<unknown>("set_ask", { mode: on ? "ask" : "off" }),
+  answer: (path, allow, untilRestart) => call<unknown>("answer_ask", { path, allow, for: duration(untilRestart) }),
+  forget: path => call<unknown>("forget_ask", { path }),
+  countries: () => call<unknown>("get_countries").then(readCountries),
+  setCountries: (enabled, codes, exceptApps) => call<unknown>("set_countries", { enabled, codes, exceptApps }),
+  guard: () => call<unknown>("get_vpn_guard").then(readVpnGuard),
+  setGuard: (enabled, { adapter, programs, allow_lan }) => call<unknown>("set_vpn_guard", { enabled, adapter, programs, allowLan: allow_lan }),
+};
+
+export const remoteProtection = (id: string): ProtectionApi => ({
+  ask: () => ask(id, { cmd: "ask" }).then(readAsk),
+  setAsk: on => ask(id, { cmd: "ask_set", mode: on ? "ask" : "off" }),
+  answer: (path, allow, untilRestart) => ask(id, { cmd: "ask_answer", path, allow, for: duration(untilRestart) }),
+  forget: path => ask(id, { cmd: "ask_forget", path }),
+  countries: () => ask(id, { cmd: "countries" }).then(readCountries),
+  setCountries: (enabled, codes, except_apps) => ask(id, { cmd: "countries_set", enabled, codes, except_apps }),
+  guard: () => ask(id, { cmd: "vpn_guard" }).then(readVpnGuard),
+  setGuard: (enabled, draft) => ask(id, { cmd: "vpn_guard_set", enabled, ...draft }),
+});
+
+/** The window that asks about a new program. */
+export const askPopup = {
+  /** Paths of waiting programs that the user put off. */
+  later: () => call<string[]>("ask_popup_later"),
+  /** Closes the window. It comes back only for a program that is not in `later`. */
+  close: (later: string[]) => call<void>("ask_popup_close", { later }),
+  /** Opens Nettle at the questions, and asks to unlock it. */
+  openNettle: (unlock: boolean, later: string[]) => call<void>("ask_popup_open_nettle", { unlock, later }),
+  /** The page that the main window should open now. */
+  takePending: () => call<{ unlock: boolean } | null>("take_pending_protection"),
+  onOpen: (handler: () => void, ready: () => void) => on<unknown>("nettle:open-protection", handler, ready),
+  onChange: (handler: () => void) => on<unknown>("nettle:ask-changed", handler, () => {}),
+};

@@ -10,6 +10,7 @@ import {
   timeLeft, unitLabel, untilText, type AppRow, type AppSort, type SpeedUnit,
 } from "./logic";
 import { pathKey, type AppMark as RuleMark } from "../rules/logic";
+import type { AskMark } from "../protection/logic";
 import { AppMark, Choice, Dialog, useAction } from "./ui";
 
 export interface AppsData { apps: RemoteApp[]; rules: RemoteRule[]; limits: RemoteLimit[]; limitsError: string | null }
@@ -22,7 +23,7 @@ export function loadApps(id: string): Promise<AppsData> {
     .then(([apps, rules, { limits, error }]) => ({ apps, rules, limits, limitsError: error }));
 }
 
-export function AppsPanel({ iconsFrom, data, live, os, canChange, search, busy, marks, onRule, onBlock, onUnblock, onLimit }: {
+export function AppsPanel({ iconsFrom, data, live, os, canChange, search, busy, marks, onRule, asking, onAsk, onBlock, onUnblock, onLimit }: {
   /** The PC to ask for icons, or null. */
   iconsFrom: string | null;
   data: AppsData | null;
@@ -34,6 +35,9 @@ export function AppsPanel({ iconsFrom, data, live, os, canChange, search, busy, 
   /** Apps that an automatic rule blocks or slows now. */
   marks: Map<string, RuleMark>;
   onRule: (id: number) => void;
+  /** Apps that wait for an answer, or got a no. */
+  asking: Map<string, AskMark>;
+  onAsk: () => void;
   onBlock: (app: AppRow) => void;
   onUnblock: (app: AppRow) => void;
   onLimit: (app: AppRow) => void;
@@ -79,18 +83,20 @@ export function AppsPanel({ iconsFrom, data, live, os, canChange, search, busy, 
             const refusal = changeRefusal(app.path, os);
             const path = plain(app.path);
             const mark = marks.get(pathKey(app.path, os));
+            const ask = asking.get(pathKey(app.path, os));
             return (
               <tr key={app.path}>
                 <td>
                   <div className="rm-app"><AppMark name={app.name} path={app.path} from={iconsFrom} />
                     <span className="rm-names"><strong title={app.name}>{app.name}</strong>{path !== app.name && <small title={path}>{path}</small>}
-                      {mark && <button type="button" className="ar-mark" data-blocked={mark.blocked || undefined} title="Show the rule" onClick={() => onRule(mark.rule)}>{mark.text}</button>}</span>
+                      {ask ? <button type="button" className="ar-mark" data-blocked title="Show in Protection" onClick={onAsk}>{ask.text}</button>
+                        : mark && <button type="button" className="ar-mark" data-blocked={mark.blocked || undefined} title="Show the rule" onClick={() => onRule(mark.rule)}>{mark.text}</button>}</span>
                   </div>
                 </td>
                 <td>{formatRate(app.down)}</td>
                 <td>{formatRate(app.up)}</td>
                 <td title={`↓ ${formatBytes(app.todayDown)}   ↑ ${formatBytes(app.todayUp)}`}>{formatBytes(app.todayDown + app.todayUp)}</td>
-                <td><Access app={app} byRule={!!mark?.blocked} refusal={refusal} canChange={canChange} busy={busy} now={now} onBlock={onBlock} onUnblock={onUnblock} /></td>
+                <td><Access app={app} byRule={!!mark?.blocked || !!ask} refusal={refusal} canChange={canChange} busy={busy} now={now} onBlock={onBlock} onUnblock={onUnblock} /></td>
                 <td>
                   {canChange && (!refusal || app.limit) ? (
                     <button type="button" className="rm-btn rm-limit" disabled={busy} aria-label={`Speed limit for ${app.name}`} onClick={() => onLimit(app)}>

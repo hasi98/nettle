@@ -24,6 +24,7 @@ import { reportOpening } from "./utils/openingTiming";
 import { initialTheme, resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
 import { preview } from "./utils/ask";
+import { askPopup } from "./remoteApi";
 import { sampleApps } from "./sampleTraffic";
 import { TopBar, type NavTab } from "./components/TopBar";
 import { InstalledServiceNotice } from "./components/InstalledServiceNotice";
@@ -41,6 +42,7 @@ const LockRequest = lazy(() => import("./components/lock/LockRequest").then(m =>
 const UnlockPrompt = lazy(() => import("./components/lock/LockDialog").then(m => ({ default: m.UnlockPrompt })));
 import type { SettingsSection } from "./components/SettingsModal";
 const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
+const AskPopup = lazy(() => import("./components/protection/AskPopup").then(m => ({ default: m.AskPopup })));
 const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
 
 
@@ -52,6 +54,9 @@ function AppContent() {
   const viewParam = new URLSearchParams(window.location.search).get("view");
   if (viewParam === "toast") {
     return <Suspense fallback={null}><ToastPopupView /></Suspense>;
+  }
+  if (viewParam === "ask") {
+    return <Suspense fallback={null}><AskPopup /></Suspense>;
   }
 
   return <MainApp />;
@@ -119,6 +124,9 @@ function MainApp() {
   const [alertsResp, setAlertsResp] = useState<AlertsResponse | null>(null);
   const [awaySummary, setAwaySummary] = useState<AwaySummary | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<number | null>(null);
+  /** Counts how often the Protection page, and the unlock window, were asked for. */
+  const [protectionTurn, setProtectionTurn] = useState(0);
+  const [unlockTurn, setUnlockTurn] = useState(0);
   const [showAutostartPrompt, setShowAutostartPrompt] = useState(false);
   const [fwStatus, setFwStatus] = useState<FirewallStatus | null>(null);
   const [fwRules, setFwRules] = useState<FwRuleRow[]>([]);
@@ -162,6 +170,19 @@ function MainApp() {
         setAvailableUpdate(e.payload.update_available ? e.payload : null)),
     ];
     return () => { for (const pending of listeners) void pending.then(fn => fn()); };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    // The window that asks about a new program can open this one, which then finds here what to show.
+    const take = () => void askPopup.takePending().then(pending => {
+      if (!pending) return;
+      setActiveTab("protect");
+      setSelectedApp(null);
+      setProtectionTurn(n => n + 1);
+      if (pending.unlock) setUnlockTurn(n => n + 1);
+    }, () => {});
+    return askPopup.onOpen(take, take);
   }, []);
 
   const refreshFirewall = useCallback(async () => {
@@ -349,6 +370,7 @@ function MainApp() {
           onSelectTab={(tab) => {
             setActiveTab(tab);
             setSelectedApp(null);
+            setProtectionTurn(0);
           }}
           onOpenSettings={() => {
             openSettings("general");
@@ -530,6 +552,8 @@ function MainApp() {
                 logs={fwLogs}
                 onSelectApp={setSelectedApp}
                 onRefresh={refreshFirewall}
+                showProtection={protectionTurn}
+                notifications={settings.desktop_notifications_enabled}
               />
             ))}
 
@@ -562,7 +586,7 @@ function MainApp() {
         </main>
       </div>
 
-      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /><LockRequest /><UnlockPrompt window="main" /></Suspense>}
+      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /><LockRequest /><UnlockPrompt window="main" turn={unlockTurn} /></Suspense>}
       {settingsOpen && <Suspense fallback={null}><SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}

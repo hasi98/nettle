@@ -41,6 +41,9 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"limits"}` | `limits: [{app, exe_path, download_bps, upload_bps}], error` | |
 | `{"cmd":"computer_limit"}` | `download_bps, upload_bps, active_download_bps, active_upload_bps, source, available, error` | |
 | `{"cmd":"auto_rules"}` | `rules: [RULE], error` | |
+| `{"cmd":"countries"}` | `COUNTRIES` | |
+| `{"cmd":"ask"}` | `ASK` | |
+| `{"cmd":"vpn_guard"}` | `VPN_GUARD` | |
 | `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Desktop PCs only | |
 | `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. `available` is false if that PC cannot be locked, for example with the portable app. An older Nettle answers with an error | |
 | `{"cmd":"lock_challenge"}` | `service, nonce, key, signature` | |
@@ -52,9 +55,14 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"computer_limit_set","down":N,"up":N}` | as `computer_limit` | yes |
 | `{"cmd":"auto_rule_save","rule":RULE}` | the saved `RULE` | yes |
 | `{"cmd":"auto_rule_delete","id":3}` | `{}` | yes |
+| `{"cmd":"countries_set","enabled":true,"codes":["CN"],"except_apps":[PATH]}` | `COUNTRIES` | yes |
+| `{"cmd":"ask_set","mode":"ask"}` | `ASK` | yes |
+| `{"cmd":"ask_answer","path":PATH,"allow":true,"for":"always"}` | `ASK` | yes |
+| `{"cmd":"ask_forget","path":PATH}` | `ASK` | yes |
+| `{"cmd":"vpn_guard_set","enabled":true,"adapter":ID,"programs":[PATH],"allow_lan":true}` | `VPN_GUARD` | yes |
 | `{"cmd":"panic"}` | `blocks, limits` | yes |
 
-`limit` changes only the directions given. `off` removes both. `panic` also turns off the limit of the whole computer and all automatic rules, which stay saved. Answers can contain extra fields, which clients ignore.
+`limit` changes only the directions given. `off` removes both. `panic` also turns off the limit of the whole computer and all automatic rules, which stay saved. From Nettle 1.4 the same goes for the three features of Protection. Answers can contain extra fields, which clients ignore.
 
 ## Limits and schedules
 
@@ -78,6 +86,41 @@ A `RULE` to save:
 - `then` can also be `{"kind":"limit","down":N,"up":N}`, where one of the two may be `null`.
 
 Rules in answers also have `app_names, active, next_change, used_bytes, period_start, period_end, error`.
+
+## Protection
+
+From Nettle 1.4 for Windows and Nettle for Linux 0.4. An older Nettle answers these requests with an error that starts with `Unknown request.`
+
+`COUNTRIES`:
+
+```json
+{"enabled":true,"codes":["CN","RU"],"except_apps":["C:\\a\\b.exe"],"available":true,"error":null,
+ "data_date":1766600000,"ranges":9120,"blocked_today":[{"code":"CN","count":14,"last_app":"b.exe","last_time":1766600000}]}
+```
+
+`ASK`:
+
+```json
+{"mode":"ask","available":true,"error":null,
+ "waiting":[{"id":7,"path":"C:\\x\\new.exe","name":"New App","publisher":"Example Ltd","remote_ip":"203.0.113.9",
+             "host":"example.com","country":"DE","port":443,"protocol":"tcp","first":1766600000,"last":1766600005,"tries":3}],
+ "answers":[{"path":"C:\\x\\old.exe","name":"Old","allow":true,"until_restart":false,"time":1766600000,"known_before":false}]}
+```
+
+`VPN_GUARD`:
+
+```json
+{"enabled":false,"adapter":"{guid}","adapter_name":"WireGuard","programs":["C:\\x\\vpn.exe"],"allow_lan":true,
+ "available":true,"error":null,"adapter_up":true,"blocking":false,
+ "adapters":[{"id":"{guid}","name":"WireGuard","up":true,"likely_vpn":true,"program":null}]}
+```
+
+- `codes` are the blocked countries, as two letters, at most 250. "Allow only these countries" is sent as all the others. `except_apps` and `programs` hold at most 64 full paths each.
+- `mode` is `ask` or `off`. `for` is `always` or `restart`, which means until that PC restarts. `ask_answer` also changes an earlier answer, and `ask_forget` removes it, so that the program is asked about again. Answers with `known_before` are programs that Nettle had seen before the feature was turned on.
+- `publisher`, `host`, `country`, `program`, `adapter` and `adapter_name` can be `null`.
+- `adapter` is the `id` of one of the `adapters`. `blocking` is true while the VPN is down and the internet is blocked because of it.
+- `available` is false if a feature cannot work on that PC now, and `error` says why. `error` can also be set while a feature is on and has a problem.
+- Names, paths, publishers and hosts come from programs and from the network. Show them as text only.
 
 ## A locked PC
 

@@ -379,6 +379,24 @@ impl NettleClient {
         self.send_json::<(), _>(reqwest::Method::DELETE, &format!("/v1/auto-rules/{id}"), None).await
     }
 
+    /// A part of Protection: `countries`, `ask` or `vpn-guard`. The window reads the answer itself.
+    pub async fn get_protection(&self, part: &str) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_protection(part)); }
+        self.get_json(&format!("/v1/{part}")).await
+    }
+
+    /// Changes a part of Protection. Answers with its new state.
+    pub async fn set_protection(&self, part: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_set_protection(part, body)); }
+        self.send_json(reqwest::Method::PUT, &format!("/v1/{part}"), Some(&body)).await
+    }
+
+    /// `action`: answer or forget.
+    pub async fn ask_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_ask_action(action, body)); }
+        self.send_json(reqwest::Method::POST, &format!("/v1/ask/{action}"), Some(&body)).await
+    }
+
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -538,9 +556,12 @@ impl NettleClient {
         if let Some(b) = body {
             req = req.json(b);
         }
-        // A preset can add many firewall rules, which takes longer than other requests.
-        if path.starts_with("/v1/firewall/presets/") {
+        // A preset can add many firewall rules, and countries many addresses, which takes longer than other requests.
+        if path.starts_with("/v1/firewall/presets/") || path == "/v1/countries" {
             req = req.timeout(Duration::from_secs(60));
+        } else if path == "/v1/commands" {
+            // The other PC waits 15 seconds.
+            req = req.timeout(Duration::from_secs(14));
         }
         let resp = req
             .send()
@@ -1283,12 +1304,15 @@ pub struct ToastPayload {
     pub data_json: String,
 }
 
-fn position_toast_window(win: &tauri::WebviewWindow) {
+pub const TOAST_SIZE: (f64, f64) = (360.0, 96.0);
+
+/// Puts a popup into the corner next to the clock, `above` other popups.
+pub fn place_popup(win: &tauri::WebviewWindow, size: (f64, f64), above: f64) {
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
-        let toast_w = (360.0 * scale).round() as i32;
-        let toast_h = (96.0 * scale).round() as i32;
+        let toast_w = (size.0 * scale).round() as i32;
+        let toast_h = ((size.1 + above) * scale).round() as i32;
         let margin = (16.0 * scale).round() as i32;
         let x = area.position.x + area.size.width as i32 - toast_w - margin;
         let y = area.position.y + area.size.height as i32 - toast_h - margin;
@@ -1298,7 +1322,7 @@ fn position_toast_window(win: &tauri::WebviewWindow) {
 
 fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
     if let Some(win) = app.get_webview_window("alert-toast") {
-        position_toast_window(&win);
+        place_popup(&win, TOAST_SIZE, crate::ask_popup::height(app));
         let _ = win.show();
         let _ = app.emit("nettle:show-toast", payload);
         return;
@@ -1310,7 +1334,7 @@ fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
         tauri::WebviewUrl::App("index.html?view=toast".into()),
     )
     .title("Nettle Alert")
-    .inner_size(360.0, 96.0)
+    .inner_size(TOAST_SIZE.0, TOAST_SIZE.1)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -1320,7 +1344,7 @@ fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
     .shadow(false)
     .build()
     {
-        position_toast_window(&win);
+        place_popup(&win, TOAST_SIZE, crate::ask_popup::height(app));
         let handle = app.clone();
         let p = payload.clone();
         tauri::async_runtime::spawn(async move {
@@ -1363,13 +1387,20 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
 
             if let Ok((mut ws_stream, _)) = tokio_tungstenite::connect_async(req).await {
                 backoff_secs = 1;
+                crate::ask_popup::check(&app).await;
                 let mut flush_tick = tokio::time::interval(Duration::from_secs(15));
                 loop {
                     tokio::select! {
                         msg = ws_stream.next() => {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
-                                    if let Ok(alert) = serde_json::from_str::<AlertRow>(&text) {
+                                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+                                    // A question about a new program. It has a window of its own and is not an alert in the list.
+                                    if let Some(path) = crate::ask_popup::asked_path(&message) {
+                                        crate::ask_popup::asked(&app, path);
+                                        continue;
+                                    }
+                                    if let Ok(alert) = serde_json::from_value::<AlertRow>(message) {
                                         let _ = app.emit("nettle:alert-created", &alert);
                                         let ui_settings = crate::settings::load_settings();
                                         if !ui_settings.desktop_notifications_enabled {

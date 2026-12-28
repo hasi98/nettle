@@ -28,7 +28,7 @@ A rule blocks or slows apps, or slows the whole computer, on a schedule (days an
 - An allowance counts downloads and uploads of all its apps together, without local traffic. It can be exceeded by a few seconds of traffic. It ends when the next period starts or you raise the amount. Nettle tells you once per period when it is used up.
 - When a block starts, open connections of the app are closed.
 - Blocks need Windows Firewall to be on. They stay while the service is stopped, and the service removes those that are over when it starts. Speed limits end with the service.
-- **Clear all rules** also turns off the computer limit and switches off all automatic rules, but keeps them.
+- **Clear all rules** also turns off the computer limit and switches off all automatic rules, but keeps them. The same goes for [Protection](protection.md).
 - While Nettle is locked, rules keep working and can be looked at, but not changed.
 
 If a settings file is damaged, Nettle says so, leaves the file alone and changes nothing until you save again.

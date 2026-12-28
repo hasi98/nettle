@@ -145,10 +145,16 @@ function AllowanceFields({ draft, set, binary, invalid }: { draft: Draft; set: (
   </>;
 }
 
-function AppPicker({ place, chosen, nameOf, onNames, onChange }: {
-  place: RulesPlace; chosen: string[]; nameOf: (path: string) => string;
+/** What the list of apps needs to know about the computer. */
+export type PickerPlace = Pick<RulesPlace, "apps" | "os" | "icon"> & { api: Pick<RulesPlace["api"], "related"> };
+
+export function AppPicker({ place, chosen, nameOf, onNames, onChange, isTyped, hint = " Protected system apps are not listed." }: {
+  place: PickerPlace; chosen: string[]; nameOf: (path: string) => string;
   onNames: (names: Array<[path: string, name: string]>) => void;
   onChange: (change: (apps: string[]) => string[]) => void;
+  /** Whether a search is a program that can be chosen without being in the list. */
+  isTyped?: (search: string) => boolean;
+  hint?: string;
 }) {
   const key = (path: string) => pathKey(path, place.os);
   const [search, setSearch] = useState("");
@@ -175,7 +181,9 @@ function AppPicker({ place, chosen, nameOf, onNames, onChange }: {
     return all;
   }, [place.apps, related, chosen]);
   const query = search.trim().toLowerCase();
-  const found = rows.filter(a => `${a.name}\n${a.path}`.toLowerCase().includes(query));
+  const found: typeof rows = rows.filter(a => `${a.name}\n${a.path}`.toLowerCase().includes(query));
+  const typed = search.trim();
+  if (isTyped?.(typed) && !rows.some(a => key(a.path) === key(typed))) found.unshift({ path: typed, name: fileName(typed) });
 
   const pick = (app: PickableApp, on: boolean) => {
     if (!on) {
@@ -213,7 +221,7 @@ function AppPicker({ place, chosen, nameOf, onNames, onChange }: {
           </label>
         </li>
       ))}
-      {!found.length && <li className="ar-nothing">{query ? "No app matches your search." : "Apps appear here after they use the network."} Protected system apps are not listed.</li>}
+      {!found.length && <li className="ar-nothing">{query ? "No app matches your search." : "Apps appear here after they use the network."}{hint}</li>}
       {found.length > MAX_ROWS && <li className="ar-nothing">Showing {MAX_ROWS} of {found.length} apps. Search to find the others.</li>}
     </ul>
     <small aria-live="polite">{chosen.length === 0 ? "No app chosen" : `${chosen.length} chosen`}</small>

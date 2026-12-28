@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod ask_popup;
 mod demo;
 mod export;
 mod icons;
@@ -91,6 +92,48 @@ async fn save_auto_rule(client: State<'_, NettleClient>, rule: serde_json::Value
 #[tauri::command]
 async fn delete_auto_rule(client: State<'_, NettleClient>, id: i64) -> Result<serde_json::Value, String> {
     client.delete_auto_rule(id).await
+}
+
+#[tauri::command]
+async fn get_countries(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("countries").await
+}
+
+#[tauri::command]
+async fn set_countries(client: State<'_, NettleClient>, enabled: bool, codes: Vec<String>, except_apps: Vec<String>) -> Result<serde_json::Value, String> {
+    client.set_protection("countries", serde_json::json!({ "enabled": enabled, "codes": codes, "except_apps": except_apps })).await
+}
+
+#[tauri::command]
+async fn get_ask(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("ask").await
+}
+
+#[tauri::command]
+async fn set_ask(client: State<'_, NettleClient>, mode: String) -> Result<serde_json::Value, String> {
+    client.set_protection("ask", serde_json::json!({ "mode": mode })).await
+}
+
+/// `for`: always or restart.
+#[tauri::command]
+async fn answer_ask(client: State<'_, NettleClient>, path: String, allow: bool, r#for: String) -> Result<serde_json::Value, String> {
+    client.ask_action("answer", serde_json::json!({ "path": path, "allow": allow, "for": r#for })).await
+}
+
+#[tauri::command]
+async fn forget_ask(client: State<'_, NettleClient>, path: String) -> Result<serde_json::Value, String> {
+    client.ask_action("forget", serde_json::json!({ "path": path })).await
+}
+
+#[tauri::command]
+async fn get_vpn_guard(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("vpn-guard").await
+}
+
+#[tauri::command]
+async fn set_vpn_guard(client: State<'_, NettleClient>, enabled: bool, adapter: String, programs: Vec<String>, allow_lan: bool) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({ "enabled": enabled, "adapter": adapter, "programs": programs, "allow_lan": allow_lan });
+    client.set_protection("vpn-guard", body).await
 }
 
 #[tauri::command]
@@ -747,6 +790,7 @@ pub fn run() {
             window_active: Arc::clone(&window_active),
         })
         .manage(SettingsWindowState::default())
+        .manage(ask_popup::AskPopup::default())
         .manage(remote::Remote::new(
             settings::settings_file_path().with_file_name(""),
             &std::env::var("COMPUTERNAME").unwrap_or_default(),
@@ -872,6 +916,18 @@ pub fn run() {
             get_auto_rules,
             save_auto_rule,
             delete_auto_rule,
+            get_countries,
+            set_countries,
+            get_ask,
+            set_ask,
+            answer_ask,
+            forget_ask,
+            get_vpn_guard,
+            set_vpn_guard,
+            ask_popup::ask_popup_later,
+            ask_popup::ask_popup_close,
+            ask_popup::ask_popup_open_nettle,
+            ask_popup::take_pending_protection,
             get_speed_group_related,
             set_speed_group,
             get_service_status,
