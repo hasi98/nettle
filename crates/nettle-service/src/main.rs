@@ -116,7 +116,7 @@ fn print_usage() {
          \x20 wait-ready    Wait up to 15s for /v1/status to respond\n\
          \x20 run-console     Run in foreground console mode (requires Admin)\n\
          \x20 panic           Remove all blocks and speed limits and turn automatic rules, blocked countries,\n\
-         \x20                 questions about new programs and the VPN guard off (requires Admin).\n\
+         \x20                 blocked websites, questions about new programs and the VPN guard off (requires Admin).\n\
          \x20                 The firewall rules go first, also if the service or its files are broken\n\
          \x20 lock on|off|open|passcode  Lock or unlock Nettle on this PC (requires Admin)\n\
          \x20 download-geoip  Download DB-IP Lite databases to %ProgramData%\\Nettle\\geo\n\

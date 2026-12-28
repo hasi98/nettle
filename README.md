@@ -33,6 +33,7 @@
 | 🚫 **Block apps** | Incoming, outgoing or both, for good or for a limited time |
 | 🐢 **Limit speed** | Separate download and upload limits for each app |
 | 🛡️ **Decide who may connect** | Ask about new programs, block countries, or use the internet only through your VPN |
+| 🧹 **Block websites, ads and trackers** | In all programs, with your own list, block lists, or on a schedule |
 | 🔎 **Understand connections** | "Amazon server" and "Web (encrypted)" next to the bare address and port |
 | 🖥️ **Control other computers** | Your servers and PCs in one window, on Windows and Linux |
 | 🔒 **Lock it** | Others can look, but not change blocks, limits and settings |
@@ -120,6 +121,7 @@ It also shows traffic by service, container and user.
 | Desktop app: traffic, map, history, connections | ✅ | ✅ |
 | Block apps and limit speed | ✅ | ✅ |
 | Ask about new programs, block countries, VPN guard | ✅ | ✅ |
+| Block websites, ads and trackers | ✅ | ✅ |
 | Alerts, data plan and devices | ✅ | ✅ |
 | Remote and lock | ✅ | ✅ |
 | Firewall presets and Windows Firewall check | ✅ | – |
@@ -131,7 +133,7 @@ It also shows traffic by service, container and user.
 
 Your history stays in a database on your own computer. There is no Nettle account, and no Nettle server between your computers.
 
-Nettle contacts others only to look up the name of an address, to download the country lists each month, and to check for a new version. You can turn off each of these in **Settings**. [Everything Nettle for Windows sends and changes](Docs/how-it-works.md)
+Nettle contacts others only to look up the name of an address, to download the country lists each month, and to check for a new version. You can turn off each of these in **Settings**. Lists that block ads and malware are downloaded only if you turn them on. [Everything Nettle for Windows sends and changes](Docs/how-it-works.md)
 
 ## Code signing policy
 
@@ -166,6 +168,12 @@ On Linux, run `sudo nettle panic`. More help is in [Troubleshooting](Docs/troubl
 <summary><strong>Can a program get around a block or a limit?</strong></summary>
 
 A block applies to one program file, so another program, or a copy in another place, is not covered. Speed limits manage bandwidth and do not promise that every packet is slowed down. Nettle does not replace an antivirus.
+</details>
+
+<details>
+<summary><strong>Does it block all ads?</strong></summary>
+
+No. It blocks most ads and trackers in all programs, not only in the browser. Ads that come from the same address as the content stay, such as those on YouTube, on Facebook and in search results. An empty space can stay where an ad was. A browser extension such as uBlock Origin removes more, and both work well together. [More about this](Docs/protection.md#websites)
 </details>
 
 <details>

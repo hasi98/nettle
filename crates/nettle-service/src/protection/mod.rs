@@ -34,7 +34,7 @@ use vpn_guard::{suggest, AdapterView, GuardStatus, NetAdapter};
 
 pub use ask::{Duration as AnswerDuration, Mode};
 pub use countries::CountrySettings;
-pub use pc::ThisPc;
+pub use pc::{net_adapters, own_programs, windows_dir, ThisPc};
 pub use vpn_guard::GuardSettings;
 
 /// How soon a change of the network is noticed.
@@ -113,21 +113,21 @@ fn read<T: Settings>(path: &Path) -> Result<T, String> {
     Ok(value)
 }
 
-fn write<T: Settings>(path: &Path, value: &T) -> Result<(), String> {
+pub fn write<T: Settings>(path: &Path, value: &T) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     save_file(path, &data)
         .map_err(|e| format!("The settings of {} could not be saved: {e}", T::WHAT))
 }
 
 pub struct Saved<T> {
-    path: PathBuf,
+    pub path: PathBuf,
     pub value: T,
     /// The file is damaged. It is kept until the user saves something new.
     pub error: Option<String>,
 }
 
 impl<T: Settings> Saved<T> {
-    fn load(dir: &Path) -> Self {
+    pub fn load(dir: &Path) -> Self {
         let path = dir.join(T::FILE);
         let loaded = if path.exists() {
             read(&path)
@@ -148,24 +148,25 @@ impl<T: Settings> Saved<T> {
     }
 }
 
-/// Turns all three off for a service that has not started yet. Damaged files are off anyway.
-pub fn turn_saved_off(dir: &Path) -> Result<(), String> {
-    fn off<T: Settings>(dir: &Path) -> Result<(), String> {
-        let path = dir.join(T::FILE);
-        match (read::<T>(&path), std::fs::metadata(&path)) {
-            (Ok(mut value), _) if value.is_on() => {
-                value.turn_off();
-                write(&path, &value)
-            }
-            // It cannot be read just now, so it may be on.
-            (Err(_), Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
+/// For a service that has not started yet. A damaged file is off anyway.
+pub fn turn_file_off<T: Settings>(dir: &Path) -> Result<(), String> {
+    let path = dir.join(T::FILE);
+    match (read::<T>(&path), std::fs::metadata(&path)) {
+        (Ok(mut value), _) if value.is_on() => {
+            value.turn_off();
+            write(&path, &value)
         }
+        // It cannot be read just now, so it may be on.
+        (Err(_), Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
+}
+
+pub fn turn_saved_off(dir: &Path) -> Result<(), String> {
     let results = [
-        off::<CountrySettings>(dir),
-        off::<AskSettings>(dir),
-        off::<GuardSettings>(dir),
+        turn_file_off::<CountrySettings>(dir),
+        turn_file_off::<AskSettings>(dir),
+        turn_file_off::<GuardSettings>(dir),
     ];
     results.into_iter().collect()
 }

@@ -21,13 +21,14 @@ A limit manages bandwidth. It does not promise that every packet is slowed.
 
 ## Automatic rules
 
-A rule blocks or slows apps, or slows the whole computer, on a schedule (days and times) or after an amount of data per day, week or month. A rule can hold up to 32 apps, and there can be up to 64 rules.
+A rule blocks or slows apps, or slows the whole computer, on a schedule (days and times) or after an amount of data per day, week or month. It can also block websites on a schedule. A rule can hold up to 32 apps or 100 websites, and there can be up to 64 rules.
 
 - If several limits apply to an app, the strictest one wins for each direction. Any block wins over limits. Your own blocks and limits are never changed.
 - A schedule uses the clock of the PC. From 22:00 to 06:00 on Monday ends on Tuesday morning. The same time twice means the whole day. Someone who may change the time or the time zone can shift a schedule.
 - An allowance counts downloads and uploads of all its apps together, without local traffic. It can be exceeded by a few seconds of traffic. It ends when the next period starts or you raise the amount. Nettle tells you once per period when it is used up.
 - When a block starts, open connections of the app are closed.
-- Blocks need Windows Firewall to be on. They stay while the service is stopped, and the service removes those that are over when it starts. Speed limits end with the service.
+- Websites are blocked for all programs, and only while the service runs. Restart the browser if a page still opens. See [what this cannot do](protection.md#what-it-cannot-do).
+- Blocks of apps need Windows Firewall to be on. They stay while the service is stopped, and the service removes those that are over when it starts. Speed limits end with the service.
 - **Clear all rules** also turns off the computer limit and switches off all automatic rules, but keeps them. The same goes for [Protection](protection.md).
 - While Nettle is locked, rules keep working and can be looked at, but not changed.
 

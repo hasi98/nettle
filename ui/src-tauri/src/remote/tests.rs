@@ -118,6 +118,9 @@ impl Service for Fake {
     fn protection(&self, part: &'static str) -> BoxFuture<'_, Result<Value, String>> {
         self.reply(json!({ "part": part }))
     }
+    fn check_site(&self, name: String) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "name": name, "blocked": false }))
+    }
     fn change(&self, command: String, signed: Option<(String, String)>) -> BoxFuture<'_, Result<Value, String>> {
         let result = self.run(&command, signed);
         Box::pin(async { result })
@@ -145,7 +148,7 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 13] {
+fn changing_requests() -> [Value; 14] {
     [
         json!({ "cmd": "block", "app": CHROME, "directions": ["in", "out"], "seconds": null }),
         json!({ "cmd": "unblock", "app": CHROME }),
@@ -160,6 +163,7 @@ fn changing_requests() -> [Value; 13] {
         json!({ "cmd": "ask_answer", "path": CHROME, "allow": true, "for": "always" }),
         json!({ "cmd": "ask_forget", "path": CHROME }),
         json!({ "cmd": "vpn_guard_set", "enabled": true, "adapter": "{a}", "programs": [], "allow_lan": true }),
+        json!({ "cmd": "sites_set", "enabled": true, "blocked": ["example.com"], "allowed": [], "lists": ["ads"], "block_encrypted_dns": false }),
     ]
 }
 
@@ -183,9 +187,10 @@ async fn answers_as_the_protocol_says() {
     // Looking is allowed without control.
     assert_eq!(ask(&fake, false, json!({ "cmd": "computer_limit" })).await.unwrap()["download_bps"], MIB);
     assert_eq!(ask(&fake, false, json!({ "cmd": "auto_rules" })).await.unwrap()["rules"][0]["id"], 3);
-    for (cmd, part) in [("countries", "countries"), ("ask", "ask"), ("vpn_guard", "vpn-guard")] {
+    for (cmd, part) in [("countries", "countries"), ("ask", "ask"), ("vpn_guard", "vpn-guard"), ("sites", "sites")] {
         assert_eq!(ask(&fake, false, json!({ "cmd": cmd })).await.unwrap()["part"], part);
     }
+    assert_eq!(ask(&fake, false, json!({ "cmd": "sites_check", "name": "example.com" })).await.unwrap()["name"], "example.com");
     *lock(&fake.stopped) = true;
     assert!(ask(&fake, true, json!({ "cmd": "apps" })).await.unwrap_err().contains("service is not running"));
 }

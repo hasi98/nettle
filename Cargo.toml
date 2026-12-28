@@ -5,6 +5,7 @@ members = [
     "crates/nettle-lock",
     "crates/nettle-rules",
     "crates/nettle-service",
+    "crates/nettle-sites",
     "crates/nettle-spike",
 ]
 exclude = [
@@ -13,5 +14,5 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.5.0"
 license = "GPL-3.0-or-later"

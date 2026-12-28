@@ -9,7 +9,7 @@ import {
 } from "./components/remote/read";
 import { readAutoRules, readComputerLimit, sameFolder, type AutoRule, type ComputerLimit } from "./components/rules/logic";
 import {
-  readAsk, readCountries, readVpnGuard, type Ask, type Countries, type GuardDraft, type VpnGuard,
+  readAsk, readCountries, readSiteCheck, readSites, readVpnGuard, type Ask, type Countries, type GuardDraft, type SiteDecision, type Sites, type SitesChange, type VpnGuard,
 } from "./components/protection/logic";
 import type { PickableApp } from "./components/rules/RuleDialog";
 import type {
@@ -136,7 +136,7 @@ export const remoteRules = (id: string, os: "linux" | "windows", apps: PickableA
   related: async app => sameFolder(app, apps, os),
 });
 
-/** Ask before connecting, blocked countries and the VPN guard of one computer. */
+/** Ask before connecting, blocked websites, blocked countries and the VPN guard of one computer. */
 export interface ProtectionApi {
   ask: () => Promise<Ask>;
   setAsk: (on: boolean) => Promise<unknown>;
@@ -147,6 +147,10 @@ export interface ProtectionApi {
   setCountries: (enabled: boolean, codes: string[], exceptApps: string[]) => Promise<unknown>;
   guard: () => Promise<VpnGuard>;
   setGuard: (enabled: boolean, draft: GuardDraft) => Promise<unknown>;
+  sites: () => Promise<Sites>;
+  setSites: (change: SitesChange) => Promise<unknown>;
+  /** Whether a name is blocked, and by what. */
+  checkSite: (name: string) => Promise<SiteDecision>;
 }
 
 const duration = (untilRestart: boolean) => (untilRestart ? "restart" : "always");
@@ -160,6 +164,10 @@ export const localProtection: ProtectionApi = {
   setCountries: (enabled, codes, exceptApps) => call<unknown>("set_countries", { enabled, codes, exceptApps }),
   guard: () => call<unknown>("get_vpn_guard").then(readVpnGuard),
   setGuard: (enabled, { adapter, programs, allow_lan }) => call<unknown>("set_vpn_guard", { enabled, adapter, programs, allowLan: allow_lan }),
+  sites: () => call<unknown>("get_sites").then(readSites),
+  setSites: ({ enabled, blocked, allowed, lists, block_encrypted_dns }) =>
+    call<unknown>("set_sites", { enabled, blocked, allowed, lists, blockEncryptedDns: block_encrypted_dns }),
+  checkSite: name => call<unknown>("check_site", { name }).then(readSiteCheck),
 };
 
 export const remoteProtection = (id: string): ProtectionApi => ({
@@ -171,6 +179,9 @@ export const remoteProtection = (id: string): ProtectionApi => ({
   setCountries: (enabled, codes, except_apps) => ask(id, { cmd: "countries_set", enabled, codes, except_apps }),
   guard: () => ask(id, { cmd: "vpn_guard" }).then(readVpnGuard),
   setGuard: (enabled, draft) => ask(id, { cmd: "vpn_guard_set", enabled, ...draft }),
+  sites: () => ask(id, { cmd: "sites" }).then(readSites),
+  setSites: change => ask(id, { cmd: "sites_set", ...change }),
+  checkSite: name => ask(id, { cmd: "sites_check", name }).then(readSiteCheck),
 });
 
 /** The window that asks about a new program. */

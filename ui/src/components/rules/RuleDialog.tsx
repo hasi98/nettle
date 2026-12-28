@@ -5,7 +5,7 @@ import { getUseBinaryUnits } from "../../utils/format";
 import { Choice, Dialog, Icon, useAction } from "../remote/ui";
 import { SpeedInputs, TimeField } from "./fields";
 import {
-  dataLabel, DAY_NAMES, draftOf, endsNextDay, EVERY_DAY, explain, fileName, isAllDay, MAX_APPS, MAX_NAME, pathKey, plain, readDraft, WEEKDAYS, WEEKEND,
+  dataLabel, DAY_NAMES, draftOf, endsNextDay, EVERY_DAY, explain, fileName, isAllDay, isOutdated, isScheduled, isSlowed, MAX_APPS, MAX_NAME, outdatedHelp, pathKey, plain, readDraft, WEEKDAYS, WEEKEND,
   type DataUnit, type Draft, type DraftField, type Period, type RuleRow,
 } from "./logic";
 import type { RulesPlace } from "./RulesView";
@@ -29,13 +29,14 @@ export function RuleDialog({ rule, place, onClose, onDone }: { rule: RuleRow | n
   const set = (change: Partial<Draft>) => { setDraft(old => ({ ...old, ...change })); setTried(null); setError(""); };
   const result = readDraft(draft, before, binary);
   const nameOf = (path: string) => names.get(path) ?? fileName(path);
-  const slows = draft.then === "limit" || draft.target === "computer";
+  const websites = draft.target === "websites";
+  const outdated = websites && isOutdated(error) ? outdatedHelp(place.computer, place.os, "Websites in rules") : null;
 
   const save = () => {
     if ("field" in result) {
       setTried(result.field);
       const field = form.current?.querySelector(`[data-field=${result.field}]`);
-      (field?.querySelector("input") ?? field?.querySelector("button"))?.focus();
+      (field?.querySelector<HTMLElement>("input,textarea") ?? field?.querySelector("button"))?.focus();
       return;
     }
     void run(() => place.api.save(result.rule), onDone);
@@ -45,29 +46,34 @@ export function RuleDialog({ rule, place, onClose, onDone }: { rule: RuleRow | n
     <Dialog wide title={`${before ? "Edit rule" : "Add rule"}${place.computer === null ? "" : ` on ${place.computer}`}`} onClose={onClose}>
       <form ref={form} className="ar-form" onSubmit={e => { e.preventDefault(); save(); }}>
         <div className="ar-columns">
-          <fieldset className="ar-what" data-field="apps">
+          <fieldset className="ar-what" data-field={websites ? "sites" : "apps"}>
             <legend>What</legend>
             <Choice label="What" value={draft.target} onChange={target => set({ target })}
-              options={[{ id: "apps", label: "Chosen apps" }, { id: "computer", label: "Whole computer" }]} />
+              options={[{ id: "apps", label: "Chosen apps" }, { id: "websites", label: "Websites" }, { id: "computer", label: "Whole computer" }]} />
             {draft.target === "apps"
               ? <AppPicker place={place} chosen={draft.apps} nameOf={nameOf}
                 onNames={found => setNames(old => new Map([...old, ...found]))} onChange={change => { setDraft(old => ({ ...old, apps: change(old.apps) })); setTried(null); setError(""); }} />
-              : <p>All internet traffic of the computer together. Your local network is not slowed. The whole computer can be slowed down, not blocked.</p>}
+              : websites ? <>
+                <textarea aria-label="Websites" data-focus aria-invalid={tried === "sites" || undefined} autoComplete="off" spellCheck={false}
+                  placeholder={"youtube.com\nhttps://www.example.com/games"} value={draft.sites} onChange={e => set({ sites: e.target.value })} />
+                <p>Names or whole links, one on each line. A website includes everything in front of its name, such as m.youtube.com.</p>
+              </> : <p>All internet traffic of the computer together. Your local network is not slowed. The whole computer can be slowed down, not blocked.</p>}
           </fieldset>
           <div className="ar-side">
             <fieldset>
               <legend>When</legend>
-              <Choice label="When" value={draft.when} onChange={when => set({ when })}
-                options={[{ id: "schedule", label: "On a schedule" }, { id: "allowance", label: "After using data" }]} />
-              {draft.when === "schedule" ? <ScheduleFields draft={draft} set={set} /> : <AllowanceFields draft={draft} set={set} binary={binary} invalid={tried === "amount"} />}
+              {websites ? <span className="sr-only">On a schedule</span>
+                : <Choice label="When" value={draft.when} onChange={when => set({ when })}
+                  options={[{ id: "schedule", label: "On a schedule" }, { id: "allowance", label: "After using data" }]} />}
+              {isScheduled(draft) ? <ScheduleFields draft={draft} set={set} /> : <AllowanceFields draft={draft} set={set} binary={binary} invalid={tried === "amount"} />}
             </fieldset>
             <fieldset data-field="speeds">
               <legend>Then</legend>
-              {draft.target === "computer" ? <span className="sr-only">Slow down</span>
+              {draft.target !== "apps" ? <span className={websites ? undefined : "sr-only"}>{websites ? "Block" : "Slow down"}</span>
                 : <Choice label="Then" value={draft.then} onChange={then => set({ then })} options={[{ id: "block", label: "Block" }, { id: "limit", label: "Slow down" }]} />}
-              {slows
+              {isSlowed(draft)
                 ? <div className="rm-columns"><SpeedInputs id="ar-rule" value={draft.speeds} binary={binary} invalid={tried === "speeds"} onChange={speeds => set({ speeds })} /></div>
-                : <p>Open connections are closed when the block starts.</p>}
+                : <p>{websites ? "All programs on the computer. A page that is open can stay open until the browser restarts." : "Open connections are closed when the block starts."}</p>}
             </fieldset>
             <div className="rm-field" data-field="name">
               <label htmlFor="ar-name">Name (optional)</label>
@@ -77,7 +83,7 @@ export function RuleDialog({ rule, place, onClose, onDone }: { rule: RuleRow | n
         </div>
         <div className="ar-end">
           <p className="ar-explain" role="status" data-bad={tried || error ? "" : undefined}>
-            {error ? plain(error) : "rule" in result ? explain(result.rule, draft.apps.map(nameOf), { binary }) : result.error}
+            {outdated ? `${outdated.title}. ${outdated.text}` : error ? plain(error) : "rule" in result ? explain(result.rule, draft.apps.map(nameOf), { binary }) : result.error}
           </p>
           <div className="rm-actions">
             <button type="button" className="rm-btn" onClick={onClose}>Cancel</button>

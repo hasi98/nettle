@@ -4,6 +4,7 @@
 //   ?preview&rules=none    no rules and no limit
 //   ?preview&rules=many    30 rules
 //   ?preview&rules=error   the settings file is damaged, and limits do not work
+//   ?preview&rules=1.4     a service that does not know rules for websites
 //   ?preview&rules=old     an older service that does not know these requests
 
 import { fileName, minutes, type AutoRule, type RuleRow } from "./logic";
@@ -30,9 +31,10 @@ export function sampleRules(apps: Array<{ name: string; path: string }>) {
     { id: 3, name: "", enabled: true, target: { kind: "apps", apps: [path(0), path(2)] }, when: { kind: "allowance", bytes: 5 * GB, period: "week", reset_day: 1 }, then: { kind: "limit", down: 5e5, up: 5e5 } },
     { id: 4, name: "Backups on the mobile plan", enabled: true, target: { kind: "apps", apps: [path(3)] }, when: { kind: "allowance", bytes: 20 * GB, period: "month", reset_day: 1 }, then: { kind: "limit", down: null, up: 1e5 } },
     { id: 5, name: "", enabled: false, target: { kind: "apps", apps: [path(1), path(2)] }, when: schedule([6, 7], "09:00", "09:00"), then: block },
+    { id: 6, name: "Homework time", enabled: true, target: { kind: "websites", sites: ["youtube.com", "tiktok.com"] }, when: schedule([1, 2, 3, 4, 5], "15:00", "18:00"), then: block },
   ];
   if (mode === "none") rules = [];
-  if (mode === "many") rules = Array.from({ length: 30 }, (_, i) => ({ ...rules[i % 5], id: i + 1, name: i % 7 === 2 ? "A rule with a long name that says what it is for, 60 letters" : rules[i % 5].name }));
+  if (mode === "many") rules = Array.from({ length: 30 }, (_, i) => ({ ...rules[i % 6], id: i + 1, name: i % 7 === 2 ? "A rule with a long name that says what it is for, 60 letters" : rules[i % 6].name }));
 
   function isActive({ enabled, when, id }: AutoRule, at = new Date()): boolean {
     if (!enabled) return false;
@@ -96,6 +98,7 @@ export function sampleRules(apps: Array<{ name: string; path: string }>) {
         case "auto_rule_delete": rules = rules.filter(r => r.id !== args.id); return {};
         default: {
           const rule = args.rule as AutoRule;
+          if (mode === "1.4" && rule.target.kind === "websites") throw { code: "other", message: "Unknown request. Is Nettle up to date on both PCs?" };
           if (rule.name === "fail") throw { code: "other", message: "Nettle could not save this rule. The disk may be full." };
           const saved = { ...rule, id: rule.id || Math.max(0, ...rules.map(r => r.id)) + 1 };
           rules = rule.id ? rules.map(r => (r.id === rule.id ? saved : r)) : [...rules, saved];

@@ -112,13 +112,15 @@ impl Requests for RegistryRequests {
 pub enum Step {
     AutoRules,
     Protection,
+    Sites,
     Firewall,
     ComputerLimit,
     SpeedLimits,
 }
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 6] = [
     Step::AutoRules,
     Step::Protection,
+    Step::Sites,
     Step::Firewall,
     Step::ComputerLimit,
     Step::SpeedLimits,
@@ -203,6 +205,7 @@ pub fn clear_saved(
         Step::Protection => {
             crate::protection::turn_saved_off(db_path.parent().unwrap_or(Path::new(".")))
         }
+        Step::Sites => crate::sites::turn_saved_off(db_path.parent().unwrap_or(Path::new("."))),
         Step::Firewall => fw
             .panic_all(Some(db), now_utc_secs(), "cli")
             .map(drop)
@@ -216,6 +219,7 @@ pub fn clear_running(step: Step, state: &ApiState) -> Result<(), String> {
     match step {
         Step::AutoRules => state.auto_rules.turn_all_off("cli").map(drop),
         Step::Protection => state.protection.turn_all_off(),
+        Step::Sites => state.sites.turn_off(),
         Step::Firewall => {
             let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
             state
@@ -293,7 +297,7 @@ fn run(
                  To prevent that, run: nettle-service stop"
             )),
             Ok(()) if service == Installed::Stopped => {
-                say("The Nettle service is not running. When it starts, it removes all blocks and speed limits and turns automatic rules, blocked countries, questions about new programs and the VPN guard off, before it applies any.");
+                say("The Nettle service is not running. When it starts, it removes all blocks and speed limits and turns automatic rules, blocked countries, blocked websites, questions about new programs and the VPN guard off, before it applies any.");
             }
             Ok(()) => {
                 say("Waiting for the Nettle service...");
@@ -314,7 +318,7 @@ fn run(
                     }
                 }
                 say(if cleared {
-                    "All blocks and speed limits are removed. Automatic rules are kept, but off. The same goes for blocked countries, questions about new programs and the VPN guard."
+                    "All blocks and speed limits are removed. Automatic rules are kept, but off. The same goes for blocked countries, blocked websites, questions about new programs and the VPN guard."
                 } else {
                     "The service has not turned off its limits and automatic rules yet. It does so when it works again."
                 });
@@ -414,12 +418,12 @@ mod tests {
             });
             count
         };
-        assert_eq!((poll(&mut service), poll(&mut service)), (5, 5));
+        assert_eq!((poll(&mut service), poll(&mut service)), (6, 6));
         let mut restarted = Emergency::new(Box::new(requests.clone()), file.clone());
-        assert_eq!(poll(&mut restarted), 5);
+        assert_eq!(poll(&mut restarted), 6);
         requests.broken.set(false);
         requests.write("b").unwrap();
-        assert_eq!(poll(&mut restarted), 10);
+        assert_eq!(poll(&mut restarted), 12);
         std::fs::remove_file(file).unwrap();
     }
 

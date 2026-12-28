@@ -13,6 +13,7 @@ mod protection;
 mod remote_commands;
 pub mod runner;
 pub mod service_scm;
+mod sites;
 mod speed_engine;
 mod speed_limits;
 mod speed_primitives;

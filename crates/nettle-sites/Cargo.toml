@@ -1,0 +1,8 @@
+[package]
+name = "nettle-sites"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+ring = "0.17"

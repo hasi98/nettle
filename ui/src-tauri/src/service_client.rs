@@ -379,7 +379,7 @@ impl NettleClient {
         self.send_json::<(), _>(reqwest::Method::DELETE, &format!("/v1/auto-rules/{id}"), None).await
     }
 
-    /// A part of Protection: `countries`, `ask` or `vpn-guard`. The window reads the answer itself.
+    /// A part of Protection: `countries`, `ask`, `vpn-guard` or `sites`. The window reads the answer itself.
     pub async fn get_protection(&self, part: &str) -> Result<serde_json::Value, String> {
         if demo::is_demo_mode() { return Ok(demo::demo_protection(part)); }
         self.get_json(&format!("/v1/{part}")).await
@@ -389,6 +389,12 @@ impl NettleClient {
     pub async fn set_protection(&self, part: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
         if demo::is_demo_mode() { return Ok(demo::demo_set_protection(part, body)); }
         self.send_json(reqwest::Method::PUT, &format!("/v1/{part}"), Some(&body)).await
+    }
+
+    /// Whether a website is blocked, and by what. The name can come from another PC.
+    pub async fn check_site(&self, name: &str) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_check_site(name)); }
+        self.send_json::<(), _>(reqwest::Method::GET, &check_site_path(name), None).await
     }
 
     /// `action`: answer or forget.
@@ -1304,6 +1310,11 @@ pub struct ToastPayload {
     pub data_json: String,
 }
 
+fn check_site_path(name: &str) -> String {
+    let url = reqwest::Url::parse_with_params("http://localhost", [("name", name)]).expect("a fixed address is valid");
+    format!("/v1/sites/check?{}", url.query().unwrap_or_default())
+}
+
 pub const TOAST_SIZE: (f64, f64) = (360.0, 96.0);
 
 /// Puts a popup into the corner next to the clock, `above` other popups.
@@ -1458,4 +1469,15 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
             backoff_secs = (backoff_secs * 2).min(15);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_site_path;
+
+    #[test]
+    fn a_checked_name_stays_one_value() {
+        assert_eq!(check_site_path("example.com"), "/v1/sites/check?name=example.com");
+        assert_eq!(check_site_path("a&name=b#c/../\r\n%20"), "/v1/sites/check?name=a%26name%3Db%23c%2F..%2F%0D%0A%2520");
+    }
 }

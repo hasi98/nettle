@@ -44,6 +44,7 @@ use crate::presets;
 use crate::protection::{AnswerDuration, CountrySettings, Mode, Protection};
 use crate::runner::now_utc_secs;
 use crate::service_scm::grant_interactive_read_acl;
+use crate::sites::{Sites, SitesSettings};
 use crate::speed_limits::{SpeedLimit, SpeedManager, SpeedStatus};
 
 pub const MAX_USAGE_POINTS: usize = 5000;
@@ -203,6 +204,7 @@ pub struct ApiState {
     pub computer_limit: Arc<ComputerLimit>,
     pub auto_rules: Arc<AutoRules>,
     pub protection: Arc<Protection>,
+    pub sites: Arc<Sites>,
     pub lock: Arc<Lock>,
 }
 
@@ -381,6 +383,8 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/v1/ask/answer", post(post_ask_answer))
         .route("/v1/ask/forget", post(post_ask_forget))
         .route("/v1/vpn-guard", get(get_vpn_guard).put(put_vpn_guard))
+        .route("/v1/sites", get(get_sites).put(put_sites))
+        .route("/v1/sites/check", get(get_site_check))
         .merge(crate::remote_commands::routes())
         .layer(middleware::from_fn_with_state(state.clone(), lock_middleware))
         .layer(middleware::from_fn_with_state(
@@ -1082,6 +1086,26 @@ pub(crate) fn yes() -> bool {
 
 async fn put_vpn_guard(State(state): State<ApiState>, peer: Peer, Json(body): Json<GuardBody>) -> Response {
     change_protection(state, peer, move |p| p.set_guard(body.enabled, body.adapter.as_deref(), body.programs, body.allow_lan)).await
+}
+
+async fn get_sites(State(state): State<ApiState>) -> Response {
+    in_background(move || Ok(state.sites.status())).await
+}
+
+async fn put_sites(State(state): State<ApiState>, peer: Peer, Json(body): Json<SitesSettings>) -> Response {
+    if let Err(response) = check_fw_write_guard(&state, peer.map(|c| c.0 .0)) {
+        return response;
+    }
+    in_background(move || state.sites.set(body)).await
+}
+
+#[derive(Deserialize)]
+struct SiteQuery {
+    name: String,
+}
+
+async fn get_site_check(State(state): State<ApiState>, Query(query): Query<SiteQuery>) -> Response {
+    in_background(move || state.sites.check(&query.name)).await
 }
 
 async fn get_auto_rules(State(state): State<ApiState>) -> Response {
@@ -1792,11 +1816,13 @@ pub(crate) fn clear_rules(state: &ApiState) -> Result<Cleared, String> {
     let auto_rules = state.auto_rules.turn_all_off("ui");
     let computer_limit = state.computer_limit.clear();
     let protection = state.protection.turn_all_off();
+    let sites = state.sites.turn_off();
     let blocks = {
         let mut db = state.write_db.lock().unwrap_or_else(|e| e.into_inner());
         state.fw.panic_all(Some(&mut db), now_utc_secs(), "ui").map_err(|e| e.0)
     };
     protection?;
+    sites?;
     Ok(Cleared { blocks: blocks?, auto_rules: auto_rules?, computer_limit: computer_limit? })
 }
 
@@ -1946,7 +1972,9 @@ mod tests {
             Box::new(crate::computer_limit::tests::FakePc::default()),
         ));
         let write_db = Arc::new(Mutex::new(write_db));
+        let sites = Arc::new(crate::sites::tests::FakePc::default().sites(&dir));
         let auto_rules = Arc::new(AutoRules::new(db_path.with_file_name("auto-rules.json"), crate::auto_rules::Deps {
+            sites: Arc::clone(&sites),
             fw: Arc::clone(&fw),
             speed: Arc::clone(&speed_limits),
             computer: Arc::clone(&computer_limit),
@@ -1984,6 +2012,7 @@ mod tests {
             computer_limit,
             auto_rules,
             protection: Arc::new(crate::protection::tests::FakePc::default().protection(&dir)),
+            sites,
             lock: Arc::new(Lock::new(None)),
         };
         (state, dir)
@@ -2051,6 +2080,7 @@ mod tests {
         ("POST", "/v1/ask/answer", r#"{"path":"C:\\test.exe","allow":false,"for":"always"}"#),
         ("POST", "/v1/ask/forget", r#"{"path":"C:\\test.exe"}"#),
         ("PUT", "/v1/vpn-guard", r#"{"enabled":true,"adapter":"wg0","programs":[],"allow_lan":true}"#),
+        ("PUT", "/v1/sites", r#"{"enabled":true,"blocked":["example.com"]}"#),
         ("POST", "/v1/commands", r#"{"command":"{\"cmd\":\"panic\"}"}"#),
     ];
 
@@ -2113,7 +2143,7 @@ mod tests {
     #[tokio::test]
     async fn the_emergency_command_lasts() {
         use crate::emergency::{clear_running, clear_saved, Step};
-        const STEPS: [Step; 5] = [Step::AutoRules, Step::Protection, Step::Firewall, Step::ComputerLimit, Step::SpeedLimits];
+        const STEPS: [Step; 6] = [Step::AutoRules, Step::Protection, Step::Sites, Step::Firewall, Step::ComputerLimit, Step::SpeedLimits];
         for running in [true, false] {
             let (state, dir) = setup_test_state();
             let changes = [
@@ -2124,6 +2154,7 @@ mod tests {
                 ("PUT", "/v1/countries", r#"{"enabled":true,"codes":["CN"]}"#),
                 ("PUT", "/v1/ask", r#"{"mode":"ask"}"#),
                 ("PUT", "/v1/vpn-guard", r#"{"enabled":true,"adapter":"wg0"}"#),
+                ("PUT", "/v1/sites", r#"{"enabled":true,"blocked":["example.com"]}"#),
             ];
             for (method, path, body) in changes {
                 let (status, answer) = json_of(send(&state, method, path, body).await.unwrap()).await;
@@ -2142,11 +2173,13 @@ mod tests {
                 assert!(state.speed_limits.status().limits.is_empty());
                 assert!(!state.auto_rules.list().rules[0].active);
                 assert!(!state.protection.countries().settings.enabled);
+                assert!(!state.sites.check("example.com").unwrap().blocked);
             }
             for (file, off, kept) in [
                 ("countries.json", r#""enabled": false"#, "CN"),
                 ("ask.json", r#""mode": "off""#, "test.exe"),
                 ("vpn-guard.json", r#""enabled": false"#, "wg0"),
+                ("sites.json", r#""enabled": false"#, "example.com"),
             ] {
                 let saved = std::fs::read_to_string(dir.join(file)).unwrap();
                 assert!(saved.contains(off) && saved.contains(kept), "{file} {saved}");
@@ -2242,6 +2275,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn websites_over_http_and_from_another_pc() {
+        use crate::lock::tests::locked;
+        let (mut state, dir) = setup_test_state();
+        let ask = |state: &ApiState, command: serde_json::Value| {
+            let state = state.clone();
+            async move { json_of(send(&state, "POST", "/v1/commands", &serde_json::json!({ "command": command.to_string() }).to_string()).await.unwrap()).await }
+        };
+        let get = |state: &ApiState, path: &'static str| {
+            let state = state.clone();
+            async move { json_of(send(&state, "GET", path, "").await.unwrap()).await }
+        };
+        let (status, mut sites) = get(&state, "/v1/sites").await;
+        assert_eq!(status, StatusCode::OK);
+        let lists = sites["lists"].take();
+        assert_eq!(sites, serde_json::json!({
+            "enabled": false, "blocked": [], "allowed": [], "block_encrypted_dns": false, "available": true, "error": null, "note": null,
+            "lists": null, "scheduled": [], "blocked_today": 0, "recent": [],
+        }));
+        assert_eq!(lists[0], serde_json::json!({
+            "id": "ads", "name": "Ads and trackers", "author": "HaGeZi", "url": "https://github.com/hagezi/dns-blocklists", "licence": "GPL-3.0",
+            "on": false, "state": "off", "domains": 0, "skipped": 0, "updated": null, "error": null,
+        }));
+        assert_eq!(lists.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect::<Vec<_>>(), ["ads", "ads-strict", "malware", "adguard"]);
+
+        let set = |blocked: &str| serde_json::json!({ "cmd": "sites_set", "enabled": true, "blocked": [blocked], "allowed": ["ok.youtube.com"], "lists": ["ads"], "block_encrypted_dns": true });
+        let (status, saved) = ask(&state, set("https://www.YouTube.com/watch?v=1")).await;
+        assert_eq!((status, &saved["blocked"], &saved["lists"][0]["on"], &saved["lists"][0]["state"]), (StatusCode::OK, &serde_json::json!(["youtube.com"]), &true.into(), &"loading".into()));
+        let (status, refused) = ask(&state, set("co.uk")).await;
+        assert!(status == StatusCode::BAD_REQUEST && refused["error"].as_str().unwrap().starts_with("co.uk: This covers"), "{refused}");
+        assert_eq!(json_of(send(&state, "PUT", "/v1/sites", r#"{"enabled":true,"lists":["other"]}"#).await.unwrap()).await.0, StatusCode::BAD_REQUEST);
+
+        // Locked: looking works, changing does not.
+        state.lock = Arc::new(locked(&["on"]).0);
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "sites" })).await, (StatusCode::OK, saved));
+        let found = serde_json::json!({ "name": "m.youtube.com", "blocked": true, "reason": "user", "entry": "youtube.com" });
+        assert_eq!(ask(&state, serde_json::json!({ "cmd": "sites_check", "name": "m.youtube.com" })).await, (StatusCode::OK, found.clone()));
+        assert_eq!(get(&state, "/v1/sites/check?name=https%3A%2F%2Fm.youtube.com%2F").await.1, found);
+        assert_eq!(get(&state, "/v1/sites/check?name=dns.google").await.1, serde_json::json!({ "name": "dns.google", "blocked": true, "reason": "encrypted_dns", "entry": null }));
+        assert_eq!(ask(&state, set("x.com")).await.0, StatusCode::LOCKED);
+        state.lock = Arc::new(Lock::new(None));
+        assert_eq!(send(&state, "POST", "/v1/firewall/panic", "").await.unwrap().status(), StatusCode::OK);
+        let sites = get(&state, "/v1/sites").await.1;
+        assert_eq!((&sites["enabled"], &sites["blocked"][0]), (&false.into(), &"youtube.com".into()));
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn a_locked_service_refuses_every_change_and_answers_every_look() {
         use crate::lock::tests::{as_admin, locked};
         let (mut state, dir) = setup_test_state();
@@ -2264,7 +2345,7 @@ mod tests {
             assert!(matches!(status, StatusCode::LOCKED | StatusCode::NOT_FOUND), "{path}: {status}");
         }
         assert_eq!(send(&state, "POST", "/v1/firewall/rules/1/read", "").await.unwrap().status(), StatusCode::LOCKED);
-        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/computer-limit", "/v1/auto-rules", "/v1/countries", "/v1/ask", "/v1/vpn-guard", "/v1/alerts"] {
+        for path in ["/v1/lock", "/v1/status", "/v1/apps", "/v1/firewall/rules", "/v1/speed-limits", "/v1/computer-limit", "/v1/auto-rules", "/v1/countries", "/v1/ask", "/v1/vpn-guard", "/v1/sites", "/v1/sites/check?name=example.com", "/v1/alerts"] {
             assert_eq!(send(&state, "GET", path, "").await.unwrap().status(), StatusCode::OK, "{path}");
         }
         assert_eq!(send(&state, "PUT", "/v1/remote-access", r#"{"enabled":true}"#).await.unwrap().status(), StatusCode::NO_CONTENT);

@@ -53,40 +53,7 @@ impl Pc for ThisPc {
     }
 
     fn adapters(&self) -> Option<Vec<NetAdapter>> {
-        each_adapter(GET_ADAPTERS_ADDRESSES_FLAGS(0), |a| {
-            // SAFETY: texts of Windows that end with a zero, or null, and a list that ends with null.
-            let (id, name, description, dns) = unsafe {
-                let mut dns = Vec::new();
-                let mut next = a.FirstDnsServerAddress.cast_const();
-                while let Some(server) = next.as_ref() {
-                    next = server.Next;
-                    dns.extend(address(&server.Address));
-                }
-                let id = if a.AdapterName.is_null() {
-                    String::new()
-                } else {
-                    a.AdapterName.to_string().unwrap_or_default()
-                };
-                let text = |t: windows::core::PWSTR| {
-                    if t.is_null() {
-                        String::new()
-                    } else {
-                        t.to_string().unwrap_or_default()
-                    }
-                };
-                (id, text(a.FriendlyName), text(a.Description), dns)
-            };
-            Some(NetAdapter {
-                id,
-                likely_vpn: is_vpn(a.IfType, &description.to_lowercase()),
-                name,
-                description,
-                // SAFETY: a union of a number and its parts.
-                luid: unsafe { a.Luid.Value },
-                up: is_connected(a),
-                dns,
-            })
-        })
+        net_adapters()
     }
 
     fn country_date(&self) -> Option<i64> {
@@ -118,19 +85,7 @@ impl Pc for ThisPc {
     }
 
     fn own_programs(&self) -> Vec<String> {
-        let mut own: Vec<PathBuf> = std::env::current_exe().into_iter().collect();
-        if let Some(dir) = current_install_dir() {
-            own.extend(
-                ["nettle.exe", "nettle-ui.exe", "ui.exe", "nettle-service.exe"]
-                    .map(|name| dir.join(name)),
-            );
-        }
-        let mut own: Vec<String> = own
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        own.dedup();
-        own
+        own_programs()
     }
 
     fn normal_path(&self, app: &str) -> String {
@@ -181,6 +136,59 @@ impl Pc for ThisPc {
     fn close_connections_of(&self, path: &str) {
         crate::api::close_connections_on_block(path);
     }
+}
+
+pub fn net_adapters() -> Option<Vec<NetAdapter>> {
+    each_adapter(GET_ADAPTERS_ADDRESSES_FLAGS(0), |a| {
+        // SAFETY: texts of Windows that end with a zero, or null, and a list that ends with null.
+        let (id, name, description, dns) = unsafe {
+            let mut dns = Vec::new();
+            let mut next = a.FirstDnsServerAddress.cast_const();
+            while let Some(server) = next.as_ref() {
+                next = server.Next;
+                dns.extend(address(&server.Address));
+            }
+            let id = if a.AdapterName.is_null() {
+                String::new()
+            } else {
+                a.AdapterName.to_string().unwrap_or_default()
+            };
+            let text = |t: windows::core::PWSTR| {
+                if t.is_null() {
+                    String::new()
+                } else {
+                    t.to_string().unwrap_or_default()
+                }
+            };
+            (id, text(a.FriendlyName), text(a.Description), dns)
+        };
+        Some(NetAdapter {
+            id,
+            likely_vpn: is_vpn(a.IfType, &description.to_lowercase()),
+            name,
+            description,
+            // SAFETY: a union of a number and its parts.
+            luid: unsafe { a.Luid.Value },
+            up: is_connected(a),
+            dns,
+        })
+    })
+}
+
+pub fn own_programs() -> Vec<String> {
+    let mut own: Vec<PathBuf> = std::env::current_exe().into_iter().collect();
+    if let Some(dir) = current_install_dir() {
+        own.extend(
+            ["nettle.exe", "nettle-ui.exe", "ui.exe", "nettle-service.exe"]
+                .map(|name| dir.join(name)),
+        );
+    }
+    let mut own: Vec<String> = own
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    own.dedup();
+    own
 }
 
 /// # Safety

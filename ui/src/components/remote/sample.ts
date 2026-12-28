@@ -220,7 +220,7 @@ function answerRequest(id: string, ask: Args): unknown {
   const { apps } = computer;
   const app = apps.find(a => a.path === ask.app) ?? { name: String(ask.app).split(/[/\\]/).pop()!, path: String(ask.app) };
   const isBlocked = (path: string) => computer.rules.some(r => r.exe_path === path);
-  if (["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete", "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set"].includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
+  if (["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete", "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set"].includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
   const ruled = rulesOf(id, computer).answer(ask.cmd as string, ask) ?? protectionOf(id, computer).answer(ask.cmd as string, ask);
   if (ruled !== undefined) return ruled;
   switch (ask.cmd) {
@@ -374,6 +374,12 @@ async function run(command: string, args: Args): Promise<unknown> {
     case "forget_ask": return changeOwn("ask_forget", args);
     case "get_vpn_guard": return ownProtection.answer("vpn_guard", args);
     case "set_vpn_guard": return changeOwn("vpn_guard_set", { enabled: args.enabled, adapter: args.adapter, programs: args.programs, allow_lan: args.allowLan });
+    case "get_sites": return ownProtection.answer("sites", args);
+    case "set_sites": {
+      const { blockEncryptedDns: block_encrypted_dns, ...sites } = args;
+      return changeOwn("sites_set", { ...sites, block_encrypted_dns });
+    }
+    case "check_site": return ownProtection.answer("sites_check", args);
     case "ask_popup_later": return [];
     case "ask_popup_close": case "ask_popup_open_nettle": document.title = command; return null;
     case "take_pending_protection": return null;

@@ -137,6 +137,23 @@ async fn set_vpn_guard(client: State<'_, NettleClient>, enabled: bool, adapter: 
 }
 
 #[tauri::command]
+async fn get_sites(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("sites").await
+}
+
+/// `lists`: the ids of the block lists that are on.
+#[tauri::command]
+async fn set_sites(client: State<'_, NettleClient>, enabled: bool, blocked: Vec<String>, allowed: Vec<String>, lists: Vec<String>, block_encrypted_dns: bool) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({ "enabled": enabled, "blocked": blocked, "allowed": allowed, "lists": lists, "block_encrypted_dns": block_encrypted_dns });
+    client.set_protection("sites", body).await
+}
+
+#[tauri::command]
+async fn check_site(client: State<'_, NettleClient>, name: String) -> Result<serde_json::Value, String> {
+    client.check_site(&name).await
+}
+
+#[tauri::command]
 async fn get_service_status(client: State<'_, NettleClient>) -> Result<ServiceStatus, String> {
     client.get_status().await
 }
@@ -924,6 +941,9 @@ pub fn run() {
             forget_ask,
             get_vpn_guard,
             set_vpn_guard,
+            get_sites,
+            set_sites,
+            check_site,
             ask_popup::ask_popup_later,
             ask_popup::ask_popup_close,
             ask_popup::ask_popup_open_nettle,

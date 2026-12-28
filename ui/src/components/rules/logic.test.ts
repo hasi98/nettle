@@ -112,6 +112,16 @@ describe("the form", () => {
     expect(problem({ name: "x".repeat(61) })).toBe("name");
     expect(problem({ days: [7, 1] })).toMatchObject({ id: 0, enabled: true, when: { days: [1, 7] } });
   });
+  it("blocks websites only on a schedule", () => {
+    const rule = toSave(row({ target: { kind: "websites", sites: ["youtube.com", "tiktok.com"] } }));
+    expect(readAutoRules({ rules: [rule, { ...rule, then: { kind: "limit", down: 1e5, up: null } }] })).toMatchObject({ hidden: 1, rules: [rule] });
+    const draft = draftOf(rule, false);
+    // What was chosen before for an app does not count.
+    expect(readDraft({ ...draft, when: "allowance", then: "limit" }, rule, false)).toEqual({ rule });
+    expect(readDraft({ ...draft, sites: "https://www.youtube.com/watch, 10.0.0.1" }, rule, false)).toMatchObject({ field: "sites", error: expect.stringContaining("“10.0.0.1”") });
+    expect(readDraft({ ...draft, sites: " " }, rule, false)).toMatchObject({ field: "sites" });
+    expect(sentence(rule, [], style)).toBe("Block youtube.com and tiktok.com, Mon to Fri, 22:00 to 07:00");
+  });
   it("reads amounts", () => {
     expect([parseData("1,5", "G", false), parseData("5", "G", true)]).toEqual([1.5e9, 5 * 1024 ** 3]);
     for (const bad of ["", "0", "-1", "five", "1e9"]) expect(() => parseData(bad, "G", false)).toThrow();

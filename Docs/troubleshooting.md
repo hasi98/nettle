@@ -39,6 +39,8 @@
 | What you see | Look here |
 | --- | --- |
 | A new program does not connect | **Firewall > Protection**: it may wait for your answer. After you allow it, try again in the program. |
+| One website or a part of it does not load | **Firewall > Protection > Websites**: load the page again and look at "Blocked just now". Choose **Allow** next to the name that belongs to it. **Check** tells what blocks a website. |
+| A blocked website still opens | Restart the browser. If that does not help, turn on **Block encrypted DNS in browsers**. |
 | Some websites or apps stopped working | **Blocked countries**: "Blocked today" shows which country and program. Make an exception for the program, or remove the country. |
 | No internet, and the page says "VPN is off, internet is blocked" | Connect the VPN, or turn off the **VPN guard**. |
 | The VPN does not connect while the VPN guard is on | Choose the program that makes the connection as **VPN program**. It is often a service, not the window of the VPN. |

@@ -1,10 +1,11 @@
 # Protection: decide who may connect
 
-Open **Firewall > Protection**. There are three features, and each has its own switch. All are off until you turn them on.
+Open **Firewall > Protection**. There are four features, and each has its own switch. All are off until you turn them on.
 
 | | What it does |
 | --- | --- |
 | **Ask before connecting** | A program that is new on this PC cannot use the internet until you allow it. |
+| **Websites** | Blocks websites, ads and trackers in all programs. |
 | **Blocked countries** | Blocks all connections to and from the countries you choose. |
 | **VPN guard** | Uses the internet only through your VPN. When the VPN drops, the internet is blocked. |
 
@@ -13,7 +14,7 @@ Open **Firewall > Protection**. There are three features, and each has its own s
 If something does not connect any more, try these in order:
 
 1. Turn the feature off again with its switch.
-2. Choose **Clear all rules** on the **Firewall** page, or **Panic: Remove all Nettle rules** in the menu of the tray icon. This turns off all three and keeps their settings. It also removes your blocks and speed limits.
+2. Choose **Clear all rules** on the **Firewall** page, or **Panic: Remove all Nettle rules** in the menu of the tray icon. This turns off everything here and keeps their settings. It also removes your blocks and speed limits.
 3. If Nettle does not open, run this in PowerShell as administrator:
 
    ```powershell
@@ -50,6 +51,43 @@ Under **Programs with an answer** you can change an answer, or let Nettle ask ag
 - Programs that connect while this is off count as known when you turn it on again.
 - At most 100 programs wait at the same time. Others stay blocked, and Nettle asks when there is room.
 
+## Websites
+
+Type a name or paste a link, and choose **Block**. You can paste many at once, with spaces, commas or lines between them. Nettle takes the name of the website from each link and tells you what it could not use.
+
+- **A website includes everything in front of its name.** `youtube.com` also blocks `www.youtube.com` and `m.youtube.com`. It is not possible to block a single page.
+- **Allow** is for exceptions. It wins over the block lists. Between your own entries, the longer name wins: you can block `example.com` and allow `news.example.com`.
+- **Check** tells whether a website is blocked, and by what.
+- **On a schedule:** make a rule under **Limits & schedules** and choose **Websites**, for example to block a video website from 22:00 to 07:00. Such a rule works even if the switch of **Websites** is off, and it also blocks a website with the same name that you allowed.
+
+You can have up to 500 blocked and 500 allowed websites. Names in other alphabets are shown in the form that computers use, which starts with `xn--`.
+
+If a page still opens after you blocked it, restart the browser. Connections that are already open go on.
+
+### Block lists
+
+| List | Made by | Downloaded from |
+| --- | --- | --- |
+| Ads and trackers | [HaGeZi](https://github.com/hagezi/dns-blocklists), GPL-3.0 | `cdn.jsdelivr.net` |
+| Ads and trackers, strict (may break some pages) | [HaGeZi](https://github.com/hagezi/dns-blocklists), GPL-3.0 | `cdn.jsdelivr.net` |
+| Malware and scams | [HaGeZi](https://github.com/hagezi/dns-blocklists), GPL-3.0 | `cdn.jsdelivr.net` |
+| Ads and trackers, by AdGuard | [AdGuard](https://github.com/AdguardTeam/AdGuardSDNSFilter), GPL-3.0 | `adguardteam.github.io` |
+
+Nettle does not contain these lists. When you turn one on, your PC downloads it, and then asks once a day for a new version. The server sees the internet address of your PC, as with any website, but not which websites you open. If a download fails, Nettle goes on with the last copy.
+
+To begin, **Ads and trackers** and **Malware and scams** are a good choice. The strict list blocks more, and more often something you need.
+
+**If a page or an app stopped working,** try it again and look at **Blocked just now**. It shows the last names that were blocked, and why. Choose **Allow** next to the one that belongs to it, then load the page again. This list is kept only in memory.
+
+### What it cannot do
+
+- **Some ads stay.** Nettle sees the name of a server, not the page. Ads that come from the same address as the content cannot be blocked this way, such as those on YouTube, on Facebook and in search results. An empty space can stay where an ad was. A browser extension such as uBlock Origin sees the page and removes more. Both work well together.
+- **Browsers with their own encrypted DNS** do not ask Windows for names. Nettle then recognises a website only when the browser connects to it, and some websites hide their name there. Turn on **Block encrypted DNS in browsers** to stop the best-known services for this. Others still work.
+- **If Windows itself uses encrypted DNS** for its network adapters, **Block encrypted DNS in browsers** has no effect, because without encrypted DNS no website would open. The page tells you so.
+- **A VPN or proxy** can hide the names of websites from Nettle.
+- **Malware lists** know only what someone reported. They do not replace an antivirus.
+- Nettle's own downloads and remote control are never blocked. The names of the servers for these downloads can still be looked up by all programs.
+
 ## Blocked countries
 
 Choose the countries to block, or **Allow only these countries** to block all others. **Not blocked for** lists programs that may still connect to every country. "Blocked today" shows what was stopped.
@@ -82,9 +120,9 @@ The page says **Protected** only when the VPN is connected and the guard works. 
 - **The VPN in Windows itself** has no program to choose. Nettle lets through what it needs to connect.
 - If you also block countries, do not block the country of your VPN server.
 
-## For all three
+## For all features
 
-- **Any block wins.** An exception counts only for its own feature. An app that you blocked on the **Apps** page stays blocked, whatever you choose here, and Nettle never opens what Windows Firewall or another product blocks.
+- **Any block wins.** An exception counts only for its own feature: a website that you allow does not open a program or a country that is blocked. An app that you blocked on the **Apps** page stays blocked, whatever you choose here, and Nettle never opens what Windows Firewall or another product blocks.
 - **Never blocked:** connections inside the PC, getting an address from the router, and Nettle itself.
 - **Not covered:** traffic that Windows passes on for others, such as virtual machines, WSL 2 and the mobile hotspot.
 - **Only while the service runs.** You can close the window. The portable version protects only while it is open or in the tray.

@@ -3,7 +3,7 @@
 //!
 //! The rules are in their own file. Every few seconds, and after each change, `update` works out what
 //! applies now and passes it on: limits to `SpeedManager` and `ComputerLimit`, blocks to Windows
-//! Firewall. The rules, blocks and limits that the user made by hand are never touched.
+//! Firewall, websites to `Sites`. The rules, blocks and limits that the user made by hand are never touched.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -23,6 +23,7 @@ use tokio::sync::broadcast;
 
 use crate::computer_limit::{ComputerLimit, Rates};
 use crate::runner::now_utc_secs;
+use crate::sites::{sites, Sites};
 use crate::speed_limits::{save_file, validate_app, SpeedManager};
 
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -61,6 +62,7 @@ pub struct Deps {
     pub fw: Arc<FirewallManager>,
     pub speed: Arc<SpeedManager>,
     pub computer: Arc<ComputerLimit>,
+    pub sites: Arc<Sites>,
     /// Only for reading.
     pub db: Mutex<Database>,
     pub write_db: Arc<Mutex<Database>>,
@@ -141,7 +143,7 @@ fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn apps(rule: &AutoRule) -> &[String] {
     match &rule.target {
-        Target::Computer => &[],
+        Target::Computer | Target::Websites { .. } => &[],
         Target::Apps { apps } => apps,
     }
 }
@@ -296,6 +298,9 @@ impl AutoRules {
                 .filter(|a| seen.insert(a.to_lowercase()))
                 .collect();
         }
+        if let Target::Websites { sites: names } = &mut rule.target {
+            *names = sites(names)?;
+        }
         if let When::Schedule { days, .. } = &mut rule.when {
             days.sort_unstable();
             days.dedup();
@@ -449,6 +454,7 @@ impl AutoRules {
         let mut limits = Vec::new();
         let mut computer = Rates::default();
         let mut blocks = BTreeMap::new();
+        let mut websites = Vec::new();
         for rule in &state.rules {
             let mut new = Live::default();
             match &rule.when {
@@ -496,7 +502,11 @@ impl AutoRules {
                                 .map(|spec| (spec.win_rule_name.clone(), spec)),
                         );
                     }
-                    (_, Target::Computer, Then::Block) => {}
+                    (_, Target::Websites { sites }, Then::Block) => {
+                        websites.extend_from_slice(sites);
+                    }
+                    (_, Target::Computer, Then::Block)
+                    | (_, Target::Websites { .. }, Then::Limit { .. }) => {}
                 }
             }
             live.insert(rule.id, new);
@@ -504,6 +514,7 @@ impl AutoRules {
 
         self.deps.computer.set_auto(computer);
         let limit_error = self.deps.speed.set_auto(limits);
+        let sites_error = self.deps.sites.set_scheduled(websites);
         let block_errors = self.apply_blocks(state, &blocks);
         for rule in &state.rules {
             let Some(new) = live
@@ -514,6 +525,7 @@ impl AutoRules {
             };
             new.error = match (&rule.then, &rule.target) {
                 (Then::Limit { .. }, Target::Computer) => self.deps.computer.failure(),
+                (_, Target::Websites { .. }) => sites_error.clone(),
                 (Then::Limit { .. }, _) => limit_error.clone(),
                 (Then::Block, _) => {
                     let error = apps(rule)
@@ -549,6 +561,7 @@ impl AutoRules {
         }
         let start = self.deps.clock.to_utc(period);
         let paths: Option<HashSet<String>> = match &rule.target {
+            Target::Websites { .. } => return Ok(None),
             Target::Computer => None,
             Target::Apps { apps } => Some(apps.iter().map(|a| a.to_lowercase()).collect()),
         };
@@ -763,6 +776,12 @@ fn app_name(path: &str, names: &HashMap<String, String>) -> String {
 }
 
 fn target_name(rule: &AutoRule, names: &HashMap<String, String>) -> String {
+    if let Target::Websites { sites } = &rule.target {
+        return match sites.len() {
+            1 => "1 website".into(),
+            many => format!("{many} websites"),
+        };
+    }
     match apps(rule) {
         [] => "this PC".into(),
         few @ ([_] | [_, _] | [_, _, _]) => few
@@ -774,6 +793,7 @@ fn target_name(rule: &AutoRule, names: &HashMap<String, String>) -> String {
     }
 }
 
+/// Also for the log, so without the names of websites. The user may have put one in the name.
 fn title(rule: &AutoRule, names: &HashMap<String, String>) -> String {
     let what = if rule.then == Then::Block {
         "block"
@@ -781,7 +801,7 @@ fn title(rule: &AutoRule, names: &HashMap<String, String>) -> String {
         "slow down"
     };
     let target = target_name(rule, names);
-    if rule.name.is_empty() {
+    if rule.name.is_empty() || matches!(rule.target, Target::Websites { .. }) {
         format!("{what} {target}")
     } else {
         format!("{} ({what} {target})", rule.name)
@@ -908,6 +928,7 @@ mod tests {
                     dir.join("computer-limit.json"),
                     Box::new(limiter.clone()),
                 )),
+                sites: Arc::new(crate::sites::tests::FakePc::default().sites(&dir)),
                 db: Mutex::new(Database::open_read_only(&db_path).unwrap()),
                 write_db: Arc::new(Mutex::new(db)),
                 alert_tx,
@@ -1032,6 +1053,32 @@ mod tests {
         pc.at(MONDAY + 30 * HOUR);
         assert!(pc.blocks().is_empty());
         assert_eq!(pc.rules.blocked_by(GAME), None);
+        pc.remove();
+    }
+
+    #[test]
+    fn websites_are_blocked_on_a_schedule_and_stay_out_of_the_log() {
+        let pc = Pc::new();
+        let sites = json!({ "kind": "websites", "sites": ["https://www.YouTube.com/", "youtube.com"] });
+        let saved = pc.rules.save(rule(sites.clone(), evening(), block())).unwrap();
+        assert_eq!(saved.rule.target, Target::Websites { sites: vec!["youtube.com".into()] });
+        assert!(saved.app_names.is_empty() && !saved.active);
+        let is_blocked = || pc.rules.deps.sites.check("m.youtube.com").unwrap().blocked;
+        assert!(!is_blocked());
+        pc.at(MONDAY + 22 * HOUR);
+        assert!(is_blocked() && pc.rules.list().rules[0].active && pc.blocks().is_empty());
+        pc.at(MONDAY + 30 * HOUR);
+        assert!(!is_blocked());
+        pc.at(MONDAY + 7 * 24 * HOUR + 22 * HOUR);
+        assert!(is_blocked());
+        assert_eq!(pc.rules.turn_all_off("ui"), Ok(1));
+        assert!(!is_blocked());
+        let log = hold(&pc.rules.deps.write_db).read_fw_log(100).unwrap();
+        assert!(log.len() >= 4 && !log.iter().any(|l| l.detail.to_lowercase().contains("youtube")), "{log:?}");
+
+        assert!(pc.rules.save(rule(sites, daily(5), block())).is_err());
+        let bad = json!({ "kind": "websites", "sites": ["co.uk"] });
+        assert!(pc.rules.save(rule(bad, evening(), block())).unwrap_err().starts_with("co.uk: "));
         pc.remove();
     }
 

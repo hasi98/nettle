@@ -716,6 +716,13 @@ pub fn demo_set_preset(id: &str, enabled: bool) {
     }
 }
 
+fn demo_list(id: &str, name: &str, author: &str, domains: u64) -> serde_json::Value {
+    let url = if author == "HaGeZi" { "https://github.com/hagezi/dns-blocklists" } else { "https://github.com/AdguardTeam/AdGuardSDNSFilter" };
+    let on = id == "ads";
+    serde_json::json!({ "id": id, "name": name, "author": author, "url": url, "licence": "GPL-3.0", "on": on, "state": if on { "ready" } else { "off" },
+        "domains": domains, "skipped": 0, "updated": now_secs() - 50_000, "error": null })
+}
+
 fn demo_protection_store() -> std::sync::MutexGuard<'static, serde_json::Value> {
     static STORE: OnceLock<Mutex<serde_json::Value>> = OnceLock::new();
     let store = STORE.get_or_init(|| {
@@ -735,6 +742,17 @@ fn demo_protection_store() -> std::sync::MutexGuard<'static, serde_json::Value> 
                     { "id": "{demo}", "name": "Example VPN", "up": true, "likely_vpn": true, "program": vpn },
                     { "id": "{lan}", "name": "Ethernet", "up": true, "likely_vpn": false, "program": null },
                 ] },
+            "sites": { "enabled": true, "blocked": ["tiktok.com"], "allowed": ["news.example.org"], "block_encrypted_dns": false, "available": true, "error": null, "note": null,
+                "lists": [
+                    demo_list("ads", "Ads and trackers", "HaGeZi", 100_899),
+                    demo_list("ads-strict", "Ads and trackers, strict (may break some pages)", "HaGeZi", 239_274),
+                    demo_list("malware", "Malware and scams", "HaGeZi", 263_991),
+                    demo_list("adguard", "Ads and trackers, by AdGuard", "AdGuard", 148_210),
+                ],
+                "scheduled": [], "blocked_today": 412, "recent": [
+                    { "name": "metrics.ads.example", "count": 212, "reason": "list", "entry": "ads", "last": now - 30 },
+                    { "name": "www.tiktok.com", "count": 7, "reason": "user", "entry": "tiktok.com", "last": now - 200 },
+                ] },
         }))
     });
     store.lock().unwrap_or_else(|e| e.into_inner())
@@ -747,9 +765,29 @@ pub fn demo_protection(part: &str) -> serde_json::Value {
 pub fn demo_set_protection(part: &str, body: serde_json::Value) -> serde_json::Value {
     let state = &mut demo_protection_store()[part];
     for (key, value) in body.as_object().into_iter().flatten() {
+        // Block lists are chosen by their ids.
+        if let ("lists", Some(ids), Some(lists)) = (key.as_str(), value.as_array(), state["lists"].as_array_mut()) {
+            for list in lists {
+                let on = ids.contains(&list["id"]);
+                list["on"] = on.into();
+                list["state"] = if on { "ready" } else { "off" }.into();
+            }
+            continue;
+        }
         state[key] = value.clone();
     }
     state.clone()
+}
+
+pub fn demo_check_site(name: &str) -> serde_json::Value {
+    let sites = demo_protection("sites");
+    let entry = |side: &str| {
+        let own = sites[side].as_array()?.iter().filter_map(|e| e.as_str());
+        own.filter(|e| name == *e || name.strip_suffix(e).is_some_and(|front| front.ends_with('.'))).max_by_key(|e| e.len()).map(str::to_owned)
+    };
+    let (blocked, allowed) = (entry("blocked"), entry("allowed"));
+    let blocked = blocked.filter(|b| sites["enabled"] == true && allowed.is_none_or(|a| b.len() > a.len()));
+    serde_json::json!({ "name": name, "blocked": blocked.is_some(), "reason": blocked.as_ref().map(|_| "user"), "entry": blocked })
 }
 
 pub fn demo_ask_action(action: &str, body: serde_json::Value) -> serde_json::Value {
@@ -805,6 +843,16 @@ mod tests {
         assert_eq!(usage.resolution, "1m");
         assert_eq!(usage.series.len(), 5);
         assert!(!usage.series[0].points.is_empty());
+    }
+
+    #[test]
+    fn demo_websites_can_be_changed() {
+        let sites = demo_set_protection("sites", serde_json::json!({ "enabled": true, "blocked": ["example.com"], "allowed": ["news.example.com"], "lists": ["malware"] }));
+        let on: Vec<_> = sites["lists"].as_array().unwrap().iter().filter(|l| l["on"] == true).map(|l| &l["id"]).collect();
+        assert_eq!(on, ["malware"]);
+        for (name, blocked) in [("example.com", true), ("a.example.com", true), ("notexample.com", false), ("news.example.com", false)] {
+            assert_eq!(demo_check_site(name)["blocked"], blocked, "{name}");
+        }
     }
 
     #[test]

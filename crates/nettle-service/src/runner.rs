@@ -355,6 +355,9 @@ pub fn run_with_ready(
     let computer_limit = Arc::new(crate::computer_limit::ComputerLimit::new(
         db_path.with_file_name("computer-limit.json"), Box::new(crate::computer_limit::ThisPc),
     ));
+    let sites = Arc::new(crate::sites::Sites::new(
+        db_path.parent().unwrap_or(std::path::Path::new(".")), Arc::new(crate::sites::ThisPc),
+    ));
     let write_db = Arc::new(Mutex::new(write_db));
     let rules_db = Database::open_read_only(&db_path)
         .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?;
@@ -363,6 +366,7 @@ pub fn run_with_ready(
         fw: Arc::clone(&fw),
         speed: Arc::clone(&speed_limits),
         computer: Arc::clone(&computer_limit),
+        sites: Arc::clone(&sites),
         db: Mutex::new(rules_db),
         write_db: Arc::clone(&write_db),
         alert_tx: alert_tx.clone(),
@@ -408,6 +412,7 @@ pub fn run_with_ready(
         computer_limit: Arc::clone(&computer_limit),
         auto_rules: Arc::clone(&auto_rules),
         protection: Arc::clone(&protection),
+        sites: Arc::clone(&sites),
         lock: Arc::new(crate::lock::Lock::new(match portable_parent {
             Some(_) => None,
             None => Some(Box::new(crate::lock::RegistryStore::default())),
@@ -419,6 +424,17 @@ pub fn run_with_ready(
         .name("nettle-protection".to_string())
         .spawn(move || guard.run())
         .map_err(|e| format!("Failed to spawn the protection thread: {e}"))?;
+    let watched = Arc::clone(&sites);
+    let sites_thread = std::thread::Builder::new()
+        .name("nettle-sites".to_string())
+        .spawn(move || watched.run())
+        .map_err(|e| format!("Failed to spawn the websites thread: {e}"))?;
+    // Nobody waits for the end of this one, as a server may take long to answer.
+    let updated = Arc::clone(&sites);
+    std::thread::Builder::new()
+        .name("nettle-block-lists".to_string())
+        .spawn(move || updated.run_lists())
+        .map_err(|e| format!("Failed to spawn the block list thread: {e}"))?;
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
         .name("nettle-api".to_string())
@@ -469,7 +485,9 @@ pub fn run_with_ready(
         Err(err) => {
             running.store(true, Ordering::SeqCst);
             protection.stop();
+            sites.stop();
             let _ = protection_thread.join();
+            let _ = sites_thread.join();
             let _ = api_thread.join();
             return Err(format!("Failed to start ETW session '{}': {err}", capture_cfg.session_name));
         }
@@ -612,7 +630,9 @@ pub fn run_with_ready(
     computer_limit.stop();
     speed_limits.stop();
     protection.stop();
+    sites.stop();
     let _ = protection_thread.join();
+    let _ = sites_thread.join();
     if let Ok(thread) = rules_thread {
         let _ = thread.join();
     }

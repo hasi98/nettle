@@ -22,6 +22,7 @@ use crate::api::{check_fw_write_guard, clear_rules, create_rule, delete_rule, js
 use crate::computer_limit::Rates;
 use crate::lock::{Lock, Signed};
 use crate::protection::{AnswerDuration, CountrySettings, Mode};
+use crate::sites::SitesSettings;
 use crate::speed_limits::SpeedLimit;
 
 const DAY: i64 = 86_400;
@@ -59,6 +60,9 @@ enum Command {
     AskForget { path: String },
     VpnGuard,
     VpnGuardSet { enabled: bool, adapter: Option<String>, #[serde(default)] programs: Vec<String>, #[serde(default = "yes")] allow_lan: bool },
+    Sites,
+    SitesSet(SitesSettings),
+    SitesCheck { name: String },
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -95,7 +99,10 @@ async fn post_command(State(state): State<ApiState>, peer: Peer, Json(body): Jso
     // Through a `Value`, so that a repeated key means the same thing everywhere.
     let command = serde_json::from_str::<Value>(&body.command).and_then(serde_json::from_value::<Command>);
     // Looking is always allowed, as it is with a GET.
-    if let Ok(command @ (Command::ComputerLimit | Command::AutoRules | Command::Countries | Command::Ask | Command::VpnGuard)) = command {
+    if let Ok(
+        command @ (Command::ComputerLimit | Command::AutoRules | Command::Countries | Command::Ask | Command::VpnGuard | Command::Sites | Command::SitesCheck { .. }),
+    ) = command
+    {
         return answer(away(move || run(&state, command, None)).await);
     }
     let signed = match &body.signed {
@@ -135,6 +142,9 @@ fn run(state: &ApiState, command: Command, signed: Option<Signed>) -> Result<Val
         (Command::VpnGuardSet { enabled, adapter, programs, allow_lan }, _) => {
             state.protection.set_guard(enabled, adapter.as_deref(), programs, allow_lan).map(|s| json!(s))
         }
+        (Command::Sites, _) => Ok(json!(state.sites.status())),
+        (Command::SitesSet(new), _) => state.sites.set(new).map(|s| json!(s)),
+        (Command::SitesCheck { name }, _) => state.sites.check(&name).map(|c| json!(c)),
         (Command::Panic, _) => panic(state),
         (Command::LockPasscode { sealed }, Some(signed)) => {
             state.lock.choose_passcode_signed(signed, sealed.as_ref()).map(|()| json!({}))
@@ -221,7 +231,7 @@ fn limit(state: &ApiState, app: &str, down: Option<u64>, up: Option<u64>, off: b
 }
 
 /// Removes every block and every speed limit, and switches the automatic rules, blocked countries,
-/// questions about new programs and the VPN guard off.
+/// questions about new programs, the VPN guard and blocked websites off.
 fn panic(state: &ApiState) -> Result<Value, String> {
     let cleared = clear_rules(state)?;
     let limits = state.speed_limits.status().limits;

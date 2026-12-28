@@ -3371,7 +3371,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "dns-lookup",
  "ferrisetw",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-lock"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ring",
  "serde",
@@ -3397,20 +3397,21 @@ dependencies = [
 
 [[package]]
 name = "nettle-rules"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "nettle-service"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "axum",
  "ctrlc",
  "nettle-core",
  "nettle-lock",
  "nettle-rules",
+ "nettle-sites",
  "rand 0.8.8",
  "ring",
  "serde",
@@ -3422,6 +3423,13 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.57.0",
  "windows-service",
+]
+
+[[package]]
+name = "nettle-sites"
+version = "1.5.0"
+dependencies = [
+ "ring",
 ]
 
 [[package]]
@@ -6394,7 +6402,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

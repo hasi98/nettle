@@ -9,6 +9,7 @@ import { localProtection, lockApi, remote, remoteProtection } from "./remoteApi"
 import contract from "./remoteTypes.ts?raw";
 
 const input = { name: "Web", host: "web.example.com", user: "", port: null, identity_file: null, view_only: true };
+const sites = { enabled: true, blocked: ["example.com"], allowed: [], lists: ["ads"], block_encrypted_dns: true };
 
 beforeEach(() => { invoke.mockReset().mockResolvedValue(null); listen.mockReset(); });
 
@@ -79,6 +80,9 @@ describe("remote commands", () => {
     expect(await sent(() => protection.setCountries(true, ["CN"], ["/a"]))).toEqual({ cmd: "countries_set", enabled: true, codes: ["CN"], except_apps: ["/a"] });
     expect(await sent(protection.guard)).toEqual({ cmd: "vpn_guard" });
     expect(await sent(() => protection.setGuard(true, draft))).toEqual({ cmd: "vpn_guard_set", enabled: true, ...draft });
+    expect(await sent(protection.sites)).toEqual({ cmd: "sites" });
+    expect(await sent(() => protection.setSites(sites))).toEqual({ cmd: "sites_set", ...sites });
+    expect(await sent(() => protection.checkSite("example.com"))).toEqual({ cmd: "sites_check", name: "example.com" });
   });
 
   it("changes the protection of this PC", async () => {
@@ -88,6 +92,9 @@ describe("remote commands", () => {
     expect(await sent(() => localProtection.setCountries(true, ["CN"], []))).toEqual(["set_countries", { enabled: true, codes: ["CN"], exceptApps: [] }]);
     expect(await sent(() => localProtection.setGuard(true, { adapter: "a", programs: [], allow_lan: true })))
       .toEqual(["set_vpn_guard", { enabled: true, adapter: "a", programs: [], allowLan: true }]);
+    const { block_encrypted_dns: blockEncryptedDns, ...rest } = sites;
+    expect(await sent(() => localProtection.setSites(sites))).toEqual(["set_sites", { ...rest, blockEncryptedDns }]);
+    expect(await sent(() => localProtection.checkSite("example.com"))).toEqual(["check_site", { name: "example.com" }]);
   });
 });
 

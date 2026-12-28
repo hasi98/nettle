@@ -44,17 +44,17 @@ To stop the person at another desktop PC from undoing your changes, [lock it](lo
 | | View only | Allow changes |
 | --- | --- | --- |
 | Speeds, apps, history | yes | yes |
-| Sites and addresses the apps contacted | yes | yes |
+| Sites and addresses the apps contacted, and blocked websites | yes | yes |
 | See speed limits, automatic rules and Protection | yes | yes |
 | Block and unblock apps, change speed limits, automatic rules and Protection | no | yes |
 | Answer questions about new programs | no | yes |
 | Files, screen, keyboard, other settings | no | no |
 
-**Limits & schedules** of another computer needs Nettle 1.3 or newer there, or the Linux version that came with it. Times in its rules are the local time of that computer. **Protection** needs Nettle 1.4 or newer there, or Nettle for Linux 0.4.
+**Limits & schedules** of another computer needs Nettle 1.3 or newer there, or the Linux version that came with it. Times in its rules are the local time of that computer. **Protection** needs Nettle 1.4 or newer there, or Nettle for Linux 0.4. Blocking websites needs Nettle 1.5 or Nettle for Linux 0.5.
 
 Be careful with **Allow only these countries** and the **VPN guard** on a computer you cannot walk to. They can cut off its internet. Nettle itself is never blocked, and neither is the SSH server on Linux, so you can turn them off again from here.
 
-Only allow people you trust: the list of contacted sites is private information.
+Only allow people you trust: the lists of contacted and blocked sites are private information.
 
 ## If it does not connect
 

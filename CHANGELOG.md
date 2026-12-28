@@ -2,6 +2,20 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.5.0] - Unreleased
+
+### Added
+- **Websites**, a new part of **Protection**. It is off until you turn it on. See [the guide](Docs/protection.md#websites).
+  - **Your own list:** block websites in all programs on this PC. Paste names or whole links, one or many at once.
+  - **Block lists** against ads and trackers, and against malware and scams, by HaGeZi and AdGuard. A list is downloaded only after you turn it on. This blocks most ads and trackers, but not those on YouTube, on Facebook or in search results.
+  - **Blocked just now** shows what was blocked and why, with a button to allow it. **Check** tells whether a website is blocked, and by what.
+  - **Block encrypted DNS in browsers**, so that browsers cannot look up websites past Nettle.
+- **Limits & schedules:** a rule can block websites on the days and hours you choose.
+- Both also for other computers in **Remote**, when they run Nettle 1.5 or Nettle for Linux 0.5.
+
+### Changed
+- **Clear all rules** and `nettle-service.exe panic` also turn off blocked websites. Your lists are kept.
+
 ## [1.4.0] - Unreleased
 
 ### Added

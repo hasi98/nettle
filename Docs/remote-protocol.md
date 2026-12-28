@@ -44,6 +44,8 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"countries"}` | `COUNTRIES` | |
 | `{"cmd":"ask"}` | `ASK` | |
 | `{"cmd":"vpn_guard"}` | `VPN_GUARD` | |
+| `{"cmd":"sites"}` | `SITES` | |
+| `{"cmd":"sites_check","name":"example.com"}` | `name, blocked, reason, entry` | |
 | `{"cmd":"icon","app":PATH}` | `png` (base64, or null). Desktop PCs only | |
 | `{"cmd":"lock"}` | `available, locked, open_until, owner: {id, name}, has_passcode, wait_until, admin_account`. `available` is false if that PC cannot be locked, for example with the portable app. An older Nettle answers with an error | |
 | `{"cmd":"lock_challenge"}` | `service, nonce, key, signature` | |
@@ -60,9 +62,10 @@ Speeds are bytes per second, sizes are bytes, and times are Unix seconds. `app` 
 | `{"cmd":"ask_answer","path":PATH,"allow":true,"for":"always"}` | `ASK` | yes |
 | `{"cmd":"ask_forget","path":PATH}` | `ASK` | yes |
 | `{"cmd":"vpn_guard_set","enabled":true,"adapter":ID,"programs":[PATH],"allow_lan":true}` | `VPN_GUARD` | yes |
+| `{"cmd":"sites_set","enabled":true,"blocked":["youtube.com"],"allowed":[],"lists":["ads"],"block_encrypted_dns":false}` | `SITES` | yes |
 | `{"cmd":"panic"}` | `blocks, limits` | yes |
 
-`limit` changes only the directions given. `off` removes both. `panic` also turns off the limit of the whole computer and all automatic rules, which stay saved. From Nettle 1.4 the same goes for the three features of Protection. Answers can contain extra fields, which clients ignore.
+`limit` changes only the directions given. `off` removes both. `panic` also turns off the limit of the whole computer and all automatic rules, which stay saved. From Nettle 1.4 the same goes for the features of Protection. Answers can contain extra fields, which clients ignore.
 
 ## Limits and schedules
 
@@ -81,6 +84,7 @@ A `RULE` to save:
 
 - `id` is `null` for a new rule.
 - `target` can also be `{"kind":"computer"}`, which can only be limited, not blocked.
+- From Nettle 1.5 for Windows and 0.5 for Linux, `target` can also be `{"kind":"websites","sites":["youtube.com"]}`, with 1 to 100 names, only with a schedule and `block`. The names are in lower case, without `www.`, address or path. An older Nettle answers such a rule with an error that starts with `Unknown request.`
 - `days` are the days on which the time starts, 1 is Monday. Times are the local time of the PC that has the rule. If `to` is earlier than `from`, the time ends the next day. If both are the same, the rule works the whole day, from midnight to midnight.
 - `when` can also be `{"kind":"allowance","bytes":N,"period":"day","reset_day":1}`. `period` is `day`, `week` or `month`. `reset_day` is 1 to 7 for a week and 1 to 31 for a month.
 - `then` can also be `{"kind":"limit","down":N,"up":N}`, where one of the two may be `null`.
@@ -121,6 +125,29 @@ From Nettle 1.4 for Windows and Nettle for Linux 0.4. An older Nettle answers th
 - `adapter` is the `id` of one of the `adapters`. `blocking` is true while the VPN is down and the internet is blocked because of it.
 - `available` is false if a feature cannot work on that PC now, and `error` says why. `error` can also be set while a feature is on and has a problem.
 - Names, paths, publishers and hosts come from programs and from the network. Show them as text only.
+
+## Blocked websites
+
+From Nettle 1.5 for Windows and Nettle for Linux 0.5. An older Nettle answers these requests with an error that starts with `Unknown request.`
+
+`SITES`:
+
+```json
+{"enabled":true,"blocked":["youtube.com"],"allowed":["example.com"],"block_encrypted_dns":false,
+ "available":true,"error":null,"note":null,
+ "lists":[{"id":"ads","name":"Ads and trackers","author":"HaGeZi","url":"https://github.com/hagezi/dns-blocklists",
+           "licence":"GPL-3.0","on":true,"state":"ready","domains":100899,"skipped":0,"updated":1766600000,"error":null}],
+ "scheduled":["youtube.com"],"blocked_today":412,
+ "recent":[{"name":"ads.example","count":14,"reason":"list","entry":"ads","last":1766600000}]}
+```
+
+- `sites_set` always sets everything. `lists` holds the ids of the block lists that are on. At most 500 names each in `blocked` and `allowed`. Names include their subdomains. That PC normalises them, and answers with an error that names the first one it refuses and why.
+- `state` is `off`, `loading`, `ready` or `failed`. It is `off` for all lists while `enabled` is false. `ready` with an `error` means that the last update failed and the last copy is in use. `skipped` counts lines that cannot be used.
+- `reason` is `list`, `user`, `schedule` or `encrypted_dns`. `entry` is the id of the list, or the website that the name belongs to.
+- `scheduled` are the websites that automatic rules block now, also while `enabled` is false.
+- `sites_check` for a website that the user allowed answers `blocked: false` with the reason `user` and the entry.
+- `recent` holds the last 100 blocked names. They are private, like the names in `connections`, and are sent under the same conditions.
+- Names, lists and links come from another computer. Show them as text only, and open only `https` links.
 
 ## A locked PC
 
