@@ -385,7 +385,7 @@ pub fn index_if_up(name: &str) -> u32 {
     if usable { read("ifindex").trim().parse().unwrap_or(0) } else { 0 }
 }
 
-fn mapped(ip: IpAddr) -> [u8; 16] {
+pub fn mapped(ip: IpAddr) -> [u8; 16] {
     match ip {
         IpAddr::V4(ip) => ip.to_ipv6_mapped().octets(),
         IpAddr::V6(ip) => ip.octets(),
@@ -400,14 +400,24 @@ fn servers_in(text: &str) -> impl Iterator<Item = IpAddr> + '_ {
     })
 }
 
-/// The DNS servers, and the addresses of this computer.
-fn known_addresses() -> HashMap<[u8; 16], u8> {
-    let mut known = HashMap::new();
+/// Each once.
+pub fn dns_servers() -> Vec<IpAddr> {
+    let mut servers = Vec::new();
     // The second one lists what systemd-resolved asks. The first then only names this computer.
     for file in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
         let text = std::fs::read_to_string(file).unwrap_or_default();
-        known.extend(servers_in(&text).map(|ip| (mapped(ip), DNS_SERVER)));
+        for ip in servers_in(&text).map(|ip| ip.to_canonical()) {
+            if !servers.contains(&ip) {
+                servers.push(ip);
+            }
+        }
     }
+    servers
+}
+
+/// The DNS servers, and the addresses of this computer.
+fn known_addresses() -> HashMap<[u8; 16], u8> {
+    let mut known: HashMap<_, _> = dns_servers().into_iter().map(|ip| (mapped(ip), DNS_SERVER)).collect();
     known.extend(crate::lan::own_addresses().into_iter().take(MAX_ADDRESSES).map(|ip| (mapped(ip), OWN_ADDRESS)));
     known
 }

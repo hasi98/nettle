@@ -21,6 +21,7 @@ use crate::allowance::Meter;
 use crate::enforce::{ComputerRates, Enforcer};
 use crate::history::Unsaved;
 use crate::settings_file::{read, write};
+use crate::sites::Sites;
 use crate::speed_limits::validate_rate;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -64,12 +65,15 @@ struct State {
     damaged: Option<String>,
     /// From the kernel.
     error: Option<String>,
+    /// Why websites are not blocked.
+    site_error: Option<String>,
 }
 
 pub struct Automatic {
     path: PathBuf,
     enforcer: Arc<Enforcer>,
     unsaved: Arc<Mutex<Unsaved>>,
+    sites: Arc<Sites>,
     state: Mutex<State>,
 }
 
@@ -111,6 +115,8 @@ fn source(rule: &AutoRule) -> Source {
         // Stands for the whole computer.
         Target::Computer => vec![String::new()],
         Target::Apps { apps } => apps.clone(),
+        // `sites` blocks those.
+        Target::Websites { .. } => Vec::new(),
     };
     let (block, down, up) = match rule.then {
         Then::Block => (true, None, None),
@@ -150,7 +156,7 @@ impl State {
         let nothing = Now::default();
         let now = self.now.get(&rule.id).unwrap_or(&nothing);
         let names: Vec<String> = match &rule.target {
-            Target::Computer => Vec::new(),
+            Target::Computer | Target::Websites { .. } => Vec::new(),
             Target::Apps { apps } => apps.iter().map(|app| name_of(db, app)).collect(),
         };
         let mut answer = json!(rule);
@@ -160,7 +166,9 @@ impl State {
         answer["used_bytes"] = json!(now.used);
         answer["period_start"] = json!(now.period.map(|p| p.0));
         answer["period_end"] = json!(now.period.map(|p| p.1));
-        answer["error"] = json!(now.error.as_ref().or(self.error.as_ref()));
+        let is_about_sites = matches!(rule.target, Target::Websites { .. });
+        let error = if is_about_sites { &self.site_error } else { &self.error };
+        answer["error"] = json!(now.error.as_ref().or(error.as_ref()));
         answer
     }
 }
@@ -172,7 +180,7 @@ pub fn name_of(db: &Database, exe_path: &str) -> String {
 }
 
 impl Automatic {
-    pub fn load(path: PathBuf, enforcer: Arc<Enforcer>, unsaved: Arc<Mutex<Unsaved>>) -> Self {
+    pub fn load(path: PathBuf, enforcer: Arc<Enforcer>, unsaved: Arc<Mutex<Unsaved>>, sites: Arc<Sites>) -> Self {
         let mut state = State::default();
         match read(&path).and_then(|saved: Saved| saved.check().map(|()| saved)) {
             Ok(saved) => state.saved = saved,
@@ -186,7 +194,7 @@ impl Automatic {
                 state.damaged = Some(error);
             }
         }
-        Self { path, enforcer, unsaved, state: Mutex::new(state) }
+        Self { path, enforcer, unsaved, sites, state: Mutex::new(state) }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -233,6 +241,8 @@ impl Automatic {
         let apps = match &rule.target {
             Target::Computer => None,
             Target::Apps { apps } => Some(apps.as_slice()),
+            // Only on a schedule.
+            Target::Websites { .. } => return Now::default(),
         };
         let meter = match before.meter.filter(|meter| meter.fits(apps, period.0)) {
             Some(meter) => meter,
@@ -270,7 +280,13 @@ impl Automatic {
     }
 
     fn apply(&self, state: &mut State) {
-        let apps = state.active().filter(|rule| rule.target != Target::Computer).map(source).collect();
+        let sites = state.active().filter_map(|rule| match &rule.target {
+            Target::Websites { sites } => Some(sites.clone()),
+            _ => None,
+        });
+        let sites = sites.flatten().collect();
+        state.site_error = self.sites.set_scheduled(sites);
+        let apps = state.active().filter(|rule| matches!(rule.target, Target::Apps { .. })).map(source).collect();
         let error = self.enforcer.set_automatic(apps, state.computer_rates()).err();
         if let Some(error) = error.as_ref().filter(|e| state.error.as_ref() != Some(e)) {
             tracing::error!(%error, "Could not apply the automatic rules");
@@ -429,6 +445,7 @@ fn alert(db: &Database, rule: &AutoRule, bytes: u64, start: i64, now: i64) -> Re
             [app, others @ ..] => format!("{} and {} more", name_of(db, app), others.len()),
             [] => return Ok(()),
         },
+        Target::Websites { .. } => return Ok(()),
     };
     let name = if rule.name.is_empty() { String::new() } else { format!(" ({})", rule.name) };
     let what = if rule.then == Then::Block { "Blocked" } else { "Slowed down" };
@@ -478,7 +495,8 @@ mod tests {
         }
 
         fn load(folder: &Path, unsaved: &Arc<Mutex<Unsaved>>) -> Automatic {
-            Automatic::load(folder.join("auto-rules.json"), Arc::default(), Arc::clone(unsaved))
+            let sites = crate::sites::tests::sites_in(folder);
+            Automatic::load(folder.join("auto-rules.json"), Arc::default(), Arc::clone(unsaved), sites)
         }
 
         fn restart(&mut self) {
@@ -642,5 +660,24 @@ mod tests {
             let at = change + hours * 3600;
             assert_eq!(clock.to_utc(at + offset(at)), at, "{hours}");
         }
+    }
+
+    #[test]
+    fn a_schedule_blocks_websites() {
+        let mut test = Test::new("websites");
+        let mut rule = night();
+        rule["target"] = json!({ "kind": "websites", "sites": ["video.com"] });
+        let blocked = |test: &Test| test.auto.sites.check("m.video.com").unwrap()["reason"].clone();
+        assert_eq!(test.save(rule.clone()).unwrap()["app_names"], json!([]));
+        assert_eq!(blocked(&test), Value::Null);
+        let night = NOON + 11 * 3600;
+        assert_eq!((&test.at(night)[0]["active"], blocked(&test)), (&json!(true), json!("schedule")));
+        test.restart();
+        test.at(night);
+        assert_eq!(blocked(&test), "schedule");
+        test.auto.panic().unwrap();
+        assert_eq!(blocked(&test), Value::Null);
+        rule["when"] = json!({ "kind": "allowance", "period": "day", "bytes": 1, "reset_day": 1 });
+        assert!(test.save(rule).is_err());
     }
 }

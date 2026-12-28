@@ -25,7 +25,7 @@ use nettle_core::usage_labels::LabelUsage;
 use serde::Deserialize;
 
 use crate::api;
-use crate::capture::{self, Apps, Flow, Message};
+use crate::capture::{self, Apps, Flow, Message, Parts};
 use crate::devices::Devices;
 use crate::enforce::Enforcer;
 use crate::history::Unsaved;
@@ -36,7 +36,8 @@ use crate::now_utc_secs;
 use crate::protection::Protection;
 use crate::recent::Recent;
 use crate::rules::Rules;
-use crate::shield::Shield;
+use crate::shield::{self, Shield};
+use crate::sites::{Sites, ThisComputer};
 use crate::who::Who;
 use crate::{alerts, metrics};
 
@@ -299,8 +300,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let protection = Protection::load(
         &nettle_core::paths::data_dir(), default_geo_dir(), settings.geoip_auto_download, Arc::clone(&shield),
     );
+    let sites = Arc::new(Sites::load(&nettle_core::paths::data_dir(), Arc::new(ThisComputer), shield::dns_servers));
     let rules = Rules::load(
         &db_path, limits_path, automatic_path, Arc::clone(&enforcer), Arc::clone(&unsaved_usage), protection,
+        Arc::clone(&sites),
     )?;
 
     let metrics_listener = match settings.metrics_listen {
@@ -318,7 +321,15 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let shared_db = Database::open(&db_path).map_err(|e| format!("Cannot open {}: {e}", db_path.display()))?;
     let shared_db = Arc::new(Mutex::new(shared_db));
 
-    let capture = capture::start(Arc::clone(&stop), apps, Arc::clone(&enforcer), shield, settings.include_loopback)?;
+    let parts = Parts { apps, enforcer, shield, sites: Arc::clone(&sites) };
+    let capture = capture::start(Arc::clone(&stop), parts, settings.include_loopback)?;
+    for (name, work) in [
+        ("nettle-sites", (|sites, stop| sites.forwarder.watch(stop)) as fn(&Sites, &AtomicBool)),
+        ("nettle-lists", |sites, stop| sites.keep_lists(stop)),
+    ] {
+        let (sites, stop) = (Arc::clone(&sites), Arc::clone(&stop));
+        std::thread::Builder::new().name(name.into()).spawn(move || work(&sites, &stop)).map_err(|e| e.to_string())?;
+    }
     tracing::info!(existing_sockets = capture.existing_sockets, "Monitoring started");
 
     let state = Arc::new(api::State {

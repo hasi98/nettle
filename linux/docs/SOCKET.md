@@ -1,6 +1,6 @@
 # Socket requests
 
-`nettle` and `nettled` talk over a Unix socket: one JSON request line per connection, answered with `{"ok": ...}` or `{"error": "..."}`. `nettle bridge` carries the same requests over SSH. Speeds are bytes per second, sizes are bytes, times are Unix seconds. `app` in a request is a path, a name, or part of a name.
+`nettle` and `nettled` talk over a Unix socket: one JSON request line per connection, answered with `{"ok": ...}` or `{"error": "..."}`. `nettle bridge` carries the same requests over SSH. Speeds are bytes per second, sizes are bytes, times are Unix seconds. `app` in a request is a path, a name, or part of a name. A request can be up to 512 KiB.
 
 Answers may gain fields at any time. Clients ignore fields they do not know. Nothing here may be renamed or removed, because the Windows app uses it.
 
@@ -8,7 +8,7 @@ Answers may gain fields at any time. Clients ignore fields they do not know. Not
 
 | Request | Answer |
 | --- | --- |
-| `status` | `version, uptime_secs, today_bytes_down, today_bytes_up, down_bps, up_bps, blocked_apps, limited_apps, uncounted_packets, reverse_dns, include_loopback, geoip_auto_download, geoip_date` (null without country data)`, unread_alerts, database_bytes, metrics_listen` (null when off)`, computer_limit_down, computer_limit_up` (what applies now, null when unlimited)`, active_auto_rules, blocked_countries` (how many, 0 when off)`, ask` (bool)`, waiting_programs, vpn_guard` (bool)`, vpn_guard_blocking` (it is on and the VPN is down) |
+| `status` | `version, uptime_secs, today_bytes_down, today_bytes_up, down_bps, up_bps, blocked_apps, limited_apps, uncounted_packets, reverse_dns, include_loopback, geoip_auto_download, geoip_date` (null without country data)`, unread_alerts, database_bytes, metrics_listen` (null when off)`, computer_limit_down, computer_limit_up` (what applies now, null when unlimited)`, active_auto_rules, blocked_countries` (how many, 0 when off)`, ask` (bool)`, waiting_programs, vpn_guard` (bool)`, vpn_guard_blocking` (it is on and the VPN is down)`, sites` (bool, whether websites are blocked)`, blocked_sites_today` |
 | `live` | `ts, total_down_bps, total_up_bps, dropped_events, apps: [{exe_path, name, down_bps, up_bps}]` |
 | `recent` | `ticks: [LIVE]`, oldest first. LIVE is the `live` answer: one per second for the last 300 seconds, also those without traffic |
 | `flows` | `ts, total_down_bps, total_up_bps, truncated, flows: [FLOW + down_bps, up_bps]`: everything that moved data in the last second, busiest first, at most 2000 |
@@ -54,7 +54,7 @@ View-only connections refuse these. While Nettle is [locked](#lock), they need r
 | `rules` (not a change) | `rules: [{app_name, exe_path, direction, action, expires_at, enabled}]` |
 | `limit`, `app`, `down`, `up`, `off` | `app, exe_path, download_bps, upload_bps` |
 | `limits` (not a change) | `limits: [{app, exe_path, download_bps, upload_bps}], error` |
-| `panic` | `blocks, limits` (how many were removed)`, auto_rules` (how many were turned off)`, computer_limit` (whether there was one)`, countries, ask, vpn_guard` (whether each was on). These three keep their settings |
+| `panic` | `blocks, limits` (how many were removed)`, auto_rules` (how many were turned off)`, computer_limit` (whether there was one)`, countries, ask, vpn_guard, sites` (whether each was on). These four keep their settings |
 
 `block` and `limit` change only the directions given. With `replace: true` (default false) the other direction is unblocked or unlimited in the same step.
 
@@ -82,7 +82,7 @@ View-only connections refuse these. While Nettle is [locked](#lock), they need r
 - `download_bps` and `upload_bps` in COMPUTER are what somebody set, `active_...` is what applies now, together with automatic rules. `source` is `auto` when an automatic rule decides at least one direction, `manual` when none does, and null without a limit.
 - Speeds are 64 KiB/s to 1 GiB/s, or null for no limit.
 - A rule is `{id, name, enabled, target, when, then}`. RULE adds `app_names, active, next_change, used_bytes, period_start, period_end, error`. Unknown fields are ignored, so a RULE can be sent back after changing it.
-- `target` is `{"kind": "computer"}` or `{"kind": "apps", "apps": [PATH, ...]}` with 1 to 32 apps.
+- `target` is `{"kind": "computer"}` or `{"kind": "apps", "apps": [PATH, ...]}` with 1 to 32 apps, or `{"kind": "websites", "sites": ["youtube.com"]}` with 1 to 100 websites. Websites need a schedule and `block`.
 - `when` is `{"kind": "schedule", "days": [1, 2], "from": "22:00", "to": "07:00"}` or `{"kind": "allowance", "bytes": 5000000000, "period": "month", "reset_day": 1}`. Days go from 1 (Monday) to 7 (Sunday), and times are local times of this computer. When `to` is before `from`, the rule ends on the next day; when they are equal, it lasts all day. `period` is `day`, `week` or `month`. `reset_day` is 1 to 7 for a week and 1 to 31 for a month.
 - `then` is `{"kind": "block"}` or `{"kind": "limit", "down": 500000, "up": null}`. The whole computer cannot be blocked.
 - An allowance counts download and upload of all its apps together, without the local network. When it is used up, there is one alert of the kind `data-plan`. `next_change` is when a schedule starts or ends next, or when a used-up allowance ends, otherwise null. `used_bytes`, `period_start` and `period_end` are null for a schedule.
@@ -113,6 +113,23 @@ View-only connections refuse these. While Nettle is [locked](#lock), they need r
 - `adapter` is the name of a network interface, which is also its `id`. It does not have to exist: then the internet is blocked until it does. `programs` are those of the VPN, which may use every interface; `program` in `adapters` is a suggestion, or null. While the VPN is down, all programs may ask the DNS servers of this computer. While it is up, DNS outside of it is blocked, also to a router in the local network.
 - Older services answer these requests with an error.
 
+### Websites
+
+| Request | Answer |
+| --- | --- |
+| `sites` (not a change) | SITES: `{enabled, blocked, allowed, block_encrypted_dns, available, error, note, lists: [{id, name, author, url, licence, on, state, domains, skipped, updated, error}], scheduled, blocked_today, recent: [{name, count, reason, entry, last}]}` |
+| `sites_set`, `enabled`, `blocked`, `allowed`, `lists`, `block_encrypted_dns` | SITES. Replaces all of it, so every field is needed. `lists` are the ids of the block lists that are on |
+| `sites_check`, `name` (not a change) | `name, blocked, reason, entry` |
+
+- A website includes everything below it. Names are changed to lower case, without `www.`, address or path. An error names the first one that is refused. At most 500 each in `blocked` and `allowed`.
+- The most exact entry of the user wins, and an entry of the user wins over a block list.
+- `available` is false when this kernel cannot do it; `error` then says why, and turning it on is refused. `note` is null or something to know, for people.
+- `state` is `off`, `loading`, `ready` or `failed`, and `off` for all lists while `enabled` is false. `ready` with an `error` means that the last update failed and the last copy is in use. `skipped` counts lines that cannot be used. `updated` can be null.
+- `reason` is `list`, `user`, `schedule` or `encrypted_dns`. `entry` is the id of the list, or the website that the name belongs to. For a website that the user allowed, `sites_check` answers `blocked: false`, `user` and the entry.
+- `scheduled` are the websites that automatic rules block now, also while `enabled` is false. A rule wins over an equal name in `allowed`, but an allowed website below it passes while `enabled` is true.
+- `recent` holds the last 100 blocked names, newest first, only in memory. `blocked_today` starts at 0 with the service and at midnight.
+- Older services answer these requests with an error.
+
 ## Lock
 
 With the lock on, members of the group `nettle` can look at everything, but changes are refused with exactly `Nettle is locked on this PC.` The service asks the kernel which user is at the other end of the socket. Root, also through `sudo` or `pkexec`, may always make changes. The messages for the managing PC are those of the Windows app, described in `Docs/remote-protocol.md` of the repository.
@@ -138,6 +155,6 @@ LOCK is `{available, locked, open_until, owner: {id, name}, has_passcode, wait_u
 - A passcode has 6 to 128 characters. After 5 wrong tries there is a wait of 1 minute, which doubles with each further one, up to an hour. A restart does not shorten it.
 - A new lock starts closed and without a passcode. Only root can set one, unless `grant` was true. A grant lets any member of the group set the passcode, whoever is first, so ask for it only when a `lock_set_passcode` follows at once. `grant` together with an owner is refused: that PC sends the passcode itself.
 - `owner.id` is the Ed25519 key of the managing PC, 64 hex digits. `owner.name` is one line of 1 to 40 characters: letters and digits of any language, single spaces inside, and `- _ . , ' ( ) + & #`. It cannot start with `-`. Anything else is refused.
-- `signed` accepts the commands `block`, `unblock`, `limit`, `computer_limit_set`, `auto_rule_save`, `auto_rule_delete`, `countries_set`, `ask_set`, `ask_answer`, `ask_forget`, `vpn_guard_set`, `panic`, `lock_passcode` with `sealed` (or null), and `lock_off`. `app` and the `apps` of a rule must be full paths of programs that Nettle knows. A rule can keep the paths it already has, and so can the lists of excepted and VPN programs. `path` can also be a program that waits for an answer or has one, and `programs` one that `vpn_guard` suggests. The last two answer `{}` and cannot be sent without a signature.
+- `signed` accepts the commands `block`, `unblock`, `limit`, `computer_limit_set`, `auto_rule_save`, `auto_rule_delete`, `countries_set`, `ask_set`, `ask_answer`, `ask_forget`, `vpn_guard_set`, `sites_set`, `panic`, `lock_passcode` with `sealed` (or null), and `lock_off`. `app` and the `apps` of a rule must be full paths of programs that Nettle knows. A rule can keep the paths it already has, and so can the lists of excepted and VPN programs. `path` can also be a program that waits for an answer or has one, and `programs` one that `vpn_guard` suggests. The last two answer `{}` and cannot be sent without a signature.
 - A restart of the service closes an open lock and ends a grant.
 - Older services answer all of these with an error.

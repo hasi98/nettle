@@ -17,6 +17,7 @@ use crate::enforce::{ComputerRates, Enforcer};
 use crate::history::Unsaved;
 use crate::now_utc_secs;
 use crate::protection::{countries, vpn_guard, Protection};
+use crate::sites::{self, Sites};
 use crate::speed_limits::{SpeedLimit, SpeedManager};
 
 pub struct Rules {
@@ -26,6 +27,7 @@ pub struct Rules {
     limits: SpeedManager,
     automatic: Automatic,
     pub protection: Protection,
+    pub sites: Arc<Sites>,
 }
 
 fn clock() -> Clock<'static> {
@@ -55,11 +57,12 @@ impl Rules {
         enforcer: Arc<Enforcer>,
         unsaved: Arc<Mutex<Unsaved>>,
         protection: Protection,
+        sites: Arc<Sites>,
     ) -> Result<Self, String> {
         let db = Database::open(db_path).map_err(text)?;
         let limits = SpeedManager::new(limits_path, &db, Arc::clone(&enforcer));
-        let automatic = Automatic::load(automatic_path, Arc::clone(&enforcer), unsaved);
-        let rules = Self { db: Mutex::new(db), enforcer, limits, automatic, protection };
+        let automatic = Automatic::load(automatic_path, Arc::clone(&enforcer), unsaved, Arc::clone(&sites));
+        let rules = Self { db: Mutex::new(db), enforcer, limits, automatic, protection, sites };
         rules.expire()?;
         rules.evaluate();
         if let Some(error) = rules.limits.status().error {
@@ -269,9 +272,12 @@ impl Rules {
         self.automatic.apps_of(id)
     }
 
-    /// Apps can be given by name or path, as for a block.
+    /// Apps can be given by name or path, as for a block, and websites as people type them.
     pub fn save_automatic_rule(&self, rule: Value) -> Result<Value, String> {
         let mut rule: AutoRule = serde_json::from_value(rule).map_err(|e| format!("This is not a rule: {e}."))?;
+        if let Target::Websites { sites } = &mut rule.target {
+            *sites = sites::sites(sites)?;
+        }
         // Before anything is looked up or registered.
         rule.validate()?;
         let mut db = self.db();
@@ -388,11 +394,29 @@ impl Rules {
         Ok(answer)
     }
 
+    /// The change log is not the place for names of websites.
+    pub fn set_sites(&self, settings: sites::Settings) -> Result<Value, String> {
+        self.sites.set(settings)?;
+        let answer = self.sites.status();
+        if answer["enabled"] == true {
+            let count = |field: &str| answer[field].as_array().map_or(0, Vec::len);
+            let lists = answer["lists"].as_array().into_iter().flatten().filter(|list| list["on"] == true);
+            let lists: Vec<&str> = lists.filter_map(|list| list["id"].as_str()).collect();
+            let lists = if lists.is_empty() { "none".into() } else { lists.join(" ") };
+            let (blocked, allowed) = (count("blocked"), count("allowed"));
+            log(&self.db(), "enable", &format!("Websites: {blocked} blocked, {allowed} allowed, block lists: {lists}"));
+        } else {
+            log(&self.db(), "disable", "Blocking of websites turned off");
+        }
+        Ok(answer)
+    }
+
     pub fn panic(&self) -> Result<Value, String> {
         // Free the network first. Saving that comes second.
         let freed = self.enforcer.set_blocks(&[]);
         let freed = freed.and(self.enforcer.set_automatic(Vec::new(), (None, None)));
         let protection = self.protection.panic();
+        let sites = self.sites.panic();
         let limits = self.limits.clear();
         let db = &mut self.db();
         let automatic = self.automatic.panic();
@@ -406,9 +430,13 @@ impl Rules {
         if countries || ask || vpn_guard {
             log(db, "disable", "Blocked countries, asking about new programs, and the VPN guard turned off");
         }
+        let sites = sites?;
+        if sites {
+            log(db, "disable", "Blocking of websites turned off");
+        }
         Ok(json!({
             "blocks": blocks?, "limits": limits?, "auto_rules": rules, "computer_limit": computer,
-            "countries": countries, "ask": ask, "vpn_guard": vpn_guard,
+            "countries": countries, "ask": ask, "vpn_guard": vpn_guard, "sites": sites,
         }))
     }
 

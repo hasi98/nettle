@@ -24,6 +24,7 @@ use crate::dns_packet;
 use crate::enforce::{key_of, network_of, AppKey, Enforcer, KernelMaps, APP_LEN, OWNER_LEN};
 use crate::protection::Refused;
 use crate::shield::{Refusal, Shield, ShieldMaps, VPN_GUARD};
+use crate::sites::{SiteMaps, Sites};
 
 const PROGRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nettled.bpf.o"));
 const DRAIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -32,6 +33,24 @@ const OPTIONAL: [(&str, &str); 2] = [
     ("on_accept", "This kernel cannot tell which program accepts a connection, so services started by systemd sockets are shown as systemd"),
     ("on_mptcp", "This kernel cannot show Multipath TCP connections"),
 ];
+
+/// These exist twice in nettled.bpf.c, as `on_...` and without the DNS forwarder as `plain_...`.
+const WITH_FORWARDER: [&str; 6] = ["connect4", "connect6", "sendmsg4", "sendmsg6", "ingress", "egress"];
+/// Only for the DNS forwarder.
+const RECEIVING: [&str; 2] = ["on_recvmsg4", "on_recvmsg6"];
+const NO_SITES: &str = "This kernel does not let Nettle look at DNS questions, so websites cannot be blocked.";
+
+/// Whether a program is part of this version of the kernel programs. All others always are.
+fn is_part(program: &str, sites: bool) -> bool {
+    if RECEIVING.contains(&program) {
+        return sites;
+    }
+    match program.split_once('_') {
+        Some(("on", hook)) if WITH_FORWARDER.contains(&hook) => sites,
+        Some(("plain", _)) => !sites,
+        _ => true,
+    }
+}
 
 pub enum Message {
     /// Traffic during the `seconds` before `now`, sent every second even when empty. `lost` counts
@@ -377,35 +396,48 @@ fn drain(
     found
 }
 
+/// The parts of the service that work with the kernel programs.
+pub struct Parts {
+    pub apps: Apps,
+    pub enforcer: Arc<Enforcer>,
+    pub shield: Arc<Shield>,
+    pub sites: Arc<Sites>,
+}
+
 fn run(
     stop: &AtomicBool,
-    apps: &Apps,
-    enforcer: &Enforcer,
-    shield: &Shield,
+    Parts { apps, enforcer, shield, sites }: &Parts,
     loopback: bool,
     out: &Sender<Message>,
     ready: &Sender<Result<usize, String>>,
 ) -> Result<(), String> {
     let text = |what: &'static str| move |e: libbpf_rs::Error| format!("{what}: {e:#}");
     let cgroup = File::open("/sys/fs/cgroup").map_err(|e| format!("Cannot open /sys/fs/cgroup: {e}"))?;
-    let load = |skipped: &[usize]| {
+    let load = |skipped: &[usize], with_sites: bool| {
         let mut object = ObjectBuilder::default().open_memory(PROGRAM)?;
         for mut program in object.progs_mut() {
-            if skipped.iter().any(|i| program.name() == OPTIONAL[*i].0) {
+            let part = program.name().to_str().is_some_and(|name| is_part(name, with_sites));
+            if !part || skipped.iter().any(|i| program.name() == OPTIONAL[*i].0) {
                 program.set_autoload(false);
             }
         }
         object.load()
     };
     // One program that the kernel refuses makes all of them fail, so leave out as few as possible.
-    let mut loaded = load(&[]);
-    for skipped in [&[1][..], &[0], &[0, 1]] {
+    let mut with_sites = true;
+    let mut loaded = load(&[], true);
+    for (skipped, sites) in [
+        (&[1][..], true), (&[0], true), (&[0, 1], true), (&[], false), (&[1], false), (&[0], false), (&[0, 1], false),
+    ] {
         let Err(error) = &loaded else { break };
         tracing::debug!(%error, "Trying again with fewer kernel programs");
-        loaded = load(skipped);
+        (loaded, with_sites) = (load(skipped, sites), sites);
         if loaded.is_ok() {
             for i in skipped {
                 tracing::warn!("{}", OPTIONAL[*i].1);
+            }
+            if !sites {
+                tracing::warn!("{NO_SITES}");
             }
         }
     }
@@ -417,6 +449,7 @@ fn run(
     };
     let (flows, lost, owners, seen) = (map("flows")?, map("lost")?, map("owners")?, map("seen")?);
     let (app_events, dns_events, refusal_events) = (map("app_events")?, map("dns_events")?, map("refusals")?);
+    let server_events = map("servers")?;
     let refusals: RefCell<Vec<Refusal>> = RefCell::default();
 
     let mut builder = RingBufferBuilder::new();
@@ -442,6 +475,14 @@ fn run(
             0
         })
         .map_err(text("Cannot read what was refused"))?;
+    builder
+        .add(&server_events, |data: &[u8]| {
+            if let Ok(address) = <[u8; 16]>::try_from(data) {
+                sites.forwarder.found(Ipv6Addr::from(address).into());
+            }
+            0
+        })
+        .map_err(text("Cannot read DNS servers"))?;
     let ring = builder.build().map_err(text("Cannot create the event reader"))?;
 
     enforcer.connect(KernelMaps { rules: map("rules")?, computer: map("computer")?, tunnels: map("tunnels")? })?;
@@ -451,6 +492,17 @@ fn run(
         ranges: map("ranges")?,
         addresses: map("addresses")?,
     })?;
+    sites.forwarder.connect(if with_sites {
+        Ok(Arc::new(SiteMaps {
+            forwarder: map("forwarder")?,
+            listeners: map("listeners")?,
+            origins: map("origins")?,
+            askers: map("askers")?,
+            owners: map("owners")?,
+        }))
+    } else {
+        Err(NO_SITES.into())
+    });
     // The kernel detaches the programs when these close, including after a crash.
     let mut links: Vec<Link> = Vec::new();
     for program in object.progs_mut() {
@@ -461,6 +513,9 @@ fn run(
                     Err(error) => tracing::warn!(%error, "{warning}"),
                 }
             }
+            continue;
+        }
+        if !program.name().to_str().is_some_and(|name| is_part(name, with_sites)) {
             continue;
         }
         links.push(program.attach_cgroup(cgroup.as_raw_fd()).map_err(text("Cannot start monitoring"))?);
@@ -496,6 +551,7 @@ fn run(
                 .and_then(|v| Some(u64::from_ne_bytes(v.try_into().ok()?)))
                 .unwrap_or(0);
             if out.send(Message::Traffic { flows: read, now, seconds, lost }).is_err() || stopping {
+                sites.forwarder.set_policy(None);
                 return Ok(());
             }
         }
@@ -511,9 +567,7 @@ pub struct Capture {
 /// Starts monitoring and returns once the kernel programs are attached.
 pub fn start(
     stop: Arc<AtomicBool>,
-    apps: Apps,
-    enforcer: Arc<Enforcer>,
-    shield: Arc<Shield>,
+    parts: Parts,
     loopback: bool,
 ) -> Result<Capture, String> {
     let (out, messages) = mpsc::channel();
@@ -521,11 +575,33 @@ pub fn start(
     let thread = std::thread::Builder::new()
         .name("nettle-capture".into())
         .spawn(move || {
-            if let Err(error) = run(&stop, &apps, &enforcer, &shield, loopback, &out, &ready) {
+            if let Err(error) = run(&stop, &parts, loopback, &out, &ready) {
                 let _ = ready.send(Err(error));
             }
         })
         .map_err(|e| e.to_string())?;
     let existing_sockets = started.recv().map_err(|_| "The capture thread stopped".to_string())??;
     Ok(Capture { messages, existing_sockets, thread })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_hook_has_one_program_with_and_one_without_the_forwarder() {
+        let source = include_str!("../bpf/nettled.bpf.c");
+        let names: Vec<&str> = source
+            .lines()
+            .filter_map(|line| line.strip_prefix("int ")?.split('(').next())
+            .filter(|name| name.starts_with("on_") || name.starts_with("plain_") || *name == "tag_socket")
+            .collect();
+        for hook in WITH_FORWARDER {
+            assert!(names.contains(&&*format!("on_{hook}")) && names.contains(&&*format!("plain_{hook}")), "{hook}");
+        }
+        assert!(RECEIVING.iter().all(|name| names.contains(name)));
+        let part = |sites: bool| names.iter().filter(|name| is_part(name, sites)).count();
+        // tag_socket, on_accept and on_mptcp are always there.
+        assert_eq!((names.len(), part(true), part(false)), (17, 11, 9));
+    }
 }

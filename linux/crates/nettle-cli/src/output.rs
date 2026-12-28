@@ -62,6 +62,10 @@ pub fn status(v: &Value) -> String {
         let state = if v["vpn_guard_blocking"] == true { "the VPN is down, so the internet is blocked" } else { "on" };
         out.push_str(&format!("\nVPN guard: {state}\n"));
     }
+    if v["sites"] == true {
+        let today = number(&v["blocked_sites_today"]);
+        out.push_str(&format!("\nWebsites are blocked, {today} times today. See: nettle sites\n"));
+    }
     let unread = number(&v["unread_alerts"]);
     if unread > 0 {
         out.push_str(&format!("\nUnread alerts: {unread}. See them with: nettle alerts --unread\n"));
@@ -745,6 +749,8 @@ pub fn auto_rule_parts(rule: &Value) -> [String; 3] {
     };
     let target = if rule["target"]["kind"] == "computer" {
         "whole computer".into()
+    } else if rule["target"]["kind"] == "websites" {
+        rows(&rule["target"]["sites"]).iter().map(text).collect::<Vec<_>>().join(", ")
     } else {
         rows(&rule["app_names"]).iter().map(text).collect::<Vec<_>>().join(", ")
     };
@@ -930,6 +936,77 @@ pub fn vpn_guard(v: &Value) -> String {
     out + &warning(&v["error"])
 }
 
+/// Why a website is blocked.
+fn site_reason(v: &Value) -> String {
+    match v["reason"].as_str() {
+        Some("list") => format!("block list {}", text(&v["entry"])),
+        Some("user") => format!("your list, {}", text(&v["entry"])),
+        Some("schedule") => format!("automatic rule, {}", text(&v["entry"])),
+        Some("encrypted_dns") => "encrypted DNS".into(),
+        _ => "-".into(),
+    }
+}
+
+pub fn sites(v: &Value) -> String {
+    let names = |field: &str| rows(&v[field]).iter().map(text).collect::<Vec<_>>().join(", ");
+    let is_on = v["enabled"] == true;
+    let mut out = if is_on {
+        format!("Websites are blocked. Today: {}\n", count(number(&v["blocked_today"]), "time", "times"))
+    } else {
+        "Blocking of websites is off. Start with, for example: nettle sites block youtube.com\n".into()
+    };
+    for (title, field) in [("Blocked", "blocked"), ("Allowed", "allowed"), ("Blocked by automatic rules now", "scheduled")] {
+        let names = names(field);
+        if !names.is_empty() {
+            out.push_str(&format!("{title}: {names}\n"));
+        }
+    }
+    if v["block_encrypted_dns"] == true {
+        out.push_str("Browsers are kept from switching to encrypted DNS by themselves.\n");
+    }
+    let lists: Vec<Vec<Cell>> = rows(&v["lists"])
+        .iter()
+        .map(|list| {
+            let state = match list["state"].as_str() {
+                Some("off") if list["on"] == true => Cell::from("on, but blocking is off").color(Color::Dim),
+                Some("off") => Cell::from("off").color(Color::Dim),
+                Some("failed") => Cell::from("failed").color(Color::Red),
+                _ => Cell::from(text(&list["state"])),
+            };
+            let names = if number(&list["domains"]) > 0 { number(&list["domains"]).to_string() } else { "-".into() };
+            let updated = if list["updated"].is_i64() { date(&list["updated"]) } else { "-".into() };
+            vec![text(&list["id"]).into(), state, names.into(), updated.into(), text(&list["name"]).into(), text(&list["author"]).into()]
+        })
+        .collect();
+    if !lists.is_empty() {
+        out.push_str(&format!("\n{}", table(&["BLOCK LIST", "STATE", ">WEBSITES", "UPDATED", "~NAME", "BY"], &lists)));
+    }
+    let recent: Vec<Vec<Cell>> = rows(&v["recent"])
+        .iter()
+        .take(20)
+        .map(|r| [date_time(&r["last"]), number(&r["count"]).to_string(), text(&r["name"]), site_reason(r)].map(Cell::from).into())
+        .collect();
+    if !recent.is_empty() {
+        out.push_str(&format!("\n{}", table(&["LAST TRY", ">TRIES", "^BLOCKED", "~BECAUSE OF"], &recent)));
+    }
+    for list in rows(&v["lists"]).iter().filter(|list| list["error"].is_string()) {
+        out.push_str(&format!("\nBlock list {}: {}\n", text(&list["id"]), text(&list["error"])));
+    }
+    if v["note"].is_string() {
+        out.push_str(&format!("\nNote: {}\n", text(&v["note"])));
+    }
+    out + &warning(&v["error"])
+}
+
+pub fn site_checked(v: &Value) -> String {
+    let name = text(&v["name"]);
+    match (v["blocked"] == true, v["reason"].is_string()) {
+        (true, _) => format!("{name} is blocked: {}\n", site_reason(v)),
+        (false, true) => format!("{name} is allowed: {}\n", site_reason(v)),
+        (false, false) => format!("{name} is not blocked\n"),
+    }
+}
+
 pub fn panic(v: &Value) -> String {
     let mut out = format!("Removed {} blocks and {} speed limits. ", number(&v["blocks"]), number(&v["limits"]));
     if v["computer_limit"] == true {
@@ -940,8 +1017,12 @@ pub fn panic(v: &Value) -> String {
         out.push_str(&format!("Turned off {}. ", count(rules, "automatic rule", "automatic rules")));
     }
     let on = |field: &str, name: &'static str| (v[field] == true).then_some(name);
-    let off: Vec<&str> =
-        [on("countries", "blocked countries"), on("ask", "asking"), on("vpn_guard", "the VPN guard")].into_iter().flatten().collect();
+    let off: Vec<&str> = [
+        on("countries", "blocked countries"), on("ask", "asking"), on("vpn_guard", "the VPN guard"), on("sites", "blocked websites"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if !off.is_empty() {
         out.push_str(&format!("Turned off {}. ", off.join(", ")));
     }
@@ -985,6 +1066,9 @@ mod tests {
             ask(&json!({ "waiting": [{ "name": bad, "host": bad, "path": bad, "protocol": bad }],
                 "answers": [{ "name": bad, "path": bad }] })),
             vpn_guard(&json!({ "enabled": true, "adapter_name": bad, "programs": [bad], "adapters": [{ "name": bad, "program": bad }] })),
+            sites(&json!({ "enabled": true, "blocked": [bad], "note": bad, "error": bad, "recent": [{ "name": bad, "entry": bad, "reason": "list" }],
+                "lists": [{ "id": bad, "name": bad, "author": bad, "state": bad, "error": bad }] })),
+            site_checked(&json!({ "name": bad, "blocked": true, "reason": "user", "entry": bad })),
         ] {
             assert!(!out.contains('\u{1b}'), "{out}");
         }
@@ -1093,6 +1177,12 @@ mod tests {
             assert!(out.contains(part), "{part} in {out}");
         }
         assert!(!out.contains('\u{1b}'));
+        let sites = json!({
+            "id": 3, "enabled": true, "active": true, "app_names": [], "then": { "kind": "block" },
+            "target": { "kind": "websites", "sites": ["a.com", "b.com"] },
+            "when": { "kind": "schedule", "days": [1], "from": "09:00", "to": "17:00" },
+        });
+        assert_eq!(auto_rule_parts(&sites), ["block", "a.com, b.com", "Mon 09:00-17:00"]);
         let limited = computer_limited(&json!({ "download_bps": 1_000_000, "source": "manual" }));
         assert_eq!(limited, "Limited the whole computer: down 1.00 MB/s, up no limit\n");
         assert!(panic(&json!({ "blocks": 0, "limits": 0, "auto_rules": 1 })).contains("Turned off 1 automatic rule. "));
@@ -1103,6 +1193,13 @@ mod tests {
         let guard = |on: bool, up: bool| vpn_guard(&json!({ "enabled": on, "adapter_name": "wg0", "adapter_up": up }));
         assert!(guard(true, true).starts_with("Protected") && guard(false, true).contains("off"));
         assert!(guard(true, false).contains("(wg0) is down, so the internet is blocked"));
+        let blocked = json!({ "name": "ads.a.com", "count": 14, "reason": "list", "entry": "ads", "last": 1_766_600_000 });
+        let out = sites(&json!({ "enabled": true, "blocked": ["a.com"], "blocked_today": 14, "recent": [blocked] }));
+        assert!(out.contains("Today: 14 times\nBlocked: a.com\n") && out.contains("block list ads"), "{out}");
+        let check = |blocked: bool, reason: Value| site_checked(&json!({ "name": "a.com", "blocked": blocked, "reason": reason, "entry": "a.com" }));
+        assert_eq!(check(true, json!("schedule")), "a.com is blocked: automatic rule, a.com\n");
+        assert_eq!(check(false, json!("user")), "a.com is allowed: your list, a.com\n");
+        assert_eq!(check(false, Value::Null), "a.com is not blocked\n");
         let list = json!({ "enabled": false, "codes": ["CN", "RU"], "error": null });
         assert!(countries(&list).contains("On the list: CN, RU"));
         let out = ask(&json!({

@@ -11,14 +11,15 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+/// As in the service.
+const MAX_REQUEST_BYTES: u64 = 512 * 1024;
 /// More than one, so that loading a long history does not hold up the live speeds.
 const WORKERS: usize = 4;
 /// Everything else counts as a change, so a new command is refused in view-only mode until it is added.
-const VIEW_COMMANDS: [&str; 24] = [
+const VIEW_COMMANDS: [&str; 26] = [
     "status", "live", "recent", "apps", "usage", "history", "connections", "rules", "limits", "flows", "feed", "ports",
     "breakdown", "alerts", "plan", "devices", "log", "metrics", "lock", "computer_limit",
-    "auto_rules", "countries", "ask", "vpn_guard",
+    "auto_rules", "countries", "ask", "vpn_guard", "sites", "sites_check",
 ];
 
 type Answer = Result<Value, String>;
@@ -118,7 +119,8 @@ mod tests {
             "block", "unblock", "limit", "panic", "alerts_read", "alerts_mute", "alerts_kind", "plan_set", "plan_off",
             "device_scan", "device_rename", "device_watch", "lock_challenge", "signed", "lock_open", "lock_close",
             "lock_remove", "lock_set_passcode", "lock_on", "lock_grant", "computer_limit_set", "auto_rule_save",
-            "auto_rule_delete", "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "added-later",
+            "auto_rule_delete", "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set",
+            "added-later",
         ] {
             let line = format!("{}\n", json!({ "id": 1, "request": { "cmd": command } }));
             let (hello, answers) = talk(&line, true);
@@ -143,7 +145,7 @@ mod tests {
     fn survives_nonsense_and_stops_at_a_request_that_is_too_long() {
         let (_, answers) = talk("hello\n{}\n{\"id\":3,\"request\":{\"cmd\":\"apps\"}}\n", true);
         assert_eq!(answers["3"]["ok"]["cmd"], json!("apps"));
-        let long = format!("{}\n{{\"id\":3,\"request\":{{\"cmd\":\"apps\"}}}}\n", " ".repeat(70_000));
+        let long = format!("{}\n{{\"id\":3,\"request\":{{\"cmd\":\"apps\"}}}}\n", " ".repeat(600_000));
         assert!(talk(&long, false).1.is_empty());
     }
 

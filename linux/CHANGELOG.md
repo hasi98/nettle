@@ -1,6 +1,21 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog of Nettle for Linux
 
+## [0.5.0] - unreleased
+
+### Added
+- `nettle sites`: block websites for all programs on this computer, and ads and trackers with block lists. A website includes everything below it.
+- Block lists by HaGeZi and AdGuard. They are downloaded once a day, and only while they are on.
+- `nettle sites check` says whether a website is blocked and why, and `nettle sites` shows what was blocked since the service started.
+- `nettle sites encrypted-dns on` keeps browsers from switching to encrypted DNS by themselves.
+- `nettle auto add block --site`: block websites at certain times.
+- `nettle status` and `nettle report` show whether websites are blocked. The report never contains their names.
+- Another PC that manages the lock can set all of this too.
+
+### Changed
+- `nettle panic` also turns off blocking of websites. It keeps the lists.
+- Requests on the socket can be up to 512 KiB.
+
 ## [0.4.0] - unreleased
 
 ### Added

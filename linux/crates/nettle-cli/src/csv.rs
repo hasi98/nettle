@@ -146,6 +146,11 @@ pub fn vpn_guard(v: &Value) -> String {
     table(&["name", "up", "likely_vpn", "program"], &v["adapters"])
 }
 
+/// What was blocked since the service started.
+pub fn sites(v: &Value) -> String {
+    table(&["name", "count", "reason", "entry", "last"], &v["recent"])
+}
+
 pub fn log(v: &Value) -> String {
     table(&["ts", "action", "detail", "actor"], &v["log"])
 }

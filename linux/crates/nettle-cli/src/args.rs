@@ -337,7 +337,25 @@ Examples:
         #[command(subcommand)]
         change: Option<GuardChange>,
     },
-    /// Remove every block and speed limit, and turn off automatic rules, blocked countries, asking and the VPN guard
+    /// Block websites, ads and trackers
+    #[command(after_help = "\
+A name includes everything below it: youtube.com also blocks m.youtube.com. Programs that use
+encrypted DNS of their own, and containers, are not covered.
+Block lists: ads, ads-strict, malware, adguard. They are downloaded only while they are on.
+
+Examples:
+  nettle sites block youtube.com
+  nettle sites allow example.com    Works also when a block list has it
+  nettle sites list on ads
+  nettle sites check example.com    Is it blocked, and why?
+  nettle sites off                  Keeps everything for: nettle sites on
+  nettle auto add block --site youtube.com --days mon-fri --from 09:00 --to 17:00")]
+    Sites {
+        #[command(subcommand)]
+        change: Option<SiteChange>,
+    },
+    /// Remove every block and speed limit, and turn off automatic rules, blocked countries and websites, asking and
+    /// the VPN guard
     Panic,
     /// Show the lock, or let only people with permission change anything
     #[command(after_help = "\
@@ -445,6 +463,42 @@ pub enum GuardChange {
     Off,
 }
 
+#[derive(Subcommand)]
+pub enum SiteChange {
+    /// Block these websites too
+    Block {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Never block these websites because of a block list or a larger block
+    Allow {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Take websites off your own lists
+    Remove {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Turn a block list on or off, for example: nettle sites list on ads
+    List {
+        #[arg(value_enum)]
+        switch: Switch,
+        id: String,
+    },
+    /// Show whether a website is blocked, and why
+    Check { name: String },
+    /// Block what is on the lists
+    On,
+    /// Block no website, and keep the lists
+    Off,
+    /// Stop browsers from switching to encrypted DNS by themselves
+    EncryptedDns {
+        #[arg(value_enum)]
+        switch: Switch,
+    },
+}
+
 #[derive(Args)]
 pub struct Alerts {
     /// Only alerts that are not marked as read
@@ -535,6 +589,7 @@ Examples:
   nettle auto add block steam discord --days mon-fri --from 22:00 --to 07:00 --name Night
   nettle auto add limit --computer --down 1M --from 09:00 --to 17:00
   nettle auto add block firefox --after 2G --per day
+  nettle auto add block --site youtube.com --site reddit.com --days mon-fri --from 09:00 --to 17:00
   nettle auto add limit --computer --down 500K --after 100G --per month --reset-day 15")]
     Add(AutoAdd),
     /// Turn a rule on
@@ -549,11 +604,14 @@ Examples:
 pub struct AutoAdd {
     #[arg(value_enum)]
     pub action: Action,
-    #[arg(value_name = "APP", required_unless_present = "computer", conflicts_with = "computer")]
+    #[arg(value_name = "APP", required_unless_present_any = ["computer", "sites"], conflicts_with_all = ["computer", "sites"])]
     pub apps: Vec<String>,
     /// The whole computer instead of apps. It can only be limited
     #[arg(long)]
     pub computer: bool,
+    /// A website instead of apps. It can only be blocked, and at certain times. Can be repeated
+    #[arg(long = "site", value_name = "NAME", conflicts_with = "computer")]
+    pub sites: Vec<String>,
     /// Fastest download, for example 512K (bytes per second)
     #[arg(long, value_name = "SPEED", value_parser = bytes)]
     pub down: Option<u64>,
@@ -817,6 +875,10 @@ fn auto_problem(rule: &AutoAdd) -> Option<&'static str> {
     let has_speed = rule.down.or(rule.up).is_some();
     match (rule.per, rule.reset_day) {
         _ if rule.computer && rule.action == Action::Block => Some("the whole computer can only be limited, not blocked"),
+        _ if !rule.sites.is_empty() && rule.action == Action::Limit => Some("websites can only be blocked, not limited"),
+        _ if !rule.sites.is_empty() && rule.after.is_some() => {
+            Some("websites can only be blocked at certain times, with --days, --from and --to")
+        }
         _ if rule.action == Action::Block && has_speed => Some("--down and --up are only for: nettle auto add limit"),
         _ if rule.action == Action::Limit && !has_speed => Some("give a speed with --down or --up"),
         _ if rule.after.is_none() && rule.days.is_none() && rule.from.is_none() => {
@@ -839,6 +901,7 @@ fn has_table(command: &Command) -> bool {
         Command::Countries { change } => change.is_none(),
         Command::Ask { change } => change.is_none(),
         Command::VpnGuard { change } => change.is_none(),
+        Command::Sites { change } => change.is_none(),
         Command::Top { .. }
         | Command::Connections { .. }
         | Command::Ports { .. }
@@ -948,6 +1011,11 @@ mod tests {
             "nettle ask forget curl",
             "nettle vpn-guard on",
             "nettle vpn-guard on --adapter wg0 --program openvpn --program /opt/vpn --no-lan",
+            "nettle sites --csv",
+            "nettle sites block youtube.com reddit.com",
+            "nettle sites list on ads --json",
+            "nettle sites encrypted-dns off",
+            "nettle auto add block --site youtube.com --site a.com --days mon-fri --from 9:00 --to 17:00",
             "nettle lock --json",
             "nettle lock on --passcode",
             "nettle lock on --grant",
@@ -998,6 +1066,14 @@ mod tests {
             "nettle ask forget curl --until-restart",
             "nettle vpn-guard on wg0",
             "nettle vpn-guard off --no-lan",
+            "nettle sites block",
+            "nettle sites list ads",
+            "nettle sites check a.com --csv",
+            "nettle auto add block steam --site youtube.com --days mon",
+            "nettle auto add block --computer --site youtube.com --days mon",
+            "nettle auto add limit --site youtube.com --down 1M --days mon",
+            "nettle auto add block --site youtube.com --after 5G --per day",
+            "nettle auto add block --site youtube.com",
             "nettle auto rm 1 --csv",
             "nettle lock --csv",
             "nettle lock on secret1",

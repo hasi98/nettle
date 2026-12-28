@@ -22,7 +22,7 @@ mod views;
 use std::io::{BufReader, ErrorKind, Write};
 use std::process::ExitCode;
 
-use args::{AutoChange, By, Cli, Command, DeviceChange, Format, PlanChange, Switch};
+use args::{AutoChange, By, Cli, Command, DeviceChange, Format, PlanChange, SiteChange, Switch};
 use client::ask;
 use serde_json::Value;
 
@@ -149,6 +149,10 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Ask { change } => (protect::ask(change)?, Views::table(output::ask, csv::ask)),
         Command::VpnGuard { change } => (protect::vpn_guard(change)?, Views::table(output::vpn_guard, csv::vpn_guard)),
+        Command::Sites { change: Some(SiteChange::Check { name }) } => {
+            (ask(&requests::sites_check(&name))?, Views::message(output::site_checked))
+        }
+        Command::Sites { change } => (protect::sites(change)?, Views::table(output::sites, csv::sites)),
         Command::Lock { change } => {
             let (answer, show) = lock::run(change)?;
             (answer, Views::message(show))

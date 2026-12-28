@@ -27,6 +27,7 @@ pub mod rules;
 pub mod service;
 pub mod settings_file;
 pub mod shield;
+pub mod sites;
 pub mod speed_engine;
 pub mod speed_limits;
 pub mod speed_primitives;

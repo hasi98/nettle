@@ -19,6 +19,7 @@ use crate::api::State;
 use crate::lock::{Owner, Signed, OPEN_SECS};
 use crate::now_utc_secs;
 use crate::rules::Rules;
+use crate::sites;
 
 type Answer = Result<Value, String>;
 
@@ -161,6 +162,7 @@ enum Command {
         #[serde(default = "crate::api::yes")]
         allow_lan: bool,
     },
+    SitesSet(sites::Settings),
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -285,6 +287,11 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
             sent(if enabled { "enable" } else { "disable" }, "VPN guard");
             Ok(answer)
         }
+        Command::SitesSet(settings) => {
+            let answer = state.rules.set_sites(settings)?;
+            sent(if answer["enabled"] == true { "enable" } else { "disable" }, "blocked websites");
+            Ok(answer)
+        }
         Command::Panic => {
             let answer = state.rules.panic()?;
             sent("panic", "turn off every block, limit and rule");
@@ -307,6 +314,7 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
 mod tests {
     use super::*;
     use crate::protection::Protection;
+    use crate::sites::tests::sites_in;
 
     #[test]
     fn the_kernel_tells_who_is_asking() {
@@ -335,6 +343,7 @@ mod tests {
             r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":false,"for":"restart"}"#,
             r#"{"cmd":"ask_forget","path":"/usr/bin/curl"}"#,
             r#"{"cmd":"vpn_guard_set","enabled":false,"adapter":null,"programs":[],"allow_lan":false}"#,
+            r#"{"cmd":"sites_set","enabled":true,"blocked":["youtube.com"],"allowed":[],"lists":["ads"],"block_encrypted_dns":false}"#,
             r#"{"cmd":"panic"}"#,
             r#"{"cmd":"lock_passcode","sealed":null}"#,
             r#"{"cmd":"lock_passcode","sealed":{"key":"00","data":"00"}}"#,
@@ -345,7 +354,8 @@ mod tests {
         for bad in [
             "", "x", r#"{"cmd":"plan_off"}"#, r#"{"cmd":"lock_on","owner":null}"#, r#"{"cmd":"signed"}"#,
             r#"{"cmd":"lock_open","passcode":null}"#, r#"{"cmd":"block","app":"/x"}"#,
-            r#"{"cmd":"auto_rules"}"#, r#"{"cmd":"auto_rule_save"}"#, r#"{"cmd":"ask"}"#,
+            r#"{"cmd":"auto_rules"}"#, r#"{"cmd":"auto_rule_save"}"#, r#"{"cmd":"ask"}"#, r#"{"cmd":"sites"}"#,
+            r#"{"cmd":"sites_set","blocked":["youtube.com"]}"#,
             r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":true}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
@@ -364,7 +374,7 @@ mod tests {
         db.ensure_app_for_exe(gone, "gone", 1).unwrap();
         let (limits, automatic) = (folder.join("limits.json"), folder.join("auto-rules.json"));
         let protection = Protection::load(&folder, folder.join("geo"), false, Default::default());
-        let rules = Rules::load(&path, limits, automatic, Default::default(), Default::default(), protection).unwrap();
+        let rules = Rules::load(&path, limits, automatic, Default::default(), Default::default(), protection, sites_in(&folder)).unwrap();
         let rule = |id: Option<i64>, enabled: bool, apps: &[&str]| json!({
             "id": id, "enabled": enabled, "target": { "kind": "apps", "apps": apps },
             "when": { "kind": "schedule", "days": [1], "from": "22:00", "to": "07:00" }, "then": { "kind": "block" },

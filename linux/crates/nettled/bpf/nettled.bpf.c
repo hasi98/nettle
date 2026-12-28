@@ -3,6 +3,7 @@
 // DNS answers to the service. Packets are only dropped for executables listed in `rules`, for all
 // when the whole computer has a limit, and for what `protection` turns on: blocked countries, new
 // programs, and the VPN guard. Traffic inside this computer is never dropped.
+// While websites are blocked, questions of programs to DNS servers go to a forwarder in the service.
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/in.h>
@@ -47,6 +48,13 @@
 // In `addresses`.
 #define DNS_SERVER 1
 #define OWN_ADDRESS 2
+
+#define DNS_PORT 53
+// After this time without a sign of life, questions go to the DNS servers directly again.
+#define MAX_SILENCE (3 * NSEC)
+// Together with a port, in the keys of `origins` and `askers`.
+#define PORT_IPV6 0x10000
+#define PORT_TCP 0x20000
 
 // Per program and second. The service does not need to hear of every packet.
 #define MAX_REFUSALS 20
@@ -98,6 +106,11 @@ struct range { __u32 prefixlen, set, address[4]; };
 struct target { struct range range; __u32 pid; __u16 port; __u8 proto, local, outgoing, pad[3]; };
 struct refusal { struct app app; __u32 address[4]; __u32 pid, why; __u16 port; __u8 proto, pad[5]; };
 struct burst { __u64 start, count; };
+// `beat` is the time of the last sign of life of the DNS forwarder, 0 while it is not in use. `netns`
+// is the network of the host, and `pid` the service, or 0 before the first use.
+struct forwarder { __u64 beat; __u32 netns, pid; };
+// Where the forwarder waits for the questions to one DNS server, on 127.0.0.1 or ::1.
+struct listener { __u16 udp, tcp; };
 struct app_event { struct app app; __u32 pid; char comm[16]; __u32 pad; };
 struct dns_event { __u32 len; __u8 data[DNS_MAX]; };
 
@@ -108,6 +121,8 @@ _Static_assert(sizeof(struct computer) == 24, "struct computer");
 _Static_assert(sizeof(struct protection) == 16, "struct protection");
 _Static_assert(sizeof(struct range) == 24, "struct range");
 _Static_assert(sizeof(struct refusal) == 48, "struct refusal");
+_Static_assert(sizeof(struct forwarder) == 16, "struct forwarder");
+_Static_assert(sizeof(struct listener) == 4, "struct listener");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
@@ -205,6 +220,50 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 64 * 1024);
 } refusals SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct forwarder);
+} forwarder SEC(".maps");
+
+// By the address of the DNS server, IPv4 as ::ffff:a.b.c.d.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 256);
+	__type(key, __u32[4]);
+	__type(value, struct listener);
+} listeners SEC(".maps");
+
+// The DNS server that a port of the forwarder stands for.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 256);
+	__type(key, __u32);
+	__type(value, __u32[4]);
+} origins SEC(".maps");
+
+// Who asks the forwarder, by the port of the program. The forwarder asks in its name.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, __u32);
+	__type(value, struct owner);
+} askers SEC(".maps");
+
+// When the service was told about a DNS server that it has no listener for.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 256);
+	__type(key, __u32[4]);
+	__type(value, __u64);
+} missing SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 64 * 1024);
+} servers SEC(".maps");
 
 // Executables already announced to the service.
 struct {
@@ -590,15 +649,18 @@ static __noinline int refused(struct app *app, __u32 netns, struct target *to,
 	return 0;
 }
 
-static __always_inline int is_loopback(struct target *to)
+static __always_inline int is_loopback_address(const __u32 *a)
 {
-	__u32 *a = to->range.address;
-
 	if (a[0] || a[1])
 		return 0;
 	if (a[2] == bpf_htonl(0xffff))
 		return (bpf_ntohl(a[3]) >> 24) == 127;
 	return !a[2] && a[3] == bpf_htonl(1);
+}
+
+static __always_inline int is_loopback(struct target *to)
+{
+	return is_loopback_address(to->range.address);
 }
 
 // Makes a program that is not allowed fail at once instead of waiting for a timeout.
@@ -637,9 +699,12 @@ static __always_inline int may_connect(struct bpf_sock_addr *ctx, struct target 
 	if (current_app(&app) && refused(&app, netns, to, set, 0))
 		return 0;
 	// The packets count for the program that opened the socket, which can be another one.
-	if (owner && (owner->app.ino != app.ino || owner->app.dev != app.dev || owner->app.gen != app.gen) &&
-	    refused(&owner->app, netns, to, set, 0))
-		return 0;
+	// It is also how the DNS forwarder asks for a program.
+	if (owner && (owner->app.ino != app.ino || owner->app.dev != app.dev || owner->app.gen != app.gen)) {
+		to->pid = owner->pid;
+		if (refused(&owner->app, netns, to, set, 0))
+			return 0;
+	}
 	return 1;
 }
 
@@ -672,50 +737,251 @@ static __always_inline void set_ipv6(struct target *to, struct bpf_sock_addr *ct
 	to->range.address[3] = ctx->user_ip6[3];
 }
 
-SEC("cgroup/connect4")
-int on_connect4(struct bpf_sock_addr *ctx)
+// The DNS server that this port of the forwarder stands for, or 0 for every other port. In another
+// network the same port belongs to somebody else.
+static __always_inline __u32 *origin_of(struct owner *owner, __u32 key)
+{
+	__u32 zero = 0;
+	struct forwarder *f = bpf_map_lookup_elem(&forwarder, &zero);
+
+	if (!owner || !f || !f->pid || f->netns != owner->netns)
+		return 0;
+	return bpf_map_lookup_elem(&origins, &key);
+}
+
+// The port of the forwarder that a question goes to instead of the DNS server, or 0 to leave it as it
+// is. That is also what happens in every doubtful case. Call it only for what may connect.
+static __always_inline __u16 forward(struct bpf_sock_addr *ctx, struct target *to)
+{
+	struct bpf_sock *sk = ctx->sk;
+	__u32 zero = 0, protocol = ctx->protocol, *server;
+	struct listener *listener;
+	struct forwarder *f;
+	struct owner *owner;
+	__u64 now, beat, *told_at;
+
+	if (!sk || bpf_ntohs(ctx->user_port) != DNS_PORT)
+		return 0;
+	if (protocol != IPPROTO_UDP && protocol != IPPROTO_TCP)
+		return 0;
+	f = bpf_map_lookup_elem(&forwarder, &zero);
+	if (!f)
+		return 0;
+	beat = f->beat;
+	now = bpf_ktime_get_ns();
+	if (!beat || now > beat + MAX_SILENCE)
+		return 0;
+	// The service itself asks the real servers.
+	if (bpf_get_current_pid_tgid() >> 32 == f->pid)
+		return 0;
+	// A socket that is tied to an interface or a route cannot reach this computer. One on port 53 is
+	// that of a DNS server, which may be answering.
+	if (sk->bound_dev_if || sk->mark || sk->src_port == DNS_PORT)
+		return 0;
+	// Without an owner the forwarder could not ask in the name of the program.
+	owner = bpf_sk_storage_get(&owners, sk, 0, 0);
+	if (!owner || owner->netns != f->netns)
+		return 0;
+	listener = bpf_map_lookup_elem(&listeners, to->range.address);
+	if (listener)
+		return protocol == IPPROTO_UDP ? listener->udp : listener->tcp;
+	told_at = bpf_map_lookup_elem(&missing, to->range.address);
+	if (told_at && now - *told_at < 10 * NSEC)
+		return 0;
+	bpf_map_update_elem(&missing, to->range.address, &now, BPF_ANY);
+	server = bpf_ringbuf_reserve(&servers, 16, 0);
+	if (!server)
+		return 0;
+	server[0] = to->range.address[0];
+	server[1] = to->range.address[1];
+	server[2] = to->range.address[2];
+	server[3] = to->range.address[3];
+	bpf_ringbuf_submit(server, 0);
+	return 0;
+}
+
+// `source` is the address that the program chose for itself. From one in another network there is no
+// way to 127.0.0.1.
+static __always_inline void forward4(struct bpf_sock_addr *ctx, struct target *to, __u32 source)
+{
+	__u16 port;
+
+	if (source && (bpf_ntohl(source) >> 24) != 127)
+		return;
+	port = forward(ctx, to);
+	if (!port)
+		return;
+	ctx->user_ip4 = bpf_htonl(INADDR_LOOPBACK);
+	ctx->user_port = bpf_htons(port);
+}
+
+static __always_inline void forward6(struct bpf_sock_addr *ctx, struct target *to, __u32 *source)
+{
+	__u32 *a = to->range.address;
+	int mapped = !a[0] && !a[1] && a[2] == bpf_htonl(0xffff);
+	__u16 port;
+
+	// The interface that belongs to a link-local address is not known here.
+	if ((bpf_ntohl(a[0]) & 0xffc00000) == 0xfe800000)
+		return;
+	if (source[0] || source[1])
+		return;
+	if (source[2] ? source[2] != bpf_htonl(0xffff) || (source[3] && (bpf_ntohl(source[3]) >> 24) != 127)
+		      : source[3] && source[3] != bpf_htonl(1))
+		return;
+	port = forward(ctx, to);
+	if (!port)
+		return;
+	ctx->user_ip6[0] = 0;
+	ctx->user_ip6[1] = 0;
+	ctx->user_ip6[2] = mapped ? bpf_htonl(0xffff) : 0;
+	ctx->user_ip6[3] = mapped ? bpf_htonl(INADDR_LOOPBACK) : bpf_htonl(1);
+	ctx->user_port = bpf_htons(port);
+}
+
+// `sites` is known when this is compiled. The programs called plain_... are the same ones without the
+// DNS forwarder, for a kernel that does not accept it. Only one of the two is loaded.
+static __always_inline int connect4(struct bpf_sock_addr *ctx, int sites)
 {
 	struct target to = {};
 
 	set_ipv4(&to, ctx->user_ip4);
-	return !is_blocked(ctx, &to) && may_connect(ctx, &to);
+	if (is_blocked(ctx, &to) || !may_connect(ctx, &to))
+		return 0;
+	if (sites && ctx->sk)
+		forward4(ctx, &to, ctx->sk->src_ip4);
+	return 1;
 }
+
+static __always_inline int connect6(struct bpf_sock_addr *ctx, int sites)
+{
+	struct bpf_sock *sk = ctx->sk;
+	struct target to = {};
+
+	set_ipv6(&to, ctx);
+	if (is_blocked(ctx, &to) || !may_connect(ctx, &to))
+		return 0;
+	if (sites && sk) {
+		__u32 source[4] = { sk->src_ip6[0], sk->src_ip6[1], sk->src_ip6[2], sk->src_ip6[3] };
+
+		forward6(ctx, &to, source);
+	}
+	return 1;
+}
+
+// UDP that is sent without connecting first. Blocked programs are stopped at their packets, which
+// must not take the way through the forwarder.
+static __always_inline int sendmsg4(struct bpf_sock_addr *ctx, int sites)
+{
+	struct target to = {};
+
+	set_ipv4(&to, ctx->user_ip4);
+	if (!may_connect(ctx, &to))
+		return 0;
+	if (sites && !is_blocked(ctx, &to))
+		forward4(ctx, &to, ctx->msg_src_ip4);
+	return 1;
+}
+
+static __always_inline int sendmsg6(struct bpf_sock_addr *ctx, int sites)
+{
+	struct target to = {};
+
+	set_ipv6(&to, ctx);
+	if (!may_connect(ctx, &to))
+		return 0;
+	if (sites && !is_blocked(ctx, &to)) {
+		__u32 source[4] = { ctx->msg_src_ip6[0], ctx->msg_src_ip6[1], ctx->msg_src_ip6[2], ctx->msg_src_ip6[3] };
+
+		forward6(ctx, &to, source);
+	}
+	return 1;
+}
+
+SEC("cgroup/connect4")
+int on_connect4(struct bpf_sock_addr *ctx) { return connect4(ctx, 1); }
+
+SEC("cgroup/connect4")
+int plain_connect4(struct bpf_sock_addr *ctx) { return connect4(ctx, 0); }
 
 SEC("cgroup/connect6")
-int on_connect6(struct bpf_sock_addr *ctx)
-{
-	struct target to = {};
+int on_connect6(struct bpf_sock_addr *ctx) { return connect6(ctx, 1); }
 
-	set_ipv6(&to, ctx);
-	return !is_blocked(ctx, &to) && may_connect(ctx, &to);
-}
+SEC("cgroup/connect6")
+int plain_connect6(struct bpf_sock_addr *ctx) { return connect6(ctx, 0); }
 
-// UDP that is sent without connecting first.
 SEC("cgroup/sendmsg4")
-int on_sendmsg4(struct bpf_sock_addr *ctx)
-{
-	struct target to = {};
+int on_sendmsg4(struct bpf_sock_addr *ctx) { return sendmsg4(ctx, 1); }
 
-	set_ipv4(&to, ctx->user_ip4);
-	return may_connect(ctx, &to);
-}
+SEC("cgroup/sendmsg4")
+int plain_sendmsg4(struct bpf_sock_addr *ctx) { return sendmsg4(ctx, 0); }
 
 SEC("cgroup/sendmsg6")
-int on_sendmsg6(struct bpf_sock_addr *ctx)
-{
-	struct target to = {};
+int on_sendmsg6(struct bpf_sock_addr *ctx) { return sendmsg6(ctx, 1); }
 
-	set_ipv6(&to, ctx);
-	return may_connect(ctx, &to);
+SEC("cgroup/sendmsg6")
+int plain_sendmsg6(struct bpf_sock_addr *ctx) { return sendmsg6(ctx, 0); }
+
+// Programs check that an answer comes from the DNS server that they asked. The kernel only accepts
+// these two when they always return 1.
+SEC("cgroup/recvmsg4")
+int on_recvmsg4(struct bpf_sock_addr *ctx)
+{
+	struct bpf_sock *sk = ctx->sk;
+	__u32 *server;
+
+	if (!sk || ctx->user_ip4 != bpf_htonl(INADDR_LOOPBACK))
+		return 1;
+	server = origin_of(bpf_sk_storage_get(&owners, sk, 0, 0), bpf_ntohs(ctx->user_port));
+	if (!server)
+		return 1;
+	ctx->user_ip4 = server[3];
+	ctx->user_port = bpf_htons(DNS_PORT);
+	return 1;
 }
 
-static __always_inline int count(struct __sk_buff *skb, int egress)
+SEC("cgroup/recvmsg6")
+int on_recvmsg6(struct bpf_sock_addr *ctx)
+{
+	struct bpf_sock *sk = ctx->sk;
+	__u32 *server, port, third = ctx->user_ip6[2], last = ctx->user_ip6[3];
+
+	if (!sk || ctx->user_ip6[0] || ctx->user_ip6[1])
+		return 1;
+	port = bpf_ntohs(ctx->user_port);
+	if (!third && last == bpf_htonl(1))
+		port |= PORT_IPV6;
+	else if (third != bpf_htonl(0xffff) || last != bpf_htonl(INADDR_LOOPBACK))
+		return 1;
+	server = origin_of(bpf_sk_storage_get(&owners, sk, 0, 0), port);
+	if (!server)
+		return 1;
+	ctx->user_ip6[0] = server[0];
+	ctx->user_ip6[1] = server[1];
+	ctx->user_ip6[2] = server[2];
+	ctx->user_ip6[3] = server[3];
+	ctx->user_port = bpf_htons(DNS_PORT);
+	return 1;
+}
+
+// Whether a packet inside this computer goes to 127.0.0.1 or ::1, where the forwarder is.
+static __always_inline int is_first_loopback(const void *remote, int family)
+{
+	__u32 a[4];
+
+	__builtin_memcpy(a, remote, sizeof(a));
+	if (family == 4)
+		return a[0] == bpf_htonl(INADDR_LOOPBACK);
+	return !a[0] && !a[1] && !a[2] && a[3] == bpf_htonl(1);
+}
+
+static __always_inline int count(struct __sk_buff *skb, int egress, int sites)
 {
 	struct bpf_sock *sk = skb->sk;
 	struct bytes fresh = {}, *total;
 	struct flow flow = {};
 	struct owner *owner;
-	__u32 zero = 0, offset;
+	__u32 zero = 0, offset, *origin = 0, port_kind;
 	__u16 ports[2] = {}, local, remote;
 	int first_fragment = 1, tcp, udp, near, dhcp, verdict;
 	struct protection *set;
@@ -765,27 +1031,58 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 	near = is_local(flow.remote, flow.family);
 	dhcp = udp && is_dhcp(local) && is_dhcp(remote);
 
+	port_kind = (flow.family == 6 ? PORT_IPV6 : 0) | (tcp ? PORT_TCP : 0);
+	if (sites && skb->ifindex == LOOPBACK_IFINDEX && (tcp || udp) && is_first_loopback(flow.remote, flow.family))
+		origin = origin_of(owner, port_kind | remote);
+	if (origin) {
+		// The question is counted when the forwarder sends it on, as if the program did that.
+		if (!egress)
+			return 1;
+		if (owner->opened == UNKNOWN)
+			owner->opened = OUTGOING;
+	}
+	// A socket that was connected before a change still has to follow the rules for the DNS server.
+	if (origin && !is_loopback_address(origin)) {
+		struct rule *rule = bpf_map_lookup_elem(&rules, &owner->app);
+
+		if (rule && rule->block_out)
+			return 0;
+	}
 	set = bpf_map_lookup_elem(&protection, &zero);
-	if (set && set->features && !dhcp && skb->ifindex != LOOPBACK_IFINDEX &&
+	if (set && set->features && !dhcp &&
+	    (origin ? !is_loopback_address(origin) : skb->ifindex != LOOPBACK_IFINDEX) &&
 	    flow.proto != IPPROTO_ESP && flow.proto != IPPROTO_AH) {
 		struct target to = {};
 
-		if (flow.family == 6) {
+		if (origin) {
+			to.range.address[0] = origin[0];
+			to.range.address[1] = origin[1];
+			to.range.address[2] = origin[2];
+			to.range.address[3] = origin[3];
+		} else if (flow.family == 6) {
 			__builtin_memcpy(to.range.address, flow.remote, 16);
 		} else {
 			to.range.address[2] = bpf_htonl(0xffff);
 			__builtin_memcpy(&to.range.address[3], flow.remote, 4);
 		}
 		to.pid = owner->pid;
-		to.port = remote;
+		to.port = origin ? DNS_PORT : remote;
 		to.proto = flow.proto;
-		to.local = near;
+		to.local = origin ? is_local(to.range.address, 6) : near;
 		if (owner->opened == UNKNOWN || !(tcp || udp))
 			to.outgoing = egress && (!tcp || sk->state == BPF_TCP_SYN_SENT);
 		else
 			to.outgoing = owner->opened == OUTGOING;
-		if (refused(&owner->app, owner->netns, &to, set, skb->ifindex))
+		// Which way the question leaves shows when the forwarder sends it.
+		if (refused(&owner->app, owner->netns, &to, set, origin ? 0 : skb->ifindex))
 			return 0;
+	}
+	if (origin) {
+		__u32 asker = port_kind | local;
+
+		if (udp || sk->state == BPF_TCP_SYN_SENT)
+			bpf_map_update_elem(&askers, &asker, owner, BPF_ANY);
+		return 1;
 	}
 	if (!tcp && !udp)
 		return 1;
@@ -817,9 +1114,15 @@ static __always_inline int count(struct __sk_buff *skb, int egress)
 }
 
 SEC("cgroup_skb/ingress")
-int on_ingress(struct __sk_buff *skb) { return count(skb, 0); }
+int on_ingress(struct __sk_buff *skb) { return count(skb, 0, 1); }
+
+SEC("cgroup_skb/ingress")
+int plain_ingress(struct __sk_buff *skb) { return count(skb, 0, 0); }
 
 SEC("cgroup_skb/egress")
-int on_egress(struct __sk_buff *skb) { return count(skb, 1); }
+int on_egress(struct __sk_buff *skb) { return count(skb, 1, 1); }
+
+SEC("cgroup_skb/egress")
+int plain_egress(struct __sk_buff *skb) { return count(skb, 1, 0); }
 
 char LICENSE[] SEC("license") = "GPL";

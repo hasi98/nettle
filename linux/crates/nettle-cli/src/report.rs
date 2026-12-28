@@ -37,6 +37,7 @@ pub fn collect(status: &Answer) -> Value {
                 "uncounted_packets", "unread_alerts", "database_bytes", "geoip_date", "reverse_dns",
                 "include_loopback", "geoip_auto_download", "computer_limit_down", "computer_limit_up",
                 "active_auto_rules", "blocked_countries", "ask", "waiting_programs", "vpn_guard", "vpn_guard_blocking",
+                "sites", "blocked_sites_today",
             ] {
                 report[field] = status[field].clone();
             }
@@ -80,6 +81,7 @@ pub fn show(v: &Value) -> String {
     line("Ask before connect", switch(&v["ask"]));
     line("Waiting programs", number(&v["waiting_programs"]).to_string());
     line("VPN guard", switch(&v["vpn_guard"]) + if v["vpn_guard_blocking"] == true { ", VPN is down" } else { "" });
+    line("Website blocking", switch(&v["sites"]));
     line("Unread alerts", number(&v["unread_alerts"]).to_string());
     line("Database", size(&v["database_bytes"]));
     let geoip = if v["geoip_date"].is_number() { date(&v["geoip_date"]) } else { text(&v["geoip_date"]) };

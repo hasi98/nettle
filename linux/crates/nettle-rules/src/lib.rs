@@ -9,6 +9,7 @@ pub const MIN_RATE: u64 = 64 * 1024;
 pub const MAX_RATE: u64 = 1024 * 1024 * 1024;
 pub const MAX_RULES: usize = 64;
 pub const MAX_APPS: usize = 32;
+pub const MAX_SITES: usize = 100;
 const MAX_NAME: usize = 60;
 const MAX_ALLOWANCE: u64 = 1 << 50;
 const DAY: i64 = 86_400;
@@ -34,6 +35,11 @@ pub enum Target {
     /// Full program paths.
     Apps {
         apps: Vec<String>,
+    },
+    /// Names such as `example.com`, which include their subdomains. Turn what a user typed into
+    /// this form before `validate`.
+    Websites {
+        sites: Vec<String>,
     },
 }
 
@@ -101,6 +107,26 @@ impl AutoRule {
                 return Err("An app of this rule has no valid path.".into());
             }
         }
+        if let Target::Websites { sites } = &self.target {
+            if sites.is_empty() {
+                return Err("Enter at least one website.".into());
+            }
+            if sites.len() > MAX_SITES {
+                return Err(format!("A rule can have at most {MAX_SITES} websites."));
+            }
+            if let Some(bad) = sites.iter().find(|s| !is_site(s)) {
+                let bad: String = bad.chars().filter(|c| !c.is_control()).take(60).collect();
+                return Err(format!(
+                    "\"{bad}\" is not the name of a website, such as example.com."
+                ));
+            }
+            if !matches!(self.when, When::Schedule { .. }) {
+                return Err("Websites can only be blocked on a schedule.".into());
+            }
+            if self.then != Then::Block {
+                return Err("Websites can only be blocked, not slowed down.".into());
+            }
+        }
         match &self.when {
             When::Schedule { days, from, to } => {
                 if days.is_empty() {
@@ -151,6 +177,22 @@ impl AutoRule {
             _ => Ok(()),
         }
     }
+}
+
+/// A plain name in lower case: no address, port or path, and not one label or an IP address.
+fn is_site(name: &str) -> bool {
+    name.len() <= 253
+        && name.contains('.')
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+        })
+        && !name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// "HH:MM" as seconds since midnight.
@@ -475,6 +517,26 @@ mod tests {
             assert!(!ok(apps(1), week.clone(), Then::Limit { down, up }));
         }
         assert!(!ok(apps(1), allowance(Period::Month, 32), Then::Block));
+        let sites = |name: &str, n: usize| Target::Websites {
+            sites: vec![name.into(); n],
+        };
+        assert!(ok(sites("a-1.example.com", 100), week.clone(), Then::Block));
+        assert!(!ok(sites("example.com", 101), week.clone(), Then::Block));
+        assert!(!ok(sites("example.com", 0), week.clone(), Then::Block));
+        assert!(!ok(sites("example.com", 1), week.clone(), slow()));
+        let day = allowance(Period::Day, 0);
+        assert!(!ok(sites("example.com", 1), day, Then::Block));
+        for bad in [
+            "com",
+            "Example.com",
+            "https://example.com",
+            "a..com",
+            "example.com.",
+            "127.0.0.1",
+            "",
+        ] {
+            assert!(!ok(sites(bad, 1), week.clone(), Then::Block), "{bad}");
+        }
         assert!(!ok(apps(1), allowance(Period::Week, 8), Then::Block));
         assert!(ok(apps(1), allowance(Period::Day, 0), Then::Block));
         let mut named = rule(apps(1), week, Then::Block);
@@ -500,6 +562,9 @@ mod tests {
         );
         let target: Target = serde_json::from_str(r#"{"kind":"computer"}"#).unwrap();
         assert_eq!(target, Target::Computer);
+        let text = r#"{"kind":"websites","sites":["youtube.com"]}"#;
+        let target: Target = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&target).unwrap(), text);
     }
 
     #[test]

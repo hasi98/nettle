@@ -33,10 +33,12 @@ use crate::now_utc_secs;
 use crate::recent::{self, Recent};
 use crate::rules::Rules;
 use crate::service::Settings;
+use crate::sites;
 use crate::who::Who;
 use crate::{alerts, plan, ports};
 
-const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+/// For 1000 websites with long names, also in a signed command.
+const MAX_REQUEST_BYTES: u64 = 512 * 1024;
 const MAX_DAYS: u32 = 3660;
 const MAX_USAGE_POINTS: usize = 500_000;
 /// Requests at the same time from users who are not root. They must not use up the threads and files
@@ -119,6 +121,9 @@ enum Request {
         #[serde(default = "yes")]
         allow_lan: bool,
     },
+    Sites,
+    SitesSet(sites::Settings),
+    SitesCheck { name: String },
     Panic,
     Lock,
     LockChallenge,
@@ -144,7 +149,8 @@ fn works_while_locked(request: &Request) -> bool {
         request,
         Status | Live | Recent | Flows | Feed { .. } | Ports | Metrics | Breakdown { .. } | Log { .. } | Alerts { .. }
             | AlertsRead { .. } | Plan | Devices | DeviceScan { .. } | Apps | Usage { .. } | History { .. }
-            | Connections { .. } | Rules | Limits | ComputerLimit | AutoRules | Countries | Ask | VpnGuard | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
+            | Connections { .. } | Rules | Limits | ComputerLimit | AutoRules | Countries | Ask | VpnGuard | Sites | SitesCheck { .. }
+            | Lock | LockChallenge | Signed { .. } | LockOpen { .. } | LockClose
             | LockRemove { .. } | LockSetPasscode { .. } | LockOn { .. } | LockGrant
     )
 }
@@ -409,6 +415,9 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
         Request::VpnGuardSet { enabled, adapter, programs, allow_lan } => {
             state.rules.set_vpn_guard(enabled, adapter, programs, allow_lan)
         }
+        Request::Sites => Ok(state.rules.sites.status()),
+        Request::SitesSet(settings) => state.rules.set_sites(settings),
+        Request::SitesCheck { name } => state.rules.sites.check(&name),
         Request::Panic => state.rules.panic(),
         Request::Lock => lock_requests::status(state, asker),
         Request::LockChallenge => lock_requests::challenge(state),
@@ -452,6 +461,7 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
             let (blocked, limited) = state.rules.counts();
             let ((limit_down, limit_up), auto_rules) = state.rules.automatic_summary();
             let protection = state.rules.protection.summary();
+            let (sites, blocked_sites) = state.rules.sites.summary();
             let live = state.recent.lock().unwrap().latest();
             let db = open()?;
             let apps = db.read_apps_with_today_totals(now, tz).map_err(text)?;
@@ -472,6 +482,8 @@ fn handle(request: Request, asker: Asker, state: &State) -> Result<Value, String
                 "waiting_programs": protection.waiting,
                 "vpn_guard": protection.guard,
                 "vpn_guard_blocking": protection.blocking,
+                "sites": sites,
+                "blocked_sites_today": blocked_sites,
                 "uncounted_packets": live.dropped_events,
                 "reverse_dns": state.settings.reverse_dns,
                 "include_loopback": state.settings.include_loopback,
@@ -580,7 +592,7 @@ mod tests {
     }
 
     /// Every request, and whether everyone may send it while Nettle is locked.
-    const REQUESTS: [(&str, bool); 53] = [
+    const REQUESTS: [(&str, bool); 56] = [
         (r#"{"cmd":"status"}"#, true),
         (r#"{"cmd":"live"}"#, true),
         (r#"{"cmd":"recent"}"#, true),
@@ -606,6 +618,9 @@ mod tests {
         (r#"{"cmd":"ask_forget","path":"/usr/bin/curl"}"#, false),
         (r#"{"cmd":"vpn_guard"}"#, true),
         (r#"{"cmd":"vpn_guard_set","enabled":true,"adapter":"wg0","programs":[],"allow_lan":true}"#, false),
+        (r#"{"cmd":"sites"}"#, true),
+        (r#"{"cmd":"sites_set","enabled":true,"blocked":[],"allowed":[],"lists":["ads"],"block_encrypted_dns":false}"#, false),
+        (r#"{"cmd":"sites_check","name":"example.com"}"#, true),
         (r#"{"cmd":"panic"}"#, false),
         (r#"{"cmd":"flows"}"#, true),
         (r#"{"cmd":"feed","after":null}"#, true),
