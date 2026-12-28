@@ -96,6 +96,10 @@ page() {
 }
 page firewall ctrl+2
 wait_for 20 "asks which new programs wait" was_asked ask
+# From the search field back to the tabs of the page. Left goes from the first tab to the last one, Protection.
+xdotool key ctrl+f shift+Tab shift+Tab
+page protection Left
+wait_for 20 "asks for blocked websites" was_asked sites
 page connections ctrl+3
 page remote ctrl+6
 page settings ctrl+comma

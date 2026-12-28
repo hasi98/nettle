@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Ask before connecting, blocked countries and VPN guard without React or Tauri: reading answers, sentences and states.
+// Ask before connecting, blocked websites, blocked countries and VPN guard without React or Tauri: reading answers, sentences and states.
 // This file imports nothing, so that both desktop apps can use the same copy.
 
 export interface BlockedToday { code: string; count: number; last_app: string; last_time: number | null }
@@ -56,10 +56,45 @@ export interface VpnGuard extends GuardDraft {
   adapters: Adapter[];
 }
 
+export interface BlockList {
+  id: string;
+  name: string;
+  author: string;
+  url: string | null;
+  licence: string;
+  on: boolean;
+  state: "off" | "loading" | "ready" | "failed";
+  domains: number;
+  /** Lines of the list that cannot be used here. */
+  skipped: number;
+  updated: number | null;
+  error: string | null;
+}
+
+export type SiteReason = "list" | "user" | "schedule" | "encrypted_dns";
+/** `entry` is the id of the list, or the website of the user or of the schedule. */
+export interface SiteDecision { name: string; blocked: boolean; reason: SiteReason | null; entry: string }
+export interface BlockedSite extends SiteDecision { count: number; last: number | null }
+
+/** What is sent. `lists` are the ids of those that are on. */
+export interface SitesChange { enabled: boolean; blocked: string[]; allowed: string[]; lists: string[]; block_encrypted_dns: boolean }
+
+export interface Sites extends Omit<SitesChange, "lists"> {
+  available: boolean;
+  error: string | null;
+  note: string | null;
+  lists: BlockList[];
+  /** Websites of automatic rules that are blocked now. */
+  scheduled: string[];
+  blocked_today: number;
+  recent: BlockedSite[];
+}
+
 export type Os = "linux" | "windows";
 
 export const MAX_COUNTRIES = 250;
 export const MAX_APPS = 64;
+export const MAX_SITES = 500;
 /** Clicks and keys that were meant for something else must not answer a question that just appeared. */
 export const SETTLE_MS = 800;
 const MAX_NAME = 60;
@@ -152,17 +187,43 @@ export function readVpnGuard(answer: unknown): VpnGuard {
   };
 }
 
+const REASONS: SiteReason[] = ["list", "user", "schedule", "encrypted_dns"];
+const STATES: Array<BlockList["state"]> = ["off", "loading", "ready", "failed"];
+const names = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((n): n is string => typeof n === "string").map(plain).filter(Boolean))] : []);
+
+function readDecision(answer: Fields): SiteDecision {
+  return { name: plain(text(answer.name)), blocked: answer.blocked === true, reason: REASONS.find(r => r === answer.reason) ?? null, entry: plain(text(answer.entry)) };
+}
+export const readSiteCheck = (answer: unknown) => readDecision(fields(answer));
+
+export function readSites(answer: unknown): Sites {
+  const a = fields(answer);
+  return {
+    enabled: a.enabled === true, blocked: names(a.blocked), allowed: names(a.allowed), block_encrypted_dns: a.block_encrypted_dns === true,
+    available: a.available !== false, error: message(a.error), note: message(a.note),
+    lists: rows(a.lists).filter(l => text(l.id)).map(l => ({
+      id: text(l.id), name: cut(plain(text(l.name)) || plain(text(l.id)), 80), author: cut(plain(text(l.author))), licence: cut(plain(text(l.licence))),
+      // The answer can come from another computer, and a click opens this in the browser.
+      url: /^https:\/\/[a-z0-9.-]+(\/[!-~]*)?$/i.test(text(l.url)) ? text(l.url) : null,
+      on: l.on === true, state: STATES.find(s => s === l.state) ?? "off", domains: count(l.domains), skipped: count(l.skipped), updated: time(l.updated), error: message(l.error),
+    })),
+    scheduled: names(a.scheduled), blocked_today: count(a.blocked_today),
+    recent: rows(a.recent).filter(r => text(r.name)).map(r => ({ ...readDecision({ ...r, blocked: true }), count: count(r.count), last: time(r.last) }))
+      .sort((x, y) => (y.last ?? 0) - (x.last ?? 0)),
+  };
+}
+
 /** What an older Nettle says to these requests. */
 export const isOutdated = (error: string) => /unknown request|404 not found/i.test(error);
 
-export function outdatedHelp(computer: string | null, os: Os): { title: string; text: string } {
+export function outdatedHelp(computer: string | null, os: Os, what = "Protection"): { title: string; text: string } {
   if (computer === null) return {
     title: "Nettle needs updating",
-    text: "The monitoring service is older than this window. Install the newest version of Nettle to use this page.",
+    text: "The monitoring service is older than this window. Install the newest version of Nettle to use this.",
   };
   return {
     title: `Nettle on ${computer} needs updating`,
-    text: `Protection needs a newer version. ${os === "windows" ? "On that PC, open Settings > Updates." : "Install the newest Nettle for Linux there."}`,
+    text: `${what} needs a newer version. ${os === "windows" ? "On that PC, open Settings > Updates." : "Install the newest Nettle for Linux there."}`,
   };
 }
 
@@ -203,15 +264,15 @@ export function toSelection(blocked: string[]): Selection {
 
 export const toCodes = ({ only, codes }: Selection) => (only ? COUNTRY_CODES.filter(c => !codes.includes(c)) : [...codes].sort());
 
-const names = (codes: string[]) => (codes.length > 3 ? many(codes.length, "country", "countries") : list(codes.map(countryName)));
+const countries = (codes: string[]) => (codes.length > 3 ? many(codes.length, "country", "countries") : list(codes.map(countryName)));
 
 export function countriesStatus(c: Countries): Status {
   if (!c.available) return { text: c.error ? "Not available." : "Blocking countries does not work on this computer now.", tone: "bad" };
   const { only, codes } = toSelection(c.codes);
-  if (!c.enabled) return { text: !c.codes.length ? "Off" : only ? `Off. Only ${names(codes) || "no country"} would be allowed.` : `Off. ${many(codes.length, "country", "countries")} chosen.`, tone: "off" };
+  if (!c.enabled) return { text: !c.codes.length ? "Off" : only ? `Off. Only ${countries(codes) || "no country"} would be allowed.` : `Off. ${many(codes.length, "country", "countries")} chosen.`, tone: "off" };
   if (!c.codes.length) return { text: "On, but no country is chosen.", tone: "bad" };
   if (c.error) return { text: "On, but there is a problem.", tone: "bad" };
-  return { text: !only ? `Connections with ${names(codes)} are blocked.` : codes.length ? `Only connections with ${names(codes)} are allowed.` : "Connections with all countries are blocked.", tone: "on" };
+  return { text: !only ? `Connections with ${countries(codes)} are blocked.` : codes.length ? `Only connections with ${countries(codes)} are allowed.` : "Connections with all countries are blocked.", tone: "on" };
 }
 
 /** What the user must know before this works. Null when there is nothing to warn about. */
@@ -316,4 +377,136 @@ export function guardEffects(draft: GuardDraft, g: VpnGuard): string[] {
     ...(draft.allow_lan ? [] : ["Printers, shared folders and other devices in your local network cannot be reached outside the VPN."]),
     "While the VPN is down, names of websites can still be looked up outside it. The VPN needs this to find its server.",
   ];
+}
+
+// --- Websites ---
+
+const NOT_A_SITE = "This is not the name of a website.";
+export const NO_SITE = "Enter a website, for example example.com.";
+
+/** The name of the website in an address, by the same rules as in the service. */
+export function siteName(typed: string): { name: string } | { why: string } {
+  let name = typed.trim();
+  const scheme = name.indexOf("://");
+  if (scheme >= 0) {
+    if (!/^[a-z0-9+.-]+$/i.test(name.slice(0, scheme))) return { why: NOT_A_SITE };
+    name = name.slice(scheme + 3);
+  }
+  name = name.split(/[/?#\\]/)[0].split("@").pop()!;
+  const ip = { why: "This is an IP address. Enter the name of a website." };
+  if (name.startsWith("[") || /^[0-9a-f.]*:[0-9a-f.]*:[0-9a-f:.]*$/i.test(name)) return ip;
+  const port = /^([^:]*):([^:]*)$/.exec(name);
+  if (port && /^[0-9]*$/.test(port[2])) name = port[1];
+  if (/[^\u0000-\u007f]/.test(name)) {
+    try { name = new URL(`http://${name}`).hostname; } catch { return { why: NOT_A_SITE }; }
+  }
+  name = name.replace(/^\*\./, "").replace(/\.$/, "").toLowerCase();
+  if (!name) return { why: NO_SITE };
+  if (name.length > 253) return { why: "This name is too long for a website." };
+  if (!name.split(".").every(label => /^[a-z0-9_-]{1,63}$/.test(label))) return { why: NOT_A_SITE };
+  if (/(^|\.)(\d+|0x[^.]*)$/.test(name)) return ip;
+  if (/(^|\.)localhost$/.test(name) || name === "localhost.localdomain") return { why: "This is the name of this computer, not a website." };
+  const broad = (n: string) => !n.includes(".") || /^(ac|co|com|edu|gov|mil|net|org)\.[^.]{2}$/.test(n);
+  if (!name.includes(".")) return { why: `Enter the whole name, for example ${name}.com.` };
+  if (broad(name)) return { why: "This covers too many websites. Add the name before it, for example example.com." };
+  const rest = name.replace(/^www\./, "");
+  return { name: broad(rest) ? name : rest };
+}
+
+export interface TypedSites { names: string[]; refused: Array<{ text: string; why: string }> }
+
+// A comma can be part of a link. Behind a path it only ends the link when another link follows.
+const PIECE = /[a-z][a-z0-9+.-]*:\/\/[^\s,;/?#]+(?:\/(?=[,;\s]|$)|[/?#]\S*?(?=[,;]*(?:\s|$)|[,;]+[a-z][a-z0-9+.-]*:\/\/))?|[^\s,;]+/gi;
+
+/** Reads pasted addresses: names or whole links, with spaces, lines or commas between them. */
+export function readTyped(typed: string): TypedSites {
+  const names = new Set<string>();
+  const refused = new Map<string, string>();
+  for (const piece of typed.match(PIECE) ?? []) {
+    const address = piece.replace(/^["'`<>(){}“”‘’«»]+|["'`<>(){}“”‘’«»]+$/g, "");
+    if (!/[\p{L}\p{N}]/u.test(address)) continue;
+    const found = siteName(address);
+    if ("name" in found) names.add(found.name);
+    else refused.set(address, found.why);
+  }
+  return { names: [...names], refused: [...refused].map(([text, why]) => ({ text, why })) };
+}
+
+export const refusedText = (r: { text: string; why: string }) => `“${shownHost(r.text)}”: ${r.why}`;
+
+export const sitesChange = ({ enabled, blocked, allowed, lists, block_encrypted_dns }: Sites): SitesChange =>
+  ({ enabled, blocked, allowed, lists: lists.filter(l => l.on).map(l => l.id), block_encrypted_dns });
+
+export type SiteSide = "blocked" | "allowed";
+
+/** A website is only on one side. The last choice counts. Throws a message for the user. */
+export function addSites(now: SitesChange, side: SiteSide, names: string[]): SitesChange {
+  const other = side === "blocked" ? "allowed" : "blocked";
+  const all = [...new Set([...now[side], ...names])];
+  if (all.length > MAX_SITES) throw new Error(`At most ${MAX_SITES} websites can be ${side}. ${now[side].length} are in the list now.`);
+  return { ...now, [side]: all, [other]: now[other].filter(n => !names.includes(n)) };
+}
+
+/** What the lists of the user say about a name. The longest entry that fits counts, and then the allowed one. */
+export function ownChoice(name: string, { blocked, allowed }: Pick<Sites, "blocked" | "allowed">): SiteSide | null {
+  for (let at = name.toLowerCase(); at; at = at.includes(".") ? at.slice(at.indexOf(".") + 1) : "") {
+    if (allowed.includes(at)) return "allowed";
+    if (blocked.includes(at)) return "blocked";
+  }
+  return null;
+}
+
+/** Firefox asks for this name to find out whether to use its own DNS. */
+const FIREFOX_CANARY = "use-application-dns.net";
+
+/** Whether a place in the list of allowed websites opens this name again. A schedule is changed at its rule. */
+export const canAllow = (d: SiteDecision) => d.blocked && d.reason !== null && d.reason !== "schedule" && d.name !== FIREFOX_CANARY && "name" in siteName(d.name);
+
+/** Like "in the list “Malware”". */
+export function reasonText({ name, reason, entry }: SiteDecision, lists: BlockList[]): string {
+  const under = entry && entry !== name ? shownHost(entry) : "";
+  switch (reason) {
+    case "list": return `in the list “${lists.find(l => l.id === entry)?.name ?? shownHost(entry)}”`;
+    case "user": return under ? `blocked by you with ${under}` : "blocked by you";
+    case "schedule": return under ? `on a schedule with ${under}` : "on a schedule";
+    case "encrypted_dns": return "encrypted DNS";
+    default: return "";
+  }
+}
+
+export function checkText(d: SiteDecision, sites: Sites): Status {
+  const name = shownHost(d.name);
+  if (d.blocked) return { text: `${name} is blocked: ${reasonText(d, sites.lists) || "the reason is not known"}.`, tone: "bad" };
+  const own = ownChoice(d.name, sites) === "allowed" ? `${name} is allowed by you.` : `${name} is not blocked.`;
+  return { text: sites.enabled ? own : `${own} Blocking websites is off.`, tone: "on" };
+}
+
+export function sitesStatus(s: Sites): Status {
+  if (!s.available) return { text: s.error ? "Not available." : "Blocking websites does not work on this computer now.", tone: "bad" };
+  const on = s.lists.filter(l => l.on);
+  const chosen = [s.blocked.length && many(s.blocked.length, "website"), on.length && many(on.length, "block list")].filter(p => typeof p === "string");
+  // Automatic rules block websites also while the rest is off.
+  if (!s.enabled && s.scheduled.length) return s.error ? { text: "Websites on a schedule are not blocked now.", tone: "bad" } : { text: "Off, except for websites on a schedule.", tone: "off" };
+  if (!s.enabled) return { text: chosen.length ? `Off. ${list(chosen)} chosen.` : "Off", tone: "off" };
+  if (s.error) return { text: "On, but there is a problem.", tone: "bad" };
+  const ready = on.filter(l => l.domains > 0);
+  const works = [s.blocked.length && many(s.blocked.length, "website"), ready.length && many(ready.length, "block list"), s.scheduled.length && "websites on a schedule",
+    s.block_encrypted_dns && "encrypted DNS"].filter(p => typeof p === "string");
+  if (!works.length) return on.length ? { text: "On, but no block list is loaded yet.", tone: "bad" } : { text: "On, but nothing is chosen.", tone: "bad" };
+  return { text: `On. Blocks ${list(works)}. ${s.blocked_today ? `${s.blocked_today.toLocaleString()} ${s.blocked_today === 1 ? "try" : "tries"} blocked today.` : "Nothing blocked today."}`, tone: "on" };
+}
+
+/** `date` writes a time as a day. */
+export function listStatus(l: BlockList, date: (at: number) => string): Status {
+  const has = l.domains ? `${l.domains.toLocaleString()} names${l.updated ? ` from ${date(l.updated)}` : ""}` : "";
+  if (!l.on) return { text: "Off", tone: "off" };
+  if (l.state === "loading") return { text: has ? `Updating… Uses ${has}.` : "Downloading…", tone: "off" };
+  if (l.state === "off") return { text: "Works when Websites is on.", tone: "off" };
+  // The last copy stays in use after an update that failed.
+  if (l.error || l.state === "failed") {
+    const why = l.error ? `The download failed: ${l.error.replace(/\.$/, "")}.` : "The download failed.";
+    return { text: `${why} ${has ? `Uses the last copy, ${has}.` : "Nettle tries again later."}`, tone: "bad" };
+  }
+  if (!has) return { text: "Waits for the download.", tone: "off" };
+  return { text: `${has}.${l.skipped ? ` ${many(l.skipped, "line")} not used.` : ""}`, tone: "on" };
 }

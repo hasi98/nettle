@@ -80,6 +80,7 @@ describe("remote commands", () => {
   });
 
   it("changes the protection of both computers with the same requests", async () => {
+    const sites = { enabled: true, blocked: ["example.com"], allowed: [], lists: ["ads"], block_encrypted_dns: true };
     const draft = { adapter: "wg0", programs: ["/a"], allow_lan: false };
     for (const [api, request] of [[remoteProtection("d"), () => invoke.mock.lastCall![1].request], [localProtection, () => invoke.mock.lastCall![1].request]] as const) {
       const sent = async (run: () => Promise<unknown>) => { await run(); return request(); };
@@ -92,6 +93,9 @@ describe("remote commands", () => {
       expect(await sent(() => api.setCountries(true, ["CN"], ["/a"]))).toEqual({ cmd: "countries_set", enabled: true, codes: ["CN"], except_apps: ["/a"] });
       expect(await sent(api.guard)).toEqual({ cmd: "vpn_guard" });
       expect(await sent(() => api.setGuard(true, draft))).toEqual({ cmd: "vpn_guard_set", enabled: true, ...draft });
+      expect(await sent(api.sites)).toEqual({ cmd: "sites" });
+      expect(await sent(() => api.setSites(sites))).toEqual({ cmd: "sites_set", ...sites });
+      expect(await sent(() => api.checkSite("example.com"))).toEqual({ cmd: "sites_check", name: "example.com" });
     }
   });
 

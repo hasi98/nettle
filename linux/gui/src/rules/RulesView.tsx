@@ -32,6 +32,7 @@ const OUTDATED = {
   text: "The Nettle service is older than this window. Update the package nettle-monitor to use limits and schedules.",
 };
 const COMPUTER_ICON = "M4 5h16v11H4zM9 20h6M12 16v4";
+const WEBSITE_ICON = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18";
 const messageOf = (e: unknown) => plain(toRemoteError(e).message);
 
 export function RulesView({ rules, place, show }: {
@@ -86,7 +87,7 @@ export function RulesView({ rules, place, show }: {
         <header className="ar-head">
           <div>
             <h2>Automatic rules</h2>
-            <p>Block or slow apps on a schedule, or after they used an amount of data.
+            <p>Block or slow apps on a schedule, or after they used an amount of data. Block websites on a schedule.
               {computer !== null && <> Times are those of {computer}.</>}</p>
           </div>
           {canChange && <button type="button" className="rm-btn rm-primary" disabled={full}
@@ -129,10 +130,10 @@ function Row({ rule, place, style, now, busy, shown, onToggle, onEdit, onDelete 
   return (
     <li id={`rule-${rule.id}`} className="ar-row" data-off={!rule.enabled || undefined} data-shown={shown || undefined}>
       <span className="ar-marks" aria-hidden="true">
-        {target.kind === "computer" ? <i className="rm-os"><Icon path={COMPUTER_ICON} /></i>
+        {target.kind !== "apps" ? <i className="rm-os"><Icon path={target.kind === "websites" ? WEBSITE_ICON : COMPUTER_ICON} /></i>
           : target.apps.slice(0, 2).map((path, i) => <span key={path}>{place.icon(rule.app_names[i], path)}</span>)}
       </span>
-      <div className="ar-text" title={target.kind === "apps" ? target.apps.map(plain).join("\n") : undefined}>
+      <div className="ar-text" title={target.kind === "apps" ? target.apps.map(plain).join("\n") : target.kind === "websites" ? target.sites.join("\n") : undefined}>
         <strong>{title}</strong>
         {rule.name && <small>{sentence(rule, rule.app_names, style)}</small>}
         {rule.error && <small className="rm-error">{rule.error}</small>}

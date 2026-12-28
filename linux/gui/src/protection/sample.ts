@@ -7,13 +7,18 @@
 //   ?preview&protect=down    the VPN is down and the internet is blocked
 //   ?preview&protect=error   the settings files are damaged, and there is no country data
 //   ?preview&protect=old     an older service that does not know these requests
+//   ?preview&protect=0.4     a service that does not know blocked websites
+//   ?preview&protect=lists   block lists that are loading or could not be loaded
+// A website "fail.example" cannot be saved.
 // `?preview&askme` shows the question, as after a click on its notification. A program named "Fail" cannot be answered.
 
-import { COUNTRY_CODES, fileName, type Os } from "./logic";
+import { COUNTRY_CODES, fileName, ownChoice, type Os, type SitesChange } from "./logic";
 
 const mode = new URLSearchParams(globalThis.location?.search ?? "").get("protect");
 /** From src-tauri/src/client.rs. */
 const OLD_SERVICE = "This app and the Nettle service are different versions. Update both, then restart the service with: sudo systemctl restart nettled";
+/** From linux/crates/nettled/src/sites/mod.rs. */
+const MISSES_SOME = "Programs on this computer can look up names through systemd-resolved directly, and Nettle does not see all of these questions. Remove \"resolve\" from the line \"hosts\" in /etc/nsswitch.conf to block websites in all programs.";
 const now = () => Math.floor(Date.now() / 1000);
 
 type Args = Record<string, unknown>;
@@ -79,17 +84,58 @@ export function sampleProtection(apps: Array<{ name: string; path: string }>, os
     };
   };
 
+  const offers = [
+    { id: "ads", name: "Ads and trackers", author: "HaGeZi", url: "https://github.com/hagezi/dns-blocklists", domains: 100_899, skipped: 0 },
+    { id: "ads-strict", name: "Ads and trackers, strict (may break some pages)", author: "HaGeZi", url: "https://github.com/hagezi/dns-blocklists", domains: 239_274, skipped: 0 },
+    { id: "malware", name: "Malware and scams", author: "HaGeZi", url: "https://github.com/hagezi/dns-blocklists", domains: 263_991, skipped: 0 },
+    { id: "adguard", name: "Ads and trackers, by AdGuard", author: "AdGuard", url: "https://github.com/AdguardTeam/AdGuardSDNSFilter", domains: 148_210, skipped: 9120 },
+  ];
+  let sites: SitesChange = {
+    enabled: on, blocked: !on ? [] : ["tiktok.com", "casino.example", ...(many ? Array.from({ length: 120 }, (_, i) => `blocked-website-${i + 1}.example`) : [])],
+    allowed: on ? ["news.example.org"] : [], lists: on ? (mode === "lists" ? offers.map(l => l.id) : ["ads", "malware"]) : [], block_encrypted_dns: false,
+  };
+  const seen = [
+    ["metrics.ads.example", "list", "ads", 212], ["pixel.tracker.example", "list", "ads", 96], ["www.tiktok.com", "user", "tiktok.com", 7], ["m.youtube.com", "schedule", "youtube.com", 4],
+    ["login-bank.scam.example", "list", "malware", 1], ["mozilla.cloudflare-dns.com", "encrypted_dns", "", 2], ["casino.example", "user", "casino.example", 1],
+    ...(many ? [[`${"a-very-long-name.".repeat(8)}ads.example`, "list", "ads", 31_204], ...Array.from({ length: 92 }, (_, i) => [`cdn${i}.ads.example`, "list", "ads", 90 - i])] : []),
+  ] as Array<[name: string, reason: string, entry: string, count: number]>;
+  const readSites = () => ({
+    ...sites, available: mode !== "error", error: mode !== "error" ? null : win ? "The driver for reading names of websites could not be started." : "Blocking websites needs Linux 5.2 or newer.",
+    note: !many ? null : win ? "Windows uses encrypted DNS for its network adapters, so “Block encrypted DNS” has no effect." : MISSES_SOME,
+    lists: offers.map(l => {
+      const on = sites.lists.includes(l.id);
+      const state = !on ? "off" : mode !== "lists" ? "ready" : l.id === "ads" || l.id === "ads-strict" ? "loading" : "failed";
+      const has = on && (state === "ready" || l.id === "ads-strict" || l.id === "malware");
+      return { ...l, licence: "GPL-3.0", on, state, domains: has ? l.domains : 0, skipped: has ? l.skipped : 0, updated: has ? now() - 50_000 : null, error: state === "failed" ? "The server could not be reached." : null };
+    }),
+    scheduled: on ? ["youtube.com"] : [], blocked_today: on ? 1412 : 0,
+    recent: sites.enabled ? seen.map(([name, reason, entry, count], i) => ({ name, reason, entry, count, last: now() - i * 70 })) : [],
+  });
+  const checkSite = (name: string) => {
+    const own = ownChoice(name, sites);
+    if (own === "allowed" || !sites.enabled) return { name, blocked: false, reason: null, entry: null };
+    if (own) return { name, blocked: true, reason: "user", entry: [...sites.blocked].find(b => name === b || name.endsWith(`.${b}`)) };
+    const listed = name.endsWith("ads.example") && sites.lists.includes("ads");
+    return { name, blocked: listed, reason: listed ? "list" : null, entry: listed ? "ads" : null };
+  };
+
   return {
     /** For the status. */
     waiting: () => (asks ? waiting.length : 0),
     /** What "Clear all rules" does. */
-    off() { asks = false; countries = { ...countries, enabled: false }; guard = { ...guard, enabled: false }; },
+    off() { asks = false; sites = { ...sites, enabled: false }; countries = { ...countries, enabled: false }; guard = { ...guard, enabled: false }; },
     /** `undefined` when the request is not about protection. */
     answer(command: string, args: Args, own = true): unknown {
-      if (!["countries", "countries_set", "ask", "ask_set", "ask_answer", "ask_forget", "vpn_guard", "vpn_guard_set"].includes(command)) return undefined;
-      if (mode === "old") throw { code: "other", message: own ? OLD_SERVICE : "Unknown request. Is Nettle up to date on both PCs?" };
+      if (!["countries", "countries_set", "ask", "ask_set", "ask_answer", "ask_forget", "vpn_guard", "vpn_guard_set", "sites", "sites_set", "sites_check"].includes(command)) return undefined;
+      if (mode === "old" || (mode === "0.4" && command.startsWith("sites"))) throw { code: "other", message: own ? OLD_SERVICE : "Unknown request. Is Nettle up to date on both PCs?" };
       const { cmd: _, id: __, ...body } = args;
       switch (command) {
+        case "sites_set":
+          if ((args.blocked as string[]).includes("fail.example")) throw { code: "other", message: "Nettle could not save this. The disk may be full." };
+          sites = body as unknown as SitesChange;
+          return readSites();
+        case "sites": return readSites();
+        case "sites_check": return checkSite(args.name as string);
         case "countries_set": countries = body as typeof countries; return readCountries();
         case "countries": return readCountries();
         case "vpn_guard_set": guard = body as typeof guard; return readGuard();

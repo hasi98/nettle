@@ -67,7 +67,7 @@ const linux: Computer = {
   ],
 };
 const desktop: Computer = {
-  hello: { version: "0.4.0", os: "linux", name: "loft-linux", can_control: true },
+  hello: { version: "0.5.0", os: "linux", name: "loft-linux", can_control: true },
   apps: [
     { name: "firefox", path: "/usr/lib/firefox/firefox", down: 860 * KB, up: 42 * KB, today: 2.9 * GB },
     { name: "steam", path: "/home/sam/.local/share/Steam/ubuntu12_32/steam", down: 3.4 * MB, up: 70 * KB, today: 14.8 * GB },
@@ -149,7 +149,7 @@ function checkPasscode(tried: unknown) {
 }
 
 const FIREWALL_CHANGES = ["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete",
-  "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set"];
+  "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set"];
 const CHANGES = [...FIREWALL_CHANGES, "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"];
 
 /** Like the service and the window: refuses the change and asks for permission. */

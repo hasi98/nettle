@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Small parts that several views use.
 
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useAppIcon } from "./appIcons";
 import { appColor } from "./format";
+
+/** Only addresses listed in src-tauri/capabilities/default.json open. */
+export async function openLink(url: string): Promise<void> {
+  if (isTauri()) await openUrl(url);
+  else window.open(url, "_blank", "noopener");
+}
 
 export function Icon({ path, size = 15 }: { path: string; size?: number }) {
   return (

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProtectionApi } from "../remoteApi";
 import { startPoll } from "../remote/poll";
 import { toRemoteError } from "../remote/logic";
-import { isOutdated, plain, type Ask, type Countries, type VpnGuard } from "./logic";
+import { isOutdated, plain, type Ask, type Countries, type Sites, type VpnGuard } from "./logic";
 
 const REFRESH_MS = 4000;
 /** An older Nettle can be updated while this window is open. */
@@ -37,12 +37,13 @@ export function usePart<T>(name: string, load: () => Promise<T>, on: boolean, ag
   return { data: outdated ? null : data, problem, outdated, reload: useCallback(() => setTurn(n => n + 1), []) };
 }
 
-export interface Protection { ask: Part<Ask>; countries: Part<Countries>; guard: Part<VpnGuard> }
+export interface Protection { ask: Part<Ask>; sites: Part<Sites>; countries: Part<Countries>; guard: Part<VpnGuard> }
 
 /** Each feature loads on its own, so that a problem with one never hides the switch of another. The list of apps only needs `ask`. */
 export function useProtection(name: string, api: ProtectionApi, on: { ask: boolean; all: boolean }, again: unknown = 0): Protection {
   return {
     ask: usePart(`${name} ask`, api.ask, on.ask || on.all, again),
+    sites: usePart(`${name} sites`, api.sites, on.all, again),
     countries: usePart(`${name} countries`, api.countries, on.all, again),
     guard: usePart(`${name} vpn guard`, api.guard, on.all, again),
   };

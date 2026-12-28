@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Limits and schedules without React or Tauri: reading answers, forms, sentences and states.
-// This file imports nothing, so that both desktop apps can use the same copy.
+// This file imports only other logic, so that both desktop apps can use the same copy.
+
+import { NO_SITE, readTyped, refusedText } from "../protection/logic";
 
 export type Period = "day" | "week" | "month";
 export interface Schedule { kind: "schedule"; days: number[]; from: string; to: string }
@@ -14,7 +16,7 @@ export interface AutoRule {
   id: number;
   name: string;
   enabled: boolean;
-  target: { kind: "computer" } | { kind: "apps"; apps: string[] };
+  target: { kind: "computer" } | { kind: "apps"; apps: string[] } | { kind: "websites"; sites: string[] };
   when: Schedule | Allowance;
   then: { kind: "block" } | Limit;
 }
@@ -44,6 +46,7 @@ export interface Style { binary: boolean; locale?: string }
 
 export const MAX_RULES = 64;
 export const MAX_APPS = 32;
+export const MAX_SITES = 100;
 export const MAX_NAME = 60;
 const MIN_SPEED = 64 * 1024;
 const MAX_SPEED = 1024 ** 3;
@@ -88,12 +91,14 @@ function readRule(answer: unknown): RuleRow | null {
       ? { kind: "allowance" as const, bytes: amount(when.bytes) ?? 0, period, reset_day: amount(when.reset_day) || 1 } : null;
   const readThen = then.kind === "block" ? { kind: "block" as const }
     : then.kind === "limit" ? { kind: "limit" as const, down: rate(then.down), up: rate(then.up) } : null;
-  const isTarget = target.kind === "computer" || (target.kind === "apps" && apps.length > 0);
+  const sites = Array.isArray(target.sites) ? target.sites.map(s => plain(text(s))).filter(Boolean) : [];
+  const isTarget = target.kind === "computer" || (target.kind === "apps" && apps.length > 0)
+    || (target.kind === "websites" && sites.length > 0 && readWhen?.kind === "schedule" && readThen?.kind === "block");
   // A newer Nettle may have other kinds of rules. They must not be saved half understood.
   if (!amount(a.id) || !isTarget || !readWhen || !readThen) return null;
   return {
     id: a.id as number, name: plain(text(a.name)), enabled: a.enabled !== false,
-    target: target.kind === "computer" ? { kind: "computer" } : { kind: "apps", apps },
+    target: target.kind === "computer" ? { kind: "computer" } : target.kind === "websites" ? { kind: "websites", sites } : { kind: "apps", apps },
     when: readWhen, then: readThen,
     app_names: apps.map((path, i) => plain(text(names[i])) || fileName(path)),
     active: a.active === true, next_change: rate(a.next_change), used_bytes: amount(a.used_bytes),
@@ -111,17 +116,17 @@ export function readAutoRules(answer: unknown): { rules: RuleRow[]; error: strin
 /** Only what the service expects, without the state of the rule. */
 export const toSave = ({ id, name, enabled, target, when, then }: AutoRule): AutoRule => ({ id, name, enabled, target, when, then });
 
-/** What an older Nettle says to these requests. */
-export const isOutdated = (error: string) => /unknown request|404 not found/i.test(error);
+/** What an older Nettle says to these requests, or to a rule of a kind it does not know. */
+export const isOutdated = (error: string) => /unknown (request|variant)|404 not found/i.test(error);
 
-export function outdatedHelp(computer: string | null, os: "linux" | "windows"): { title: string; text: string } {
+export function outdatedHelp(computer: string | null, os: "linux" | "windows", what = "Limits and schedules"): { title: string; text: string } {
   if (computer === null) return {
     title: "Nettle needs updating",
     text: "The monitoring service is older than this window. Install the newest version of Nettle to use limits and schedules.",
   };
   return {
     title: `Nettle on ${computer} needs updating`,
-    text: `Limits and schedules need a newer version. ${os === "windows" ? "On that PC, open Settings > Updates." : "Install the newest Nettle for Linux there."}`,
+    text: `${what} need a newer version. ${os === "windows" ? "On that PC, open Settings > Updates." : "Install the newest Nettle for Linux there."}`,
   };
 }
 
@@ -281,6 +286,7 @@ export const fileName = (path: string) => plain(path.split(/[\\/]/).pop() ?? "")
 
 function whoText(rule: AutoRule, names: string[]): string {
   if (rule.target.kind === "computer") return "the whole computer";
+  if (rule.target.kind === "websites") names = rule.target.sites;
   return names.length > 3 ? `${names[0]}, ${names[1]} and ${names.length - 2} more` : list(names);
 }
 
@@ -398,8 +404,10 @@ export function sameFolder<A extends { path: string }>(app: A, apps: A[], os: "l
 
 export interface Draft {
   name: string;
-  target: "apps" | "computer";
+  target: "apps" | "websites" | "computer";
   apps: string[];
+  /** As typed: names or links, with spaces, lines or commas between them. */
+  sites: string;
   when: "schedule" | "allowance";
   days: number[];
   from: string;
@@ -424,6 +432,7 @@ export function draftOf(rule: AutoRule | null, binary: boolean): Draft {
     name: rule?.name ?? "",
     target: rule?.target.kind ?? "apps",
     apps: rule?.target.kind === "apps" ? rule.target.apps : [],
+    sites: rule?.target.kind === "websites" ? rule.target.sites.join("\n") : "",
     when: rule?.when.kind ?? "schedule",
     days: schedule?.days ?? WEEKDAYS, from: schedule?.from ?? "22:00", to: schedule?.to ?? "07:00",
     amount: dataField(allowance?.bytes ?? null, binary), period: allowance?.period ?? "month",
@@ -434,7 +443,12 @@ export function draftOf(rule: AutoRule | null, binary: boolean): Draft {
   };
 }
 
-export type DraftField = "name" | "apps" | "days" | "amount" | "speeds";
+export type DraftField = "name" | "apps" | "sites" | "days" | "amount" | "speeds";
+
+/** The data of websites is not counted, so they only have schedules. */
+export const isScheduled = (draft: Draft) => draft.when === "schedule" || draft.target === "websites";
+/** The whole computer can only be slowed, and websites can only be blocked. */
+export const isSlowed = (draft: Draft) => draft.target === "computer" || (draft.target === "apps" && draft.then === "limit");
 
 /** Turns the form into a rule, or says what is missing and where. */
 export function readDraft(draft: Draft, before: AutoRule | null, binary: boolean): { rule: AutoRule } | { field: DraftField; error: string } {
@@ -444,10 +458,17 @@ export function readDraft(draft: Draft, before: AutoRule | null, binary: boolean
     if (!draft.apps.length) return { field: "apps", error: "Choose at least one app." };
     if (draft.apps.length > MAX_APPS) return { field: "apps", error: `A rule can have at most ${MAX_APPS} apps.` };
   }
-  if (draft.when === "schedule" && !draft.days.length) return { field: "days", error: "Choose at least one day." };
+  const typed = readTyped(draft.target === "websites" ? draft.sites : "");
+  if (draft.target === "websites") {
+    if (typed.refused.length) return { field: "sites", error: refusedText(typed.refused[0]) };
+    if (!typed.names.length) return { field: "sites", error: NO_SITE };
+    if (typed.names.length > MAX_SITES) return { field: "sites", error: `A rule can have at most ${MAX_SITES} websites.` };
+  }
+  const scheduled = isScheduled(draft);
+  if (scheduled && !draft.days.length) return { field: "days", error: "Choose at least one day." };
   const was = draftOf(before, binary);
   let when: AutoRule["when"] = { kind: "schedule", days: [...draft.days].sort(), from: draft.from, to: draft.to };
-  if (draft.when === "allowance") {
+  if (!scheduled) {
     const old = before?.when.kind === "allowance" ? before.when.bytes : null;
     try {
       const bytes = kept(draft.amount, old, was.amount, () => parseData(draft.amount.text, draft.amount.unit, binary))!;
@@ -457,8 +478,7 @@ export function readDraft(draft: Draft, before: AutoRule | null, binary: boolean
     }
   }
   let then: AutoRule["then"] = { kind: "block" };
-  // The whole computer can only be slowed.
-  if (draft.then === "limit" || draft.target === "computer") {
+  if (isSlowed(draft)) {
     try {
       then = { kind: "limit", ...readSpeeds(draft.speeds, before?.then.kind === "limit" ? before.then : { down: null, up: null }, binary) };
     } catch (e) {
@@ -468,7 +488,8 @@ export function readDraft(draft: Draft, before: AutoRule | null, binary: boolean
   return {
     rule: {
       id: before?.id ?? 0, name, enabled: before?.enabled ?? true,
-      target: draft.target === "computer" ? { kind: "computer" } : { kind: "apps", apps: draft.apps }, when, then,
+      target: draft.target === "computer" ? { kind: "computer" } : draft.target === "websites" ? { kind: "websites", sites: typed.names } : { kind: "apps", apps: draft.apps },
+      when, then,
     },
   };
 }

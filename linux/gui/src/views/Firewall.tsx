@@ -142,7 +142,7 @@ export default function Firewall() {
   const ruleCount = (rules.data?.rules.length ?? 0) + (limits.data?.limits.length ?? 0);
   const limit = autoRules.data?.limit;
   const nothingSet = !ruleCount && !auto.some((rule) => rule.enabled) && !limit?.download_bps && !limit?.upload_bps
-    && !protection.ask.data?.on && !protection.countries.data?.enabled && !protection.guard.data?.enabled;
+    && !protection.ask.data?.on && !protection.sites.data?.enabled && !protection.countries.data?.enabled && !protection.guard.data?.enabled;
   const target = dialog && dialog.kind !== "all" ? all.find((app) => app.exe_path === dialog.app.exe_path) : undefined;
   const path = search.trim();
 

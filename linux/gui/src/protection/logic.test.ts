@@ -2,8 +2,9 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  adapterChoices, askMarks, askStatus, COUNTRY_CODES, countriesProblem, countriesStatus, countriesWarning, countryName, findAnswers, guardEffects, guardStatus,
-  isFullPath, isOutdated, MAX_COUNTRIES, pickAdapter, readAsk, readCountries, readVpnGuard, shownHost, shownPath, targetText, toCodes, toSelection,
+  adapterChoices, addSites, askMarks, askStatus, canAllow, checkText, COUNTRY_CODES, countriesProblem, countriesStatus, countriesWarning, countryName, findAnswers, guardEffects,
+  guardStatus, isFullPath, isOutdated, listStatus, MAX_COUNTRIES, ownChoice, pickAdapter, readAsk, readCountries, readSiteCheck, readSites, readTyped, readVpnGuard, refusedText, shownHost,
+  shownPath, sitesChange, sitesStatus, targetText, toCodes, toSelection,
 } from "./logic";
 
 const VPN = "C:\\VPN\\vpn.exe";
@@ -119,4 +120,68 @@ describe("VPN guard", () => {
 
 it("knows an older Nettle", () => {
   expect(["Unknown request. Is Nettle up to date on both PCs?", "Service returned 404 Not Found: ", "Service not running"].map(isOutdated)).toEqual([true, true, false]);
+});
+
+describe("websites", () => {
+  const typed = (text: string) => readTyped(text).names;
+  const sites = (change = {}) => readSites({
+    enabled: true, blocked: ["youtube.com"], allowed: ["news.example"], lists: [{ id: "ads", name: "Ads and trackers", on: true, state: "ready", domains: 1200 }, { id: "malware", name: "Malware" }], ...change,
+  });
+  it("are read from whatever was pasted", () => {
+    expect(typed("YouTube.com, https://www.Example.com:8443/a?b=c#d;https://sam:pw@shop.example/x\n\t*.ads.example. “news.example” www.co.uk")).toEqual(
+      ["youtube.com", "example.com", "shop.example", "ads.example", "news.example", "www.co.uk"]);
+    // A comma can belong to a link, or stand between two.
+    expect(typed("https://a.example/1,2.html,https://b.example,c.example https://d.example/,e.example")).toEqual(["a.example", "b.example", "c.example", "d.example", "e.example"]);
+    expect(typed("bücher.example 例え。テスト")).toEqual(["xn--bcher-kva.example", "xn--r8jz45g.xn--zckzah"]);
+    expect(typed("- a.example\n- www.a.example")).toEqual(["a.example"]);
+  });
+  it("are refused with a reason", () => {
+    const why = (text: string) => readTyped(text).refused.map(r => r.why.split(".")[0]);
+    expect(readTyped("a.example youtube http://192.168.1.1/x").refused.map(refusedText)[0]).toBe("“youtube”: Enter the whole name, for example youtube.com.");
+    expect(why("127.1 0x7f.1 １２７.0.0.1 [::1]:80 fe80::1")).toEqual(Array(5).fill("This is an IP address"));
+    expect(why("co.uk com.au")).toEqual(Array(2).fill("This covers too many websites"));
+    expect(why("localhost:3000 app.localhost")).toEqual(Array(2).fill("This is the name of this computer, not a website"));
+    expect(why("a..example a_b!.example foo:bar ja va://x.example")).toEqual(expect.arrayContaining(["This is not the name of a website"]));
+    expect(why(`${"a.".repeat(130)}example`)).toEqual(["This name is too long for a website"]);
+    expect(readTyped(" ,;\n- ")).toEqual({ names: [], refused: [] });
+  });
+  it("move to the side that was chosen last", () => {
+    const moved = addSites(sitesChange(sites()), "allowed", ["youtube.com"]);
+    expect(moved).toEqual({ enabled: true, blocked: [], allowed: ["news.example", "youtube.com"], lists: ["ads"], block_encrypted_dns: false });
+    expect(() => addSites(moved, "blocked", Array.from({ length: 501 }, (_, i) => `${i}.example`))).toThrow("At most 500");
+  });
+  it("follow the longest entry of the user", () => {
+    const own = { blocked: ["example.com", "both.example"], allowed: ["news.example.com", "both.example"] };
+    expect(["a.news.example.com", "www.example.com", "notexample.com", "both.example"].map(n => ownChoice(n, own))).toEqual(["allowed", "blocked", null, "allowed"]);
+  });
+  it("say what blocks them, and whether an allow helps", () => {
+    const say = (d: object) => { const found = readSiteCheck({ name: "m.youtube.com", blocked: true, ...d }); return [checkText(found, sites()).text, canAllow(found)]; };
+    expect(say({ reason: "list", entry: "ads" })).toEqual(["m.youtube.com is blocked: in the list “Ads and trackers”.", true]);
+    expect(say({ reason: "user", entry: "youtube.com" })).toEqual(["m.youtube.com is blocked: blocked by you with youtube.com.", true]);
+    expect(say({ reason: "schedule", entry: "youtube.com" })[1]).toBe(false);
+    expect(say({ name: "use-application-dns.net", reason: "encrypted_dns" })[1]).toBe(false);
+    expect(say({ name: "news.example", blocked: false })[0]).toBe("news.example is allowed by you.");
+  });
+  it("promise blocking only when something works", () => {
+    const text = (change: object) => sitesStatus(sites(change)).text;
+    expect(text({ blocked_today: 1 })).toBe("On. Blocks 1 website and 1 block list. 1 try blocked today.");
+    expect(text({ blocked: [], lists: [{ id: "ads", on: true, state: "loading" }] })).toBe("On, but no block list is loaded yet.");
+    expect(text({ blocked: [], lists: [] })).toBe("On, but nothing is chosen.");
+    expect(text({ error: "x" })).toBe("On, but there is a problem.");
+    expect(text({ enabled: false })).toBe("Off. 1 website and 1 block list chosen.");
+    expect(text({ enabled: false, scheduled: ["a.example"] })).toBe("Off, except for websites on a schedule.");
+  });
+  it("show the state of a list", () => {
+    const status = (l: object) => listStatus(sites({ lists: [{ id: "x", on: true, ...l }] }).lists[0], () => "1 May").text;
+    expect(status({ state: "ready", domains: 5, updated: 9, skipped: 1 })).toBe("5 names from 1 May. 1 line not used.");
+    expect(status({ state: "ready", error: "no answer", domains: 5, updated: 9 })).toBe("The download failed: no answer. Uses the last copy, 5 names from 1 May.");
+    expect(status({ state: "off" })).toBe("Works when Websites is on.");
+    expect(status({ state: "failed" })).toContain("tries again");
+  });
+  it("read odd answers without failing, and open only plain links", () => {
+    expect(readSites(null)).toMatchObject({ enabled: false, blocked: [], lists: [], recent: [] });
+    const urls = ["https://example.com/a?b", "javascript:alert(1)", "http://example.com", "https://example.com@evil.example", "https://a.example/\u202e"];
+    expect(readSites({ lists: urls.map((url, i) => ({ id: `${i}`, url })) }).lists.map(l => l.url)).toEqual([urls[0], null, null, null, null]);
+    expect(readSites({ recent: [{ name: "a\u202eb.example", reason: "magic", last: 1 }, { name: "c.example", last: 2 }, {}] }).recent.map(r => [r.name, r.reason])).toEqual([["c.example", null], ["a b.example", null]]);
+  });
 });

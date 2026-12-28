@@ -65,6 +65,8 @@ enum Request {
     Countries,
     Ask,
     VpnGuard,
+    Sites,
+    SitesCheck { name: String },
     Icon { app: String },
     Lock,
     LockChallenge,
@@ -84,6 +86,7 @@ enum Request {
     AskAnswer { path: String, allow: bool, #[serde(rename = "for")] how_long: String },
     AskForget { path: String },
     VpnGuardSet { enabled: bool, adapter: Option<String>, #[serde(default)] programs: Vec<String>, allow_lan: Option<bool> },
+    SitesSet { enabled: bool, blocked: Vec<String>, allowed: Vec<String>, lists: Vec<String>, block_encrypted_dns: bool },
     Panic,
 }
 
@@ -94,7 +97,7 @@ impl Request {
         matches!(
             self,
             Hello | Status | Live | Recent | Apps | Usage { .. } | History { .. } | Connections { .. } | Rules | Limits | ComputerLimit
-                | AutoRules | Countries | Ask | VpnGuard | Icon { .. } | Lock
+                | AutoRules | Countries | Ask | VpnGuard | Sites | SitesCheck { .. } | Icon { .. } | Lock
         )
     }
 }
@@ -120,7 +123,7 @@ pub fn after(request: &[u8]) -> After {
     match read(request) {
         Some(
             Block { .. } | Unblock { .. } | Limit { .. } | ComputerLimitSet { .. } | AutoRuleSave { .. } | AutoRuleDelete { .. }
-            | CountriesSet { .. } | AskSet { .. } | AskAnswer { .. } | AskForget { .. } | VpnGuardSet { .. } | Panic,
+            | CountriesSet { .. } | AskSet { .. } | AskAnswer { .. } | AskForget { .. } | VpnGuardSet { .. } | SitesSet { .. } | Panic,
         ) => After::Refresh,
         Some(Signed { .. }) => After::RefreshLock,
         Some(AskForLock) => After::AskForLock,
@@ -149,6 +152,11 @@ const ANSWERED: &[&str] = &["path", "name", "allow", "until_restart", "time", "k
 const GUARD: &[&str] =
     &["enabled", "adapter", "adapter_name", "programs", "allow_lan", "available", "error", "adapter_up", "blocking"];
 const ADAPTER: &[&str] = &["id", "name", "up", "likely_vpn", "program"];
+const SITES: &[&str] =
+    &["enabled", "blocked", "allowed", "block_encrypted_dns", "available", "error", "note", "scheduled", "blocked_today"];
+const BLOCK_LIST: &[&str] =
+    &["id", "name", "author", "url", "licence", "on", "state", "domains", "skipped", "updated", "error"];
+const BLOCKED_SITE: &[&str] = &["name", "count", "reason", "entry", "last"];
 
 pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> Result<Value, String> {
     let request = read(request).ok_or(UNKNOWN)?;
@@ -215,6 +223,10 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
         Request::Countries => Ok(countries(&ask(json!({ "cmd": "countries" })).await?)),
         Request::Ask => Ok(questions(&ask(json!({ "cmd": "ask" })).await?)),
         Request::VpnGuard => Ok(guard(&ask(json!({ "cmd": "vpn_guard" })).await?)),
+        Request::Sites => Ok(sites(&ask(json!({ "cmd": "sites" })).await?)),
+        Request::SitesCheck { name } => {
+            Ok(keep(&ask(json!({ "cmd": "sites_check", "name": name })).await?, &["name", "blocked", "reason", "entry"]))
+        }
         Request::Icon { app } => icon(find_app(service, &app).await?).await,
         Request::Lock => {
             let lock = ask(json!({ "cmd": "lock" })).await?;
@@ -268,6 +280,13 @@ pub async fn answer(service: &dyn Service, request: &[u8], us: Greeter<'_>) -> R
             let set = json!({ "cmd": "vpn_guard_set", "enabled": enabled, "adapter": adapter, "programs": programs, "allow_lan": allow_lan });
             Ok(guard(&ask(set).await?))
         }
+        Request::SitesSet { enabled, blocked, allowed, lists, block_encrypted_dns } => {
+            let set = json!({
+                "cmd": "sites_set", "enabled": enabled, "blocked": blocked, "allowed": allowed, "lists": lists,
+                "block_encrypted_dns": block_encrypted_dns,
+            });
+            Ok(sites(&ask(set).await?))
+        }
         Request::Panic => ask(json!({ "cmd": "panic" })).await,
     }
 }
@@ -294,6 +313,13 @@ fn questions(answer: &Value) -> Value {
 fn guard(answer: &Value) -> Value {
     let mut kept = keep(answer, GUARD);
     kept["adapters"] = rows(&answer["adapters"], ADAPTER);
+    kept
+}
+
+fn sites(answer: &Value) -> Value {
+    let mut kept = keep(answer, SITES);
+    kept["lists"] = rows(&answer["lists"], BLOCK_LIST);
+    kept["recent"] = rows(&answer["recent"], BLOCKED_SITE);
     kept
 }
 

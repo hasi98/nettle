@@ -66,7 +66,7 @@ def history(ask):
 
 
 CHANGES = {"block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete",
-           "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
+           "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set", "plan_set", "plan_off", "alerts_mute", "alerts_kind", "device_rename", "device_watch"}
 
 QUESTION = {
     "id": 1, "path": "/opt/backup/backup-tool", "name": "backup-tool", "publisher": None, "remote_ip": "203.0.113.9",
@@ -89,12 +89,13 @@ def answer(ask):
     total = {"ts": now, "total_down_bps": sum(f["down_bps"] for f in flows), "total_up_bps": sum(f["up_bps"] for f in flows)}
     if cmd == "status":
         return {
-            "version": "0.4.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
+            "version": "0.5.0", "uptime_secs": int(time.time() - STARTED), "today_bytes_down": 4_100 * MB,
             "today_bytes_up": 700 * MB, "down_bps": total["total_down_bps"], "up_bps": total["total_up_bps"],
             "blocked_apps": 1, "limited_apps": 1, "uncounted_packets": 0, "reverse_dns": True, "include_loopback": False,
             "geoip_auto_download": True, "geoip_date": now - 86_400, "unread_alerts": 12, "database_bytes": 5 * MB,
             "metrics_listen": None, "computer_limit_down": 5 * MB, "computer_limit_up": None, "active_auto_rules": 1,
             "blocked_countries": 1, "ask": True, "waiting_programs": 1, "vpn_guard": False, "vpn_guard_blocking": False,
+            "sites": True, "blocked_sites_today": 3,
         }
     if cmd == "lock":
         return lock_state()
@@ -179,6 +180,18 @@ def answer(ask):
     if cmd == "ask":
         question = {**QUESTION, "first": int(STARTED), "last": now}
         return {"mode": "ask", "available": True, "error": None, "waiting": [question], "answers": []}
+    if cmd == "sites":
+        return {
+            "enabled": True, "blocked": ["video.example.com"], "allowed": [], "block_encrypted_dns": False, "available": True, "error": None,
+            "note": None, "scheduled": [], "blocked_today": 3,
+            "lists": [{
+                "id": "ads", "name": "Ads and trackers", "author": "HaGeZi", "url": "https://github.com/hagezi/dns-blocklists", "licence": "GPL-3.0",
+                "on": True, "state": "ready", "domains": 100_899, "skipped": 0, "updated": now - 7200, "error": None,
+            }],
+            "recent": [{"name": "metrics.ads.example", "count": 3, "reason": "list", "entry": "ads", "last": now - 60}],
+        }
+    if cmd == "sites_check":
+        return {"name": ask.get("name"), "blocked": False, "reason": None, "entry": None}
     if cmd == "vpn_guard":
         return {
             "enabled": False, "adapter": None, "adapter_name": None, "programs": [], "allow_lan": True, "available": True, "error": None,

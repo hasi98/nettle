@@ -10,7 +10,7 @@ import {
 } from "./remote/read";
 import { readAutoRules, readComputerLimit, sameFolder, type AutoRule, type ComputerLimit } from "./rules/logic";
 import {
-  readAsk, readCountries, readVpnGuard, type Ask, type Countries, type GuardDraft, type VpnGuard,
+  readAsk, readCountries, readSiteCheck, readSites, readVpnGuard, type Ask, type Countries, type GuardDraft, type SiteDecision, type Sites, type SitesChange, type VpnGuard,
 } from "./protection/logic";
 import type { PickableApp } from "./rules/RuleDialog";
 import type {
@@ -142,7 +142,7 @@ export const remoteRules = (id: string, os: "linux" | "windows", apps: PickableA
   related: async app => sameFolder(app, apps, os),
 });
 
-/** Ask before connecting, blocked countries and the VPN guard of one computer. */
+/** Ask before connecting, blocked websites, blocked countries and the VPN guard of one computer. */
 export interface ProtectionApi {
   ask: () => Promise<Ask>;
   setAsk: (on: boolean) => Promise<unknown>;
@@ -153,6 +153,10 @@ export interface ProtectionApi {
   setCountries: (enabled: boolean, codes: string[], exceptApps: string[]) => Promise<unknown>;
   guard: () => Promise<VpnGuard>;
   setGuard: (enabled: boolean, draft: GuardDraft) => Promise<unknown>;
+  sites: () => Promise<Sites>;
+  setSites: (change: SitesChange) => Promise<unknown>;
+  /** Whether a name is blocked, and by what. */
+  checkSite: (name: string) => Promise<SiteDecision>;
 }
 
 /** The service of this computer and another one understand the same requests. */
@@ -165,6 +169,9 @@ const protection = (send: (cmd: string, params?: Record<string, unknown>) => Pro
   setCountries: (enabled, codes, except_apps) => send("countries_set", { enabled, codes, except_apps }),
   guard: () => send("vpn_guard").then(readVpnGuard),
   setGuard: (enabled, draft) => send("vpn_guard_set", { enabled, ...draft }),
+  sites: () => send("sites").then(readSites),
+  setSites: change => send("sites_set", { ...change }),
+  checkSite: name => send("sites_check", { name }).then(readSiteCheck),
 });
 
 export const localProtection = protection(local);

@@ -68,6 +68,10 @@
 .ar-apps input {flex:none;accent-color:var(--accent)}
 .ar-apps label > span:last-child {min-width:0;overflow-wrap:anywhere}
 .ar-apps label > span:last-child > small {display:block;line-height:1.3}
+.ar-what textarea {flex:1 1 0;min-height:150px}
+:is(.ar,.rm-dialog) textarea {width:100%;min-width:0;padding:6px 9px;resize:none;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit;line-height:1.4;overflow-wrap:anywhere}
+:is(.ar,.rm-dialog) textarea::placeholder {color:color-mix(in srgb,var(--muted) 75%,transparent)}
+:is(.ar,.rm-dialog) textarea[aria-invalid] {border-color:var(--status-err)}
 .ar-nothing {padding:9px;color:var(--muted)}
 .ar-days {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
 .ar-days button {height:28px;border:1px solid var(--edge);border-radius:7px;color:var(--muted);cursor:pointer}

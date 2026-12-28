@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
+import { openLink } from "../ui";
 import { copyText, Failure, useAction } from "./parts";
 
 const PROJECT = "https://github.com/hasi98/nettle";
@@ -9,10 +9,7 @@ const PROJECT = "https://github.com/hasi98/nettle";
 export function AboutSection() {
   const [report, setReport] = useState<{ text: string; copied: boolean } | null>(null);
   const { busy, error, run } = useAction();
-  const open = (url: string) => run("open", async () => {
-    if (isTauri()) await openUrl(url);
-    else window.open(url, "_blank", "noopener");
-  });
+  const open = (url: string) => run("open", () => openLink(url));
   const makeReport = () => run("report", async () => {
     const text = isTauri() ? await invoke<string>("problem_report") : "Nettle problem report\n\nThis is the preview. The installed app shows versions and checks here.";
     setReport({ text, copied: await copyText(text).then(() => true, () => false) });

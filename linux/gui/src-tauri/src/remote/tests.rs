@@ -70,9 +70,9 @@ impl Locking {
     }
 }
 
-const CHANGES: [&str; 12] = [
+const CHANGES: [&str; 13] = [
     "block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete",
-    "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set",
+    "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set",
 ];
 
 fn night_rule() -> Value {
@@ -80,6 +80,12 @@ fn night_rule() -> Value {
         "id": 3, "name": "Night", "enabled": true, "target": { "kind": "apps", "apps": [STEAM] },
         "when": { "kind": "schedule", "days": [1, 2], "from": "22:00", "to": "07:00" }, "then": { "kind": "block" },
     })
+}
+
+fn websites_rule() -> Value {
+    let mut rule = night_rule();
+    rule["target"] = json!({ "kind": "websites", "sites": ["example.com"] });
+    rule
 }
 
 /// Answers like `nettled`, with more fields than another PC may see.
@@ -139,6 +145,11 @@ impl Fake {
             "vpn_guard" => json!({
                 "enabled": false, "adapter": null, "programs": [GONE], "adapters": [{ "id": "wg0", "name": "wg0", "program": NEW, "x": 1 }], "x": 1,
             }),
+            "sites" => json!({
+                "enabled": true, "blocked": ["example.com"], "lists": [{ "id": "ads", "on": true, "file": "/var/x" }],
+                "recent": [{ "name": "ads.example", "count": 2, "user": "anna" }], "x": 1,
+            }),
+            "sites_check" => json!({ "name": request["name"], "blocked": true, "reason": "user", "entry": "example.com", "x": 1 }),
             "lock" => locking.status(),
             "lock_challenge" => locking.challenge(),
             "signed" => {
@@ -178,7 +189,7 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 12] {
+fn changing_requests() -> [Value; 14] {
     [
         json!({ "cmd": "block", "app": FIREFOX, "directions": ["in", "out"], "seconds": null, "replace": false }),
         json!({ "cmd": "unblock", "app": FIREFOX }),
@@ -192,6 +203,8 @@ fn changing_requests() -> [Value; 12] {
         json!({ "cmd": "ask_answer", "path": NEW, "allow": true, "for": "restart" }),
         json!({ "cmd": "ask_forget", "path": GONE }),
         json!({ "cmd": "vpn_guard_set", "enabled": true, "adapter": "wg0", "programs": [NEW, GONE], "allow_lan": false }),
+        json!({ "cmd": "sites_set", "enabled": true, "blocked": ["example.com"], "allowed": [], "lists": ["ads"], "block_encrypted_dns": false }),
+        json!({ "cmd": "auto_rule_save", "rule": websites_rule() }),
     ]
 }
 
@@ -232,8 +245,13 @@ async fn answers_as_the_protocol_says() {
     assert!(countries["codes"] == json!(["RU"]) && countries["x"].is_null());
     let guard = ask(&fake, false, json!({ "cmd": "vpn_guard" })).await.unwrap();
     assert!(guard["adapters"][0]["program"] == NEW && guard["adapters"][0]["x"].is_null() && guard["x"].is_null());
+    let sites = ask(&fake, false, json!({ "cmd": "sites" })).await.unwrap();
+    assert!(sites["blocked"] == json!(["example.com"]) && sites["lists"][0]["on"] == true && sites["recent"][0]["count"] == 2);
+    assert!(sites["x"].is_null() && sites["lists"][0]["file"].is_null());
+    let checked = ask(&fake, false, json!({ "cmd": "sites_check", "name": "a.example.com" })).await.unwrap();
+    assert_eq!(checked, json!({ "name": "a.example.com", "blocked": true, "reason": "user", "entry": "example.com" }));
     // Nothing that tells who uses this computer.
-    for request in [json!({ "cmd": "apps" }), json!({ "cmd": "ask" }), json!({ "cmd": "connections", "app": null, "limit": 200 })] {
+    for request in [json!({ "cmd": "apps" }), json!({ "cmd": "ask" }), json!({ "cmd": "sites" }), json!({ "cmd": "connections", "app": null, "limit": 200 })] {
         assert!(!ask(&fake, false, request).await.unwrap().to_string().contains("user"));
     }
     *lock(&fake.stopped) = true;
@@ -311,7 +329,7 @@ async fn passes_changes_on_as_they_came() {
     assert_eq!(fake.changes(), changing_requests());
     // Something extra does not get through.
     ask(&fake, true, json!({ "cmd": "unblock", "app": FIREFOX, "more": 1 })).await.unwrap();
-    assert_eq!(fake.changes()[12], changing_requests()[1]);
+    assert_eq!(fake.changes()[14], changing_requests()[1]);
 }
 
 #[tokio::test]
@@ -345,7 +363,7 @@ fn knows_what_follows_a_request() {
     }
     assert_eq!(after(json!({ "cmd": "signed", "command": "", "nonce": "", "signature": "" })), After::RefreshLock);
     assert_eq!(after(json!({ "cmd": "lock_request" })), After::AskForLock);
-    for cmd in ["lock", "auto_rules", "computer_limit", "countries", "ask", "vpn_guard"] {
+    for cmd in ["lock", "auto_rules", "computer_limit", "countries", "ask", "vpn_guard", "sites", "sites_check"] {
         assert_eq!(after(json!({ "cmd": cmd })), After::Nothing);
     }
 }
