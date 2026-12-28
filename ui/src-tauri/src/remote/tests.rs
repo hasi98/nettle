@@ -637,6 +637,12 @@ async fn manages_a_locked_pc_with_signed_commands() {
     assert!(status["mine"] == true && status["admin_account"].is_boolean());
     viewer.remote.request(&id, block).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&lock(&host.service.commands).pop().unwrap()).unwrap(), *block);
+    // The longest list of websites still fits, also as text inside a signed command.
+    let names = |start: usize| (start..start + 500).map(|n| format!("{n:063}.{0}.{0}.{1}.com", "a".repeat(63), "b".repeat(57))).collect::<Vec<_>>();
+    let sites = json!({ "cmd": "sites_set", "enabled": true, "blocked": names(0), "allowed": names(500), "lists": [], "block_encrypted_dns": false });
+    assert!(sites.to_string().len() > 250_000);
+    viewer.remote.request(&id, &sites).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&lock(&host.service.commands).pop().unwrap()).unwrap(), sites);
 
     assert!(viewer.remote.lock_passcode(&id, Some("short")).await.unwrap_err().message.contains("at least 6"));
     viewer.remote.lock_passcode(&id, Some("secret1")).await.unwrap();

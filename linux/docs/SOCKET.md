@@ -124,7 +124,7 @@ View-only connections refuse these. While Nettle is [locked](#lock), they need r
 - A website includes everything below it. Names are changed to lower case, without `www.`, address or path. An error names the first one that is refused. At most 500 each in `blocked` and `allowed`.
 - The most exact entry of the user wins, and an entry of the user wins over a block list.
 - `available` is false when this kernel cannot do it; `error` then says why, and turning it on is refused. `note` is null or something to know, for people.
-- `state` is `off`, `loading`, `ready` or `failed`, and `off` for all lists while `enabled` is false. `ready` with an `error` means that the last update failed and the last copy is in use. `skipped` counts lines that cannot be used. `updated` can be null.
+- `state` is `off`, `loading`, `ready` or `failed`, and `off` for all lists while `enabled` is false. `ready` with an `error` means that the last update failed and the last copy is in use. The `error` of a list is only the reason, such as `no answer`. `skipped` counts lines that cannot be used. `updated` can be null.
 - `reason` is `list`, `user`, `schedule` or `encrypted_dns`. `entry` is the id of the list, or the website that the name belongs to. For a website that the user allowed, `sites_check` answers `blocked: false`, `user` and the entry.
 - `scheduled` are the websites that automatic rules block now, also while `enabled` is false. A rule wins over an equal name in `allowed`, but an allowed website below it passes while `enabled` is true.
 - `recent` holds the last 100 blocked names, newest first, only in memory. `blocked_today` starts at 0 with the service and at midnight.

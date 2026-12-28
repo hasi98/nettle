@@ -328,7 +328,7 @@ fn a_bad_new_version_does_not_replace_the_old_one() {
     sites.update_lists();
     let ads = list(&sites, "ads");
     assert_eq!(ads.state, "failed");
-    assert!(ads.error.unwrap().contains("no answer"));
+    assert_eq!(ads.error.as_deref(), Some("no answer"));
     // An hour later, then two hours, and in the end once a day.
     let tries = |after: i64| {
         pc.pc().now += after;

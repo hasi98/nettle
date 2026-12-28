@@ -2306,6 +2306,15 @@ mod tests {
         assert!(status == StatusCode::BAD_REQUEST && refused["error"].as_str().unwrap().starts_with("co.uk: This covers"), "{refused}");
         assert_eq!(json_of(send(&state, "PUT", "/v1/sites", r#"{"enabled":true,"lists":["other"]}"#).await.unwrap()).await.0, StatusCode::BAD_REQUEST);
 
+        // The longest lists fit, from this window and from another PC.
+        let names = |start: usize| (start..start + 500).map(|n| format!("{n:063}.{0}.{0}.{1}.com", "a".repeat(63), "b".repeat(57))).collect::<Vec<_>>();
+        let mut long = serde_json::json!({ "cmd": "sites_set", "enabled": true, "blocked": names(0), "allowed": names(500), "lists": [], "block_encrypted_dns": false });
+        let (status, answer) = ask(&state, long.clone()).await;
+        assert_eq!((status, &answer["blocked"], &answer["allowed"]), (StatusCode::OK, &long["blocked"], &long["allowed"]));
+        long.as_object_mut().unwrap().remove("cmd");
+        assert_eq!(send(&state, "PUT", "/v1/sites", &long.to_string()).await.unwrap().status(), StatusCode::OK);
+        ask(&state, set("youtube.com")).await;
+
         // Locked: looking works, changing does not.
         state.lock = Arc::new(locked(&["on"]).0);
         assert_eq!(ask(&state, serde_json::json!({ "cmd": "sites" })).await, (StatusCode::OK, saved));

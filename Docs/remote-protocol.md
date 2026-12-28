@@ -24,7 +24,7 @@ Then each line is a request with an `id`, answered with the same `id`:
 {"id":7,"error":"No app matches \"x\"."}
 ```
 
-A desktop PC gives the same greeting fields as the answer to `{"cmd":"hello"}`. `os` is `windows` or `linux`. Over QUIC a stream carries one request object and one reply (`{"ok":...}` or `{"error":"..."}`), both ended by closing that side of the stream. Messages are limited to 64 KiB for requests and 4 MiB for replies.
+A desktop PC gives the same greeting fields as the answer to `{"cmd":"hello"}`. `os` is `windows` or `linux`. Over QUIC a stream carries one request object and one reply (`{"ok":...}` or `{"error":"..."}`), both ended by closing that side of the stream. Messages are limited to 512 KiB for requests and 4 MiB for replies. Before 1.5.0 on Windows and 0.5.0 on Linux, requests were limited to 64 KiB.
 
 ## Requests
 
@@ -142,7 +142,7 @@ From Nettle 1.5 for Windows and Nettle for Linux 0.5. An older Nettle answers th
 ```
 
 - `sites_set` always sets everything. `lists` holds the ids of the block lists that are on. At most 500 names each in `blocked` and `allowed`. Names include their subdomains. That PC normalises them, and answers with an error that names the first one it refuses and why.
-- `state` is `off`, `loading`, `ready` or `failed`. It is `off` for all lists while `enabled` is false. `ready` with an `error` means that the last update failed and the last copy is in use. `skipped` counts lines that cannot be used.
+- `state` is `off`, `loading`, `ready` or `failed`. It is `off` for all lists while `enabled` is false. `ready` with an `error` means that the last update failed and the last copy is in use. The `error` of a list is only the reason, such as `no answer`. `skipped` counts lines that cannot be used.
 - `reason` is `list`, `user`, `schedule` or `encrypted_dns`. `entry` is the id of the list, or the website that the name belongs to.
 - `scheduled` are the websites that automatic rules block now, also while `enabled` is false.
 - `sites_check` for a website that the user allowed answers `blocked: false` with the reason `user` and the entry.

@@ -990,7 +990,8 @@ pub fn sites(v: &Value) -> String {
         out.push_str(&format!("\n{}", table(&["LAST TRY", ">TRIES", "^BLOCKED", "~BECAUSE OF"], &recent)));
     }
     for list in rows(&v["lists"]).iter().filter(|list| list["error"].is_string()) {
-        out.push_str(&format!("\nBlock list {}: {}\n", text(&list["id"]), text(&list["error"])));
+        let why = text(&list["error"]);
+        out.push_str(&format!("\nBlock list {} could not be updated: {}.\n", text(&list["id"]), why.trim_end_matches('.')));
     }
     if v["note"].is_string() {
         out.push_str(&format!("\nNote: {}\n", text(&v["note"])));
@@ -1196,6 +1197,10 @@ mod tests {
         let blocked = json!({ "name": "ads.a.com", "count": 14, "reason": "list", "entry": "ads", "last": 1_766_600_000 });
         let out = sites(&json!({ "enabled": true, "blocked": ["a.com"], "blocked_today": 14, "recent": [blocked] }));
         assert!(out.contains("Today: 14 times\nBlocked: a.com\n") && out.contains("block list ads"), "{out}");
+        let failed = |why: &str| sites(&json!({ "enabled": true, "lists": [{ "id": "ads", "on": true, "state": "failed", "error": why }] }));
+        for why in ["no answer", "no answer."] {
+            assert!(failed(why).ends_with("\nBlock list ads could not be updated: no answer.\n"), "{}", failed(why));
+        }
         let check = |blocked: bool, reason: Value| site_checked(&json!({ "name": "a.com", "blocked": blocked, "reason": reason, "entry": "a.com" }));
         assert_eq!(check(true, json!("schedule")), "a.com is blocked: automatic rule, a.com\n");
         assert_eq!(check(false, json!("user")), "a.com is allowed: your list, a.com\n");

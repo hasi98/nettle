@@ -623,7 +623,7 @@ impl Sites {
             }
             Err(error) => {
                 tracing::warn!(list = source.id, error, "Could not update a block list");
-                live.fail(format!("The list could not be updated: {error}."), self.system.now());
+                live.fail(error, self.system.now());
             }
         });
     }
