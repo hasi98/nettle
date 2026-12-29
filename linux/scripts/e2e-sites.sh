@@ -149,7 +149,7 @@ out=$(ask "sorted({c['app'] for c in v['connections'] if c['remote_port'] == 53 
 check "Questions count for the program that asks" "$([[ $out == *nettle-test-py* && $out != *nettled* ]]; echo $?)" "$out"
 
 nettle sites; nettle status
-out=$(ask "next(((r['count'] > 0, r['reason'], r['entry']) for r in v['recent'] if r['name'] == 'm.blocked-site.com'), None), v['blocked_today'] > 2" sites)
+out=$(ask "(next(((r['count'] > 0, r['reason'], r['entry']) for r in v['recent'] if r['name'] == 'm.blocked-site.com'), None), v['blocked_today'] > 2)" sites)
 check "Blocked names are listed" "$(same "$out" "((True, 'user', 'blocked-site.com'), True)")" "$out"
 nettle sites allow m.blocked-site.com > /dev/null; out="$(look $lan m.blocked-site.com) $(look $lan x.blocked-site.com)"
 check "Allow a part of it" "$(same "$out" "$real $none")" "$out"
@@ -179,10 +179,12 @@ nettle auto rm "$id" > /dev/null; soon 5 gets $real $lan timed-site.com; check "
 
 # --- Together with the rest ---
 nettle sites block blocked-site.com > /dev/null; soon 5 gets $none $far blocked-site.com; check "On again, for a server on the internet" $? "ok"
-nettle block nettle-test-other > /dev/null
+# This copy has never run, so Nettle needs its full path to register it.
+nettle block "$other" > /dev/null
+check "Block the DNS client before its first lookup" $? "$other"
 out="$("$other" "$web/lookup.py" $far one.free-site.com) $("$other" "$web/lookup.py" $far one.free-site.com tcp) $("$other" "$web/lookup.py" $far one.free-site.com connect)"
 check "A blocked program asks nothing through Nettle" "$([[ $out != *192.* ]] && [ "$(asked one.free-site.com)" = 0 ]; echo $?)" "$out"
-nettle unblock nettle-test-other > /dev/null
+nettle unblock "$other" > /dev/null
 nettle ask on > /dev/null 2>&1
 out="$("$fresh" "$web/lookup.py" $far two.free-site.com) $("$fresh" "$web/lookup.py" $far two.free-site.com tcp)"
 check "Neither does a program that waits for an answer" "$([[ $out != *192.* ]] && [ "$(asked two.free-site.com)" = 0 ]; echo $?)" "$out"

@@ -225,6 +225,24 @@ fn tcp_connections_carry_many_questions_and_other_things() {
 }
 
 #[test]
+fn resumes_blocking_on_a_discovered_server_without_another_kernel_notification() {
+    let (forwarder, fake, _) = forwarder(Vec::new);
+    forwarder.set_policy(Some(policy(&["first.com"])));
+    forwarder.found(SERVER);
+    forwarder.step();
+    let ports = hold(&fake.led)[&SERVER];
+    forwarder.set_policy(None);
+    assert!(hold(&fake.led).is_empty());
+    forwarder.set_policy(Some(policy(&["second.com"])));
+    assert_eq!(hold(&fake.led)[&SERVER], ports);
+    assert_eq!(hold(&fake.origins).len(), 1);
+    let client = client(ports.udp);
+    let message = query(1, "second.com");
+    client.send(&message).unwrap();
+    assert_eq!(receive(&client), dns::parse_query(&message).unwrap().refusal());
+}
+
+#[test]
 fn leads_questions_only_while_it_is_on_and_well() {
     let (forwarder, fake, _) = forwarder(|| vec![SERVER, "fe80::1".parse().unwrap(), "0.0.0.0".parse().unwrap()]);
     assert_eq!((hold(&fake.led).len(), fake.last_beat()), (0, None));

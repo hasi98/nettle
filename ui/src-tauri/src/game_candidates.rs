@@ -244,7 +244,9 @@ fn steam_libraries(text: &str) -> impl Iterator<Item = PathBuf> + '_ {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.trim().split('"');
-            if fields.next()? != "" || fields.next()? != "path" || !fields.next()?.trim().is_empty()
+            if !fields.next()?.is_empty()
+                || fields.next()? != "path"
+                || !fields.next()?.trim().is_empty()
             {
                 return None;
             }

@@ -285,7 +285,8 @@ fn metered() -> Option<bool> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
         let _apartment = Apartment;
-        let manager: INetworkCostManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
+        let manager: INetworkCostManager =
+            CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
         manager.GetCost(&mut cost, std::ptr::null()).ok()?;
     }
     if cost & (NLM_CONNECTION_COST_FIXED.0 | NLM_CONNECTION_COST_VARIABLE.0) as u32 != 0 {
@@ -391,9 +392,8 @@ impl Modes {
         if let Some(session) = &mut active {
             session.used_bytes = self.bytes.load(Ordering::Relaxed);
             let m = &s.saved.modes[session.id as usize];
-            if !(m.programs.is_empty() && m.high.is_empty() && m.low.is_empty())
-                && !self.priorities.speeds_set()
-            {
+            let uses_priorities = !m.programs.is_empty() || !m.high.is_empty() || !m.low.is_empty();
+            if uses_priorities && !self.priorities.speeds_set() {
                 note =
                     Some("Enter both connection speeds in Priorities to use High and Low.".into());
             }

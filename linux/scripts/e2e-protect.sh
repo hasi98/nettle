@@ -105,7 +105,7 @@ soon 3 waits; out=$(ask "$question" ask)
 check "It waits for an answer" "$([ "$out" = "('198.51.100.2', 8124, 'tcp', 'CN')" ]; echo $?)" "$out"
 nettle ask; nettle status
 out=$(bridge "[q['name'] for q in r[1]['ok']['questions']], r[2].get('error'), r[3].get('error'), 'ok' in r[4]" --read-only \
-    '{"cmd":"alerts"}' '{"cmd":"ask_set","mode":"off"}' "{\"cmd\":\"ask_answer\",\"path\":\"$fresh\",\"allow\":true,\"for\":\"always\"}" '{"cmd":"ask"}')
+    '{"cmd":"alerts","limit":50}' '{"cmd":"ask_set","mode":"off"}' "{\"cmd\":\"ask_answer\",\"path\":\"$fresh\",\"allow\":true,\"for\":\"always\"}" '{"cmd":"ask"}')
 view="This connection is view only."
 check "View only sees the question and cannot answer" "$([[ $out == *"nettle-test-idle"*"] $view $view True" ]]; echo $?)" "$out"
 
@@ -178,7 +178,8 @@ sleep 7; wait_ready; fails get $new; check "The guard returns" $? "$(systemctl i
 # WireGuard sends its packets from the kernel, without a program.
 modprobe wireguard 2> /dev/null
 if command -v wg > /dev/null && ip link add nettle-wg type wireguard 2> /dev/null; then
-    ip link add wg1 type wireguard; ip link set wg1 netns nettle-test
+    # WireGuard keeps its UDP socket in the namespace where the interface was created.
+    ip -n nettle-test link add wg1 type wireguard
     (umask 077; wg genkey > "$web/a"; wg genkey > "$web/b")
     wg set nettle-wg private-key "$web/a" peer "$(wg pubkey < "$web/b")" allowed-ips 192.0.2.0/24 endpoint 198.51.100.2:51820
     ip netns exec nettle-test wg set wg1 listen-port 51820 private-key "$web/b" peer "$(wg pubkey < "$web/a")" allowed-ips 192.0.2.0/24

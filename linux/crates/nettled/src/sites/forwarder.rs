@@ -205,8 +205,8 @@ impl Forwarder {
 
     fn step(&self) {
         let found = std::mem::take(&mut *hold(&self.found));
-        let is_on = self.shared.policy.read().unwrap_or_else(|e| e.into_inner()).is_some();
         let mut guard = hold(&self.servers);
+        let is_on = self.shared.policy.read().unwrap_or_else(|e| e.into_inner()).is_some();
         let servers = &mut *guard;
         let Some(kernel) = servers.kernel.clone() else {
             servers.error = servers.unavailable.clone().filter(|_| is_on);
@@ -260,6 +260,16 @@ impl Forwarder {
             .map(|(ip, _)| *ip)
             .collect();
         let mut wanted: Vec<IpAddr> = Vec::new();
+        // The kernel reports a missing server at most once in ten seconds. When blocking
+        // resumes, reuse listeners still in their grace period before the first question.
+        let mut found = found;
+        if is_on && !servers.is_leading {
+            for (ip, server, since) in servers.old.iter().rev() {
+                if since.elapsed() < GRACE && idle(server) <= KEEP_FOUND.as_millis() as u64 {
+                    found.push(*ip);
+                }
+            }
+        }
         for ip in configured.iter().copied().chain(found.into_iter().filter(|_| is_on)) {
             if is_usable(&ip) && !servers.open.contains_key(&ip) && !wanted.contains(&ip) {
                 wanted.push(ip);
@@ -298,6 +308,16 @@ impl Forwarder {
             keep
         });
         for ip in wanted {
+            if let Some(at) = servers.old.iter().position(|(old, server, _)| {
+                *old == ip && now.saturating_sub(server.alive.load(Ordering::SeqCst)) <= MAX_SILENCE.as_millis() as u64
+            }) {
+                let ports = servers.old[at].1.ports;
+                match kernel.lead(ip, Some(ports)) {
+                    Ok(()) => _ = servers.open.insert(ip, servers.old.swap_remove(at).1),
+                    Err(error) => problem = Some(error),
+                }
+                continue;
+            }
             let opened = self.listen(ip, kernel).map_err(|e| format!("The DNS forwarder cannot start: {e}"));
             let led = opened.and_then(|server| {
                 kernel.add_origin(ip, server.ports)?;
