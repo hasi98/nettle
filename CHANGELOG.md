@@ -2,7 +2,23 @@
 
 All notable changes to Nettle are documented in this file.
 
-## [1.5.0] - Unreleased
+## [1.6.0] - 2026-12-29
+
+### What's new since 1.2.0
+- **Gaming, Work and Hotspot modes** are available from the top bar and system tray. Choose apps and sites to block, quiet notifications, or schedule Work hours. Hotspot pauses block list downloads and update checks.
+- **Gaming setup** finds supported games and lets you choose which ones start Gaming automatically. You can also give Discord and TeamSpeak High priority without making them start Gaming.
+- **Speed priorities** let background downloads give way to games and calls. Enter your download and upload speeds under **Protection → Speed priorities** first. Gaming priorities use a packet driver. Compatibility with individual anti-cheat systems is unverified.
+- **Protection** can ask before new apps connect, block countries, restrict traffic to a VPN, and filter websites, ads and trackers.
+- **Limits and schedules** let you cap the whole computer's internet speed, set app schedules and enforce data allowances.
+
+### Fixes and installation
+- The window adapts to the display and follows the Windows theme by default. Settings scroll on smaller screens.
+- The Windows installer avoids replacing identical WinDivert files during reinstalls.
+- Linux website filtering resumes on recently discovered DNS servers when you turn filtering back on.
+
+Download the **Windows x64 setup.exe** below. The installer is unsigned. **SHA256SUMS.txt** includes checksums for the installer and source archive.
+
+## [1.5.0] - Included in 1.6.0
 
 ### Added
 - **Websites**, a new part of **Protection**. It is off until you turn it on. See [the guide](Docs/protection.md#websites).
@@ -16,7 +32,7 @@ All notable changes to Nettle are documented in this file.
 ### Changed
 - **Clear all rules** and `nettle-service.exe panic` also turn off blocked websites. Your lists are kept.
 
-## [1.4.0] - Unreleased
+## [1.4.0] - Included in 1.6.0
 
 ### Added
 - **Protection**, a new tab on the Firewall page, with three features. All are off until you turn them on. See [the guide](Docs/protection.md).
@@ -29,7 +45,7 @@ All notable changes to Nettle are documented in this file.
 ### Changed
 - **Clear all rules** and `nettle-service.exe panic` also turn off everything in Protection. The settings are kept.
 
-## [1.3.0] - Unreleased
+## [1.3.0] - Included in 1.6.0
 
 ### Added
 - **Limits & schedules**, a new tab on the Firewall page:
