@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Protection, on the Firewall page and in Remote, and the question after a click on a notification. Cards, rows and buttons come from rules.css and remote.css. */
+.pt .ar-card {align-content:start}
+.pt .ar-card h3 {font-weight:600}
+.pt p b {color:var(--text-primary);font-weight:600}
+.pt .pt-good {color:var(--accent-text)}
+.pt-pair {display:grid;gap:14px}
+.pt-row {display:flex;align-items:center;justify-content:space-between;gap:8px 14px}
+.pt-row > p {min-width:0;overflow-wrap:anywhere}
+.pt-names {color:var(--text-primary)}
+.pt-lines,.pt-lines > span {display:block}
+.pt-lines > span + span {margin-top:8px}
+
+.pt-ask {display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:start;gap:6px 12px;padding:10px 14px}
+.pt-ask + .pt-ask {border-top:1px solid var(--line)}
+.pt-answer {display:grid;justify-items:end;gap:7px}
+.pt-answer .rm-btn {min-width:62px}
+.pt-check {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px;cursor:pointer}
+.pt-check input {accent-color:var(--accent)}
+.pt .pt-unknown {color:var(--status-warn)}
+.pt-answers summary {width:fit-content;color:var(--accent-text);cursor:pointer}
+.pt-answers[open] summary {margin-bottom:9px}
+.pt-answers .rm-search {margin-bottom:9px}
+.pt-scroll {max-height:min(380px,50vh);overflow:auto}
+
+.pt-chips {display:flex;flex-wrap:wrap;gap:6px}
+.pt-chip {display:flex;align-items:center;gap:6px;min-height:25px;padding:1px 9px;border:1px solid var(--edge);border-radius:20px}
+.pt-chip button {margin-right:-4px;padding:0 4px;border-radius:6px;color:var(--muted);cursor:pointer}
+.pt-chip button:hover {color:var(--status-err)}
+.pt-label {align-self:center;color:var(--muted)}
+.pt-today {display:grid;gap:5px}
+.pt-today ul {max-height:190px}
+.pt-today li {display:grid;grid-template-columns:18px minmax(90px,auto) minmax(0,1fr);align-items:baseline;gap:8px;padding:3px 0}
+.pt-today li small {overflow-wrap:anywhere}
+.pt-site {max-width:1000px;display:flex;align-items:flex-start;gap:8px}
+.pt-site textarea {flex:1;min-height:30px;max-height:110px}
+.pt-site .ar-actions {height:30px}
+.pt-told:empty {display:none}
+.pt-told {max-width:1000px;display:grid;gap:6px;overflow-wrap:anywhere}
+.pt-told .rm-btn {color:var(--text-primary)}
+.pt-names-list {max-height:138px;overflow:auto}
+.pt-names-list .pt-chip {min-width:0;max-width:100%}
+.pt-names-list .pt-chip span {min-width:0;overflow-wrap:anywhere}
+.pt-halves {display:grid;gap:14px 24px}
+.pt-part {display:grid;align-content:start;gap:9px;min-width:0}
+.pt-lists {display:grid;gap:9px}
+.pt-lists li {display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px}
+.pt-lists li > div {overflow-wrap:anywhere}
+.pt-lists strong {font-weight:600}
+.pt-lists small {display:block}
+.pt small.rm-error {color:var(--status-err)}
+.pt-recent {max-height:270px;border:1px solid var(--line);border-radius:8px}
+.pt-recent li {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:42px;padding:4px 9px}
+.pt-recent li + li {border-top:1px solid var(--line)}
+.pt-recent li > div {min-width:0;overflow-wrap:anywhere}
+.pt-recent li > div small {display:block}
+.pt-adapter {max-width:420px}
+.pt-adapter select {width:100%}
+.pt-facts {display:grid;gap:6px}
+.pt-facts > div {display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px}
+.pt-facts dt {color:var(--muted)}
+
+@container (min-width:760px) {
+  .pt-halves {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+@container (min-width:1180px) {
+  .pt-pair {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+
+/* Dialogs */
+.pt-picker {min-height:min(330px,50vh)}
+.pt-countries .rm-search {width:200px;height:30px}
+.pt-list {display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));align-content:start;height:min(330px,46vh);overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--glass-subtle-bg)}
+.pt-list label {display:flex;align-items:center;gap:8px;padding:6px 9px;cursor:pointer}
+.pt-list label:hover {background:var(--wash)}
+.pt-list input {flex:none;accent-color:var(--accent)}
+.pt-below {display:grid;gap:8px;min-height:34px}
+.rm-dialog p.pt-warning {padding:9px 11px;border-radius:8px;background:color-mix(in srgb,var(--status-warn) 12%,transparent);color:var(--text-primary)}
+.pt-countries .rm-actions {align-items:center}
+
+/* The question about a new program */
+.pt-question {display:-webkit-box;overflow:hidden;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.pt-asked {display:grid;grid-template-columns:32px minmax(0,1fr);align-items:center;gap:10px}
+.pt-asked .rm-path {max-height:136px;padding:6px 9px;overflow:auto;border-radius:7px;background:var(--glass-subtle-bg);overflow-wrap:anywhere}
+.pt-actions {align-items:center}
+.pt-actions > .pt-check {margin-right:auto}
+.pt-actions [aria-disabled=true] {opacity:.55}
+.rm-dialog .pt-actions [data-focus]:focus {outline:2px solid var(--accent-text);outline-offset:2px}

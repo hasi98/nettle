@@ -3,7 +3,9 @@
 //! Nettle's privileged Linux service.
 
 pub mod alerts;
+pub mod allowance;
 pub mod api;
+pub mod automatic;
 pub mod capture;
 pub mod check;
 pub mod device_mdns;
@@ -19,9 +21,13 @@ pub mod lock_requests;
 pub mod metrics;
 pub mod plan;
 pub mod ports;
+pub mod protection;
 pub mod recent;
 pub mod rules;
 pub mod service;
+pub mod settings_file;
+pub mod shield;
+pub mod sites;
 pub mod speed_engine;
 pub mod speed_limits;
 pub mod speed_primitives;

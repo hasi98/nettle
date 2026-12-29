@@ -6,6 +6,8 @@ export interface Status {
   down_bps: number; up_bps: number; blocked_apps: number; limited_apps: number; uncounted_packets: number;
   reverse_dns: boolean; include_loopback: boolean; geoip_auto_download: boolean; geoip_date: number | null;
   unread_alerts: number; database_bytes: number; metrics_listen: string | null;
+  /** New programs that wait for an answer. Older services do not know it. */
+  waiting_programs?: number;
 }
 export interface LiveApp { exe_path: string; name: string; down_bps: number; up_bps: number }
 export interface Live { ts: number; total_down_bps: number; total_up_bps: number; dropped_events: number; apps: LiveApp[] }

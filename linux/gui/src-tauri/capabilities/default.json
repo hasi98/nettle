@@ -10,6 +10,9 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "https://github.com/hasi98/nettle" },
+        { "url": "https://github.com/hasi98/nettle/issues/new" },
+        { "url": "https://github.com/hagezi/dns-blocklists" },
+        { "url": "https://github.com/AdguardTeam/AdGuardSDNSFilter" },
         { "url": "https://db-ip.com" }
       ]
     }

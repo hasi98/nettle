@@ -9,8 +9,8 @@ use crate::enforce::Enforcer;
 #[derive(Debug, Clone)]
 pub struct EngineRule {
     pub exe_path: String,
-    /// Apps with the same group share one limit.
-    pub group_id: Option<i64>,
+    /// The number of the app, or of the group whose apps share one limit.
+    pub owner: i64,
     pub upload_bps: Option<u64>,
     pub download_bps: Option<u64>,
 }

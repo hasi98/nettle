@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explicit, elevated live smoke test. Run through scripts/test-speed-limits.ps1.
 #[path = "../src/divert.rs"]
+#[allow(dead_code)]
 mod divert;
 #[path = "../src/speed_engine.rs"]
+#[allow(dead_code)]
 mod speed_engine;
 #[path = "../src/speed_primitives.rs"]
 mod speed_primitives;
 #[path = "../src/speed_snapshot.rs"]
 mod speed_snapshot;
 
-use speed_engine::{Engine, EngineRule};
+use nettle_rules::{Owner, Rate};
+use speed_engine::{Engine, EngineRule, LowRates};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -39,6 +42,10 @@ fn curl(exe: &std::path::Path, args: &[&str]) -> Result<Child, String> {
         .map_err(|e| e.to_string())
 }
 
+fn rate(bps: u64) -> Rate {
+    Rate { bps, owner: Owner::Manual(1) }
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).and_then(|s| s.to_str()) != Some("--live") || args.len() != 4 {
@@ -55,16 +62,16 @@ fn main() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let upload_arg = format!("@{}", upload.display());
     let rule = EngineRule {
-        group_id: None,
+        low: None,
         exe_path: exe
             .display()
             .to_string()
             .trim_start_matches(r"\\?\")
             .to_string(),
-        upload_bps: Some(256 * 1024),
-        download_bps: Some(512 * 1024),
+        upload: Some(rate(256 * 1024)),
+        download: Some(rate(512 * 1024)),
     };
-    let engine = Engine::start(vec![rule])?;
+    let engine = Engine::start(&[rule])?;
     let start = Instant::now();
     let children = vec![
         curl(&exe, &["https://speed.cloudflare.com/__down?bytes=2097152"])?,
@@ -111,15 +118,15 @@ fn main() -> Result<(), String> {
         "after release: {}",
         String::from_utf8_lossy(&recovery.stdout)
     );
-    let engine = Engine::start(vec![EngineRule {
-        group_id: None,
+    let engine = Engine::start(&[EngineRule {
+        low: None,
         exe_path: exe
             .display()
             .to_string()
             .trim_start_matches(r"\\?\")
             .to_string(),
-        upload_bps: None,
-        download_bps: Some(512 * 1024),
+        upload: None,
+        download: Some(rate(512 * 1024)),
     }])?;
     let recovery_start = Instant::now();
     let transfer = curl(&exe, &["https://speed.cloudflare.com/__down?bytes=8388608"])?;
@@ -156,16 +163,18 @@ fn main() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let engine = Engine::start(vec![EngineRule {
-        group_id: None,
-        exe_path: exe
-            .display()
-            .to_string()
-            .trim_start_matches(r"\\?\")
-            .to_string(),
-        upload_bps: None,
-        download_bps: Some(512 * 1024),
-    }])?;
+    // Exercise dynamic Low rates on an existing flow, inside a looser per-app cap.
+    let low = |download| EngineRule {
+        low: Some(LowRates { download: Some(download), upload: Some(1024 * 1024) }),
+        exe_path: exe.display().to_string().trim_start_matches(r"\\?\").to_string(),
+        upload: None,
+        download: Some(rate(2 * 1024 * 1024)),
+    };
+    let engine = Engine::start(&[low(512 * 1024)])?;
+    for n in 0..8 {
+        std::thread::sleep(Duration::from_millis(250));
+        engine.set_rates(&[low((384 + n * 16) * 1024)])?;
+    }
     let output = existing.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() || !engine.is_running() {
         return Err(format!(

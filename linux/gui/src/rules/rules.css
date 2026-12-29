@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Limits & schedules, on the Firewall page and in Remote. Buttons, fields and colours come from remote.css. */
+.ar {display:flex;flex-direction:column;gap:14px;padding:14px;container-type:inline-size}
+.ar h2 {font-size:14px;font-weight:600}
+.ar p {color:var(--muted)}
+.ar p.rm-error {color:var(--status-err)}
+.ar-card,.ar-list,.ar-none {border:1px solid var(--line);border-radius:10px;background:var(--glass-subtle-bg)}
+.ar-card {display:grid;gap:11px;padding:12px 14px}
+.ar-head {display:flex;align-items:center;justify-content:space-between;gap:16px}
+.ar-head > div {min-width:0}
+.ar-fixed {flex:none;max-width:50%;text-align:right}
+.ar-speeds {display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 12px}
+.ar-speeds .rm-field {width:min(230px,100%)}
+.ar-speeds .rm-btn {height:30px;padding-inline:14px}
+.ar .ar-now[data-on] {color:var(--accent-text)}
+.ar .ar-now[data-bad],.ar .ar-note[data-bad] {color:var(--status-err)}
+.ar-rules {display:grid;gap:10px}
+.ar-note {overflow-wrap:anywhere}
+
+.ar-row {display:grid;grid-template-columns:40px minmax(0,1fr) clamp(170px,24cqw,300px) auto;align-items:center;gap:6px 12px;padding:10px 14px}
+.ar-row + .ar-row {border-top:1px solid var(--line)}
+.ar-row:hover {background:var(--glass-hover)}
+.ar-row[data-shown] {animation:ar-shown 2.4s ease-out}
+@keyframes ar-shown {0%,55% {background:color-mix(in srgb,var(--accent) 20%,transparent);box-shadow:inset 3px 0 var(--accent)}}
+.ar-marks {display:flex}
+.ar-marks > span {display:grid;border-radius:6px;background:var(--chart-surface)}
+.ar-marks > span + span {margin-left:-7px;box-shadow:0 0 0 2px var(--chart-surface)}
+.ar-text {min-width:0;overflow-wrap:anywhere}
+.ar-text > * {display:block}
+.ar-text strong {font-weight:600}
+.ar-text .rm-error {color:var(--status-err)}
+.ar-row[data-off] :is(.ar-marks,.ar-text) {opacity:.6}
+.ar-state {display:grid;gap:5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ar-state [data-tone=on] {color:var(--accent-text);font-weight:500}
+.ar-bar {height:4px;overflow:hidden;border-radius:4px;background:color-mix(in srgb,var(--muted) 25%,transparent)}
+.ar-bar i {display:block;height:100%;border-radius:4px;background:var(--accent)}
+.ar-bar[data-full] i {background:var(--status-warn)}
+.ar-actions {display:flex;align-items:center;gap:7px}
+.ar-actions .rm-switch {margin-right:5px}
+.ar .rm-switch input {margin-top:0}
+.ar-empty {display:grid;justify-items:center;gap:6px;padding:clamp(24px,12vh,110px) 20px;text-align:center}
+.ar-empty strong {font-size:13px;font-weight:600}
+.ar-empty p {max-width:470px;text-wrap:balance}
+.ar-none {padding-block:clamp(22px,7vh,64px)}
+
+/* Narrow, as in Remote: the state goes below the text. */
+@container (max-width:760px) {
+  .ar-row {grid-template-columns:40px minmax(0,1fr) auto}
+  .ar-state {grid-area:2/2}
+  .ar-marks {align-self:start}
+  .ar-actions {grid-area:1/3/span 2}
+}
+
+/* The dialog of a rule */
+.ar-form fieldset {display:grid;align-content:start;gap:8px;min-width:0}
+.ar-form legend {margin-bottom:6px;font-weight:600}
+.ar-form .rm-choice {justify-self:start}
+.ar-columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;min-height:382px}
+.ar-side {display:grid;align-content:start;gap:13px;min-width:0}
+.ar-form .ar-what {display:flex;flex-direction:column;align-items:stretch}
+.ar-what .rm-choice {align-self:start}
+.ar-what .rm-search {width:auto;height:30px;flex:none}
+.ar-apps {flex:1 1 0;min-height:150px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--glass-subtle-bg)}
+.ar-apps label {display:flex;align-items:center;gap:9px;padding:6px 9px;cursor:pointer}
+.ar-apps label:hover {background:var(--wash)}
+.ar-apps [data-helper] label {padding-left:31px}
+.ar-apps input {flex:none;accent-color:var(--accent)}
+.ar-apps label > span:last-child {min-width:0;overflow-wrap:anywhere}
+.ar-apps label > span:last-child > small {display:block;line-height:1.3}
+.ar-what textarea {flex:1 1 0;min-height:150px}
+:is(.ar,.rm-dialog) textarea {width:100%;min-width:0;padding:6px 9px;resize:none;border:1px solid var(--edge);border-radius:7px;background:var(--glass-strip-bg);color:inherit;line-height:1.4;overflow-wrap:anywhere}
+:is(.ar,.rm-dialog) textarea::placeholder {color:color-mix(in srgb,var(--muted) 75%,transparent)}
+:is(.ar,.rm-dialog) textarea[aria-invalid] {border-color:var(--status-err)}
+.ar-nothing {padding:9px;color:var(--muted)}
+.ar-days {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.ar-days button {height:28px;border:1px solid var(--edge);border-radius:7px;color:var(--muted);cursor:pointer}
+.ar-days button:hover {background:var(--glass-hover)}
+.ar-days [aria-pressed=true] {border-color:color-mix(in srgb,var(--accent) 60%,transparent);background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent-text);font-weight:500}
+.ar-shortcuts {display:flex;gap:14px;font-size:11px}
+.ar-shortcuts [aria-pressed=true] {color:var(--muted);text-decoration:none}
+.ar-times {display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 14px}
+.ar-times > small {line-height:30px}
+.ar-time {display:flex;gap:4px}
+.ar-amount {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px}
+.ar-amount .rm-choice {height:30px}
+.ar-reset {display:flex;align-items:center;gap:8px;min-height:30px;color:var(--muted)}
+.ar-end {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding-top:12px;border-top:1px solid var(--line)}
+.rm-dialog .ar-explain {min-height:34px;align-content:center;color:var(--text-primary);overflow-wrap:anywhere}
+.rm-dialog .ar-explain[data-bad] {color:var(--status-err)}
+
+/* Marks in a list of apps */
+.ar-mark {display:block;max-width:100%;color:var(--status-warn);font-size:11px;text-align:left;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:2px;white-space:nowrap;cursor:pointer}
+.ar-mark[data-blocked] {color:var(--status-err)}
+.rm .ar-mark {white-space:normal}
+.ar-mark:hover {text-decoration-color:currentColor}
+
+@media(prefers-reduced-motion:reduce) {
+  .ar-row[data-shown] {animation-timing-function:steps(1)}
+}

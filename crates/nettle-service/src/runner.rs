@@ -34,6 +34,8 @@ use tokio::sync::broadcast;
 use crate::api::{
     bind_api, default_token_path, load_or_create_token, serve_api, ApiState, WindowsClientProcessVerifier,
 };
+use crate::auto_rules::AutoRules;
+use crate::emergency::{clear_running, clear_saved, Emergency, RegistryRequests};
 
 const MONTHLY_SECONDS: u64 = 30 * 86_400;
 /// How soon to look again for a reverse DNS answer that is still on its way.
@@ -308,16 +310,6 @@ pub fn run_with_ready(
 
     let geo_dir = default_geo_dir();
     let geoip = Arc::new(Mutex::new(GeoIpReader::open_dir(&geo_dir)));
-    let enrichment_cfg = load_enrichment_config();
-    if enrichment_cfg.geoip_auto_download {
-        let status = geoip.lock().unwrap().status();
-        let now = now_utc_secs();
-        let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64)
-            || status.asn_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
-        if needs_dl {
-            spawn_geoip_download(geo_dir.clone(), Arc::clone(&geoip), now);
-        }
-    }
 
     let dns_map = Arc::new(Mutex::new(DnsMap::new()));
     let rdns = Arc::new(ReverseDnsWorker::new());
@@ -337,15 +329,64 @@ pub fn run_with_ready(
         }
     };
     let fw = Arc::new(FirewallManager::new(fw_backend, current_install_dir()));
+    // A portable Nettle has its own rules, which the command does not know.
+    let mut emergency = portable_parent.is_none().then(|| {
+        Emergency::new(Box::new(RegistryRequests::default()), db_path.with_file_name("panic-done"))
+    });
+    if let Some(emergency) = &mut emergency {
+        emergency.poll(|step| clear_saved(step, &db_path, &fw, &mut db));
+    }
     let startup_reconcile = fw.reconcile_and_expire(&mut db, now_utc_secs());
     tracing::info!(?startup_reconcile, "Startup firewall reconciliation complete");
 
     let speed_limits = Arc::new(crate::speed_limits::SpeedManager::new(
         db_path.with_file_name("speed-limits.json"), &read_db,
     ));
+    let computer_limit = Arc::new(crate::computer_limit::ComputerLimit::new(
+        db_path.with_file_name("computer-limit.json"), Box::new(crate::computer_limit::ThisPc),
+    ));
+    let sites = Arc::new(crate::sites::Sites::new(
+        db_path.parent().unwrap_or(std::path::Path::new(".")), Arc::new(crate::sites::ThisPc),
+    ));
     let write_db = Arc::new(Mutex::new(write_db));
+    let rules_db = Database::open_read_only(&db_path)
+        .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?;
+    let priorities = Arc::new(crate::priorities::Priorities::new(
+        db_path.with_file_name("priorities.json"), Arc::clone(&speed_limits), Arc::clone(&computer_limit),
+    ));
+    let pending = Arc::clone(&batcher);
+    let auto_rules = Arc::new(AutoRules::new(db_path.with_file_name("auto-rules.json"), crate::auto_rules::Deps {
+        fw: Arc::clone(&fw),
+        speed: Arc::clone(&speed_limits),
+        computer: Arc::clone(&computer_limit),
+        sites: Arc::clone(&sites),
+        db: Mutex::new(rules_db),
+        write_db: Arc::clone(&write_db),
+        alert_tx: alert_tx.clone(),
+        pending: Box::new(move |apps, from| pending.lock().unwrap_or_else(|e| e.into_inner()).pending_internet_bytes(apps, from)),
+        clock: Box::new(crate::auto_rules::SystemClock),
+        close_connections: Box::new(|path| {
+            crate::api::close_connections_on_block(path);
+        }),
+    }));
+    let protection = Arc::new(crate::protection::Protection::new(
+        db_path.parent().unwrap_or(std::path::Path::new(".")),
+        Box::new(crate::protection::ThisPc {
+            geo_dir: geo_dir.clone(),
+            geoip: Arc::clone(&geoip),
+            dns_map: Arc::clone(&dns_map),
+            db: Mutex::new(Database::open_read_only(&db_path)
+                .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?),
+            batcher: Arc::clone(&batcher),
+        }),
+        alert_tx.clone(),
+    ));
     let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
+    let modes = Arc::new(crate::modes::Modes::new(
+        db_path.with_file_name("modes.json"), auto_rules.clone(), priorities.clone(),
+    ));
     let api_state = ApiState {
+        modes: modes.clone(),
         devices,
         token: Arc::new(token),
         port: api_cfg.port,
@@ -365,20 +406,63 @@ pub fn run_with_ready(
         client_verifier: Arc::new(WindowsClientProcessVerifier(portable_parent)),
         fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
         speed_limits: Arc::clone(&speed_limits),
+        priorities: Arc::clone(&priorities),
+        computer_limit: Arc::clone(&computer_limit),
+        auto_rules: Arc::clone(&auto_rules),
+        protection: Arc::clone(&protection),
+        sites: Arc::clone(&sites),
         lock: Arc::new(crate::lock::Lock::new(match portable_parent {
             Some(_) => None,
             None => Some(Box::new(crate::lock::RegistryStore::default())),
         })),
     };
+    let emergency_state = api_state.clone();
+    let guard = Arc::clone(&protection);
+    let protection_thread = std::thread::Builder::new()
+        .name("nettle-protection".to_string())
+        .spawn(move || guard.run())
+        .map_err(|e| format!("Failed to spawn the protection thread: {e}"))?;
+    let watched = Arc::clone(&sites);
+    let sites_thread = std::thread::Builder::new()
+        .name("nettle-sites".to_string())
+        .spawn(move || watched.run())
+        .map_err(|e| format!("Failed to spawn the websites thread: {e}"))?;
+    // Restore Hotspot before the first block list download.
+    modes.tick();
+    let enrichment_cfg = load_enrichment_config();
+    if enrichment_cfg.geoip_auto_download && !modes.hotspot() {
+        let status = geoip.lock().unwrap().status();
+        let now = now_utc_secs();
+        let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64)
+            || status.asn_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
+        if needs_dl {
+            spawn_geoip_download(geo_dir.clone(), Arc::clone(&geoip), now);
+        }
+    }
+
+    // Nobody waits for the end of this one, as a server may take long to answer.
+    let updated = Arc::clone(&sites);
+    std::thread::Builder::new()
+        .name("nettle-block-lists".to_string())
+        .spawn(move || updated.run_lists())
+        .map_err(|e| {
+            modes.shutdown();
+            format!("Failed to spawn the block list thread: {e}")
+        })?;
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
         .name("nettle-api".to_string())
         .spawn(move || rt.block_on(serve_api(listener, api_state, api_shutdown)))
-        .map_err(|e| format!("Failed to spawn API thread: {e}"))?;
+        .map_err(|e| {
+            modes.shutdown();
+            format!("Failed to spawn API thread: {e}")
+        })?;
 
     let timezone = Arc::new(AtomicI64::new(local_tz_offset_secs()));
     let capture_timezone = Arc::clone(&timezone);
     let batcher_cb = Arc::clone(&batcher);
+    let modes_cb = modes.clone();
+    let priority_cb = Arc::clone(&priorities);
     let ring_cb = Arc::clone(&ring_buffer);
     let dns_for_net = Arc::clone(&dns_map);
     let dns_for_dns = Arc::clone(&dns_map);
@@ -402,6 +486,8 @@ pub fn run_with_ready(
                 return;
             };
 
+            modes_cb.record(&ev);
+            priority_cb.record(&exe_path, &ev);
             let (down, up) = match ev.direction {
                 Direction::Download => (ev.bytes, 0),
                 Direction::Upload => (0, ev.bytes),
@@ -419,12 +505,34 @@ pub fn run_with_ready(
         Ok(capture) => capture,
         Err(err) => {
             running.store(true, Ordering::SeqCst);
+            modes.shutdown();
+            protection.stop();
+            sites.stop();
+            let _ = protection_thread.join();
+            let _ = sites_thread.join();
             let _ = api_thread.join();
             return Err(format!("Failed to start ETW session '{}': {err}", capture_cfg.session_name));
         }
     };
     ready();
+    let rules = Arc::clone(&auto_rules);
+    let mode_timer = modes.clone();
+    let rules_thread = std::thread::Builder::new()
+        .name("nettle-auto-rules".to_string())
+        .spawn(move || rules.run(|| mode_timer.tick()));
+    if let Err(err) = &rules_thread {
+        tracing::error!(error = %err, "Automatic rules do not work");
+    }
 
+    let controller = Arc::clone(&priorities);
+    let tunnels = Arc::clone(&protection);
+    let session = capture_cfg.session_name.clone();
+    let priority_thread = std::thread::Builder::new()
+        .name("nettle-priorities".to_owned())
+        .spawn(move || controller.run(session, &tunnels));
+    if let Err(err) = &priority_thread {
+        tracing::error!(error = %err, "Speed priorities could not start");
+    }
     capture_running.store(true, Ordering::Relaxed);
     tracing::info!(
         session = %capture_cfg.session_name,
@@ -439,6 +547,7 @@ pub fn run_with_ready(
     let alert_interval = Duration::from_secs(60);
     let fw_reconcile_interval = Duration::from_secs(300);
     let mut last_tick = Instant::now();
+    let mut last_emergency = Instant::now();
     let mut last_flush = Instant::now();
     let mut last_maint = Instant::now();
     let mut last_alert_eval = Instant::now();
@@ -459,6 +568,13 @@ pub fn run_with_ready(
             if let Ok(rb) = ring_buffer.lock() {
                 let tick = rb.snapshot_second(snap_ts, dropped);
                 let _ = live_tx.send(tick);
+            }
+        }
+
+        if last_emergency.elapsed() >= Duration::from_secs(5) {
+            last_emergency = Instant::now();
+            if let Some(emergency) = &mut emergency {
+                emergency.poll(|step| clear_running(step, &emergency_state));
             }
         }
 
@@ -530,7 +646,7 @@ pub fn run_with_ready(
             dns_map.lock().unwrap().prune_expired(now);
 
             let cfg = load_enrichment_config();
-            if cfg.geoip_auto_download {
+            if cfg.geoip_auto_download && !modes.hotspot() {
                 let status = geoip.lock().unwrap().status();
                 let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
                 if needs_dl {
@@ -541,7 +657,22 @@ pub fn run_with_ready(
     }
 
     tracing::info!("Shutting down: stopping ETW session and flushing final batch...");
+    // In portable mode no service stays that could end a block later.
+    modes.shutdown();
+    auto_rules.stop(portable_parent.is_some());
+    priorities.stop();
+    if let Ok(thread) = priority_thread {
+        let _ = thread.join();
+    }
+    computer_limit.stop();
     speed_limits.stop();
+    protection.stop();
+    sites.stop();
+    let _ = protection_thread.join();
+    let _ = sites_thread.join();
+    if let Ok(thread) = rules_thread {
+        let _ = thread.join();
+    }
     capture_running.store(false, Ordering::Relaxed);
     if let Err(err) = capture.stop() {
         tracing::warn!(error = %err, "Error while stopping ETW session");

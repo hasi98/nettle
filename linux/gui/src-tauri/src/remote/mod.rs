@@ -35,7 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const MAX_REQUEST: usize = 64 * 1024;
+const MAX_REQUEST: usize = 512 * 1024;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const VIEW_ONLY: &str = "This connection is view only.";
 

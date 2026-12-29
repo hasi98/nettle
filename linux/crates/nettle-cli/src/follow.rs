@@ -2,6 +2,8 @@
 
 //! `--follow`: prints new connections and alerts until Ctrl+C or until nobody reads them.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::time::Duration;
 
@@ -115,13 +117,14 @@ fn formatted(row: &Value, format: Format, columns: &[&str], text: fn(&Value) -> 
 }
 
 fn run(
+    ask: &dyn Fn(&Value) -> Answer,
     source: &Source,
     after: u64,
     started: i64,
     mut show: impl FnMut(&Value) -> Result<(), String>,
 ) -> Result<(), String> {
     follow(source, after, started, &mut World {
-        ask: &ask,
+        ask,
         wait: &mut term::reader_left,
         notice: &mut |text| eprintln!("nettle: {}", crate::text::clean_lines(text)),
         show: &mut show,
@@ -194,7 +197,16 @@ pub fn connections(app: Option<&str>, recent: Option<usize>, format: Format) -> 
         feed: true,
         every: Duration::from_secs(1),
     };
-    run(&source, number(&first["last"]), started, |row| if accepts(row) { show(row) } else { Ok(()) })
+    run(&ask, &source, number(&first["last"]), started, |row| if accepts(row) { show(row) } else { Ok(()) })
+}
+
+/// The numbers of questions start again with the service.
+fn question_key(question: &Value) -> (u64, u64) {
+    (number(&question["id"]), number(&question["created_at"]))
+}
+
+fn questions(answer: &Value) -> HashSet<(u64, u64)> {
+    rows(&answer["questions"]).iter().map(question_key).collect()
 }
 
 pub fn alerts(unread: bool, recent: Option<usize>, notify: bool, format: Format) -> Result<(), String> {
@@ -230,14 +242,28 @@ pub fn alerts(unread: bool, recent: Option<usize>, notify: bool, format: Format)
         feed: false,
         every: Duration::from_secs(2),
     };
-    run(&source, number(&first["last_id"]), 0, show)
+    // Questions about new programs wait in every answer, so only new ones are shown.
+    let known = RefCell::new(questions(&first));
+    let ask = |request: &Value| {
+        let answer = ask(request)?;
+        let now = questions(&answer);
+        for question in rows(&answer["questions"]).iter().filter(|q| !known.borrow().contains(&question_key(q))) {
+            let mut row = question.clone();
+            (row["app"], row["exe_path"]) = (question["name"].clone(), question["path"].clone());
+            (row["read"], row["notify"]) = (false.into(), true.into());
+            show(&row)?;
+        }
+        known.replace(now);
+        Ok(answer)
+    };
+    run(&ask, &source, number(&first["last_id"]), 0, show)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
     /// Follows a service that gives `answers` one after the other, and returns what was shown,
     /// the notices, and the numbers that were asked for. The first service started 100 seconds

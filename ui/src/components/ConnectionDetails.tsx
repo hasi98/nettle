@@ -6,6 +6,7 @@ import { formatBytes, formatDateTime } from "../utils/format";
 import { ownerName, type HostLabel } from "../utils/hostLabel";
 import { portLabel } from "../utils/portLabel";
 import { countryDisplayName } from "./CountryFlag";
+import { canBlockSite } from "./protection/logic";
 
 /** Marks a name that was looked up from the address. */
 export function LikelyBadge({ label }: { label: HostLabel }) {
@@ -33,12 +34,13 @@ export function HostText({ label }: { label: HostLabel }) {
 }
 
 /** Everything known about one connection, in the row below it. */
-export function ConnectionDetails({ id, connection: c, label, appPath, columns }: {
+export function ConnectionDetails({ id, connection: c, label, appPath, columns, onBlockSite }: {
   id: string;
   connection: ConnectionRow;
   label: HostLabel;
   appPath: string | undefined;
   columns: number;
+  onBlockSite: (host: string) => void;
 }) {
   const port = portLabel(c.remote_port, c.proto, c.service);
   const owner = ownerName(c.asn_org);
@@ -62,6 +64,7 @@ export function ConnectionDetails({ id, connection: c, label, appPath, columns }
             <div key={name} data-wide={wide || undefined}><dt>{name}</dt><dd>{value}</dd></div>
           ))}
         </dl>
+        {canBlockSite(c.domain, label.likely) && <button type="button" className="glass-subtle rounded px-2.5 py-1 mt-2.5 cursor-pointer" onClick={() => onBlockSite(c.domain!)}>Block this website…</button>}
       </td>
     </tr>
   );

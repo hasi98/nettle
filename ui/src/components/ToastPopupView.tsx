@@ -4,7 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { UiSettings } from "../types";
+import { initialTheme, useWindowTheme } from "../appearance";
 import { AppIcon } from "./AppIcon";
+import { parseAlertData } from "../utils/alerts";
 
 interface ToastPayload {
   alert_id: number | null;
@@ -15,12 +17,6 @@ interface ToastPayload {
   title: string;
   body: string;
   data_json: string;
-}
-
-function resolveIsDark(mode: UiSettings["theme"]): boolean {
-  if (mode === "dark") return true;
-  if (mode === "light") return false;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
 function parsePrimaryHost(dataJson: string): string | null {
@@ -77,33 +73,37 @@ function ToastBadge({ kind, severity }: { kind: string; severity: string }) {
   );
 }
 
+/** Colours of a popup window, which has no settings of its own. */
+export function usePopupTheme(onSettings?: (settings: UiSettings) => void) {
+  const [theme, setTheme] = useState(initialTheme);
+  useWindowTheme(theme);
+  useEffect(() => {
+    document.body.classList.add("nettle-tray-bg");
+    const apply = (s: UiSettings) => {
+      setTheme(s.theme);
+      document.documentElement.setAttribute("data-accent", s.accent_color ?? "emerald");
+      document.documentElement.classList.toggle("reduce-transparency", s.reduce_transparency);
+      onSettings?.(s);
+    };
+    invoke<UiSettings>("get_ui_settings").then(apply).catch(() => {});
+    const unlisten = listen<UiSettings>("nettle:ui-settings-changed", ev => apply(ev.payload));
+    return () => { unlisten.then(fn => fn(), () => {}); };
+  }, []);
+}
+
 export function ToastPopupView() {
   const [payload, setPayload] = useState<ToastPayload | null>(null);
   const [hovered, setHovered] = useState(false);
   const [durationSecs, setDurationSecs] = useState(7);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  usePopupTheme(s => setDurationSecs(Math.max(2, Math.min(60, s.notification_duration_secs ?? 7))));
 
   useEffect(() => {
-    document.body.classList.add("nettle-tray-bg");
-    const applyTheme = (s: UiSettings) => {
-      const isDark = resolveIsDark(s.theme);
-      if (isDark) document.documentElement.removeAttribute("data-theme");
-      else document.documentElement.setAttribute("data-theme", "light");
-      document.documentElement.setAttribute("data-accent", s.accent_color ?? "emerald");
-      document.documentElement.classList.toggle("reduce-transparency", s.reduce_transparency);
-      setDurationSecs(Math.max(2, Math.min(60, s.notification_duration_secs ?? 7)));
-    };
-
-    invoke<UiSettings>("get_ui_settings").then(applyTheme).catch(() => {});
-    const unlistenSettings = listen<UiSettings>("nettle:ui-settings-changed", (ev) => {
-      applyTheme(ev.payload);
-    });
     const unlistenToast = listen<ToastPayload>("nettle:show-toast", (ev) => {
       setPayload(ev.payload);
     });
 
     return () => {
-      unlistenSettings.then((fn) => fn());
       unlistenToast.then((fn) => fn());
     };
   }, []);
@@ -113,7 +113,7 @@ export function ToastPopupView() {
     if (!payload || hovered) return;
     timerRef.current = setTimeout(() => {
       void invoke("hide_alert_toast");
-    }, durationSecs * 1000);
+    }, payload.kind === "mode" ? 3000 : durationSecs * 1000);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
@@ -126,7 +126,9 @@ export function ToastPopupView() {
 
   if (!payload) return null;
 
-  const headline = headlineForKind(payload.kind, payload.title);
+  const allowance = parseAlertData(payload.data_json).auto_rule_id !== undefined;
+  const headline = allowance ? "Data allowance used up" : headlineForKind(payload.kind, payload.title);
+  const open = () => payload.kind === "mode" ? invoke("hide_alert_toast") : invoke("open_alert_from_toast", { alertId: payload.alert_id });
 
   return (
     <div
@@ -137,10 +139,10 @@ export function ToastPopupView() {
       <div
         role="button"
         tabIndex={0}
-        onClick={() => void invoke("open_alert_from_toast", { alertId: payload.alert_id })}
+        onClick={() => void open()}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
-            void invoke("open_alert_from_toast", { alertId: payload.alert_id });
+            void open();
           }
         }}
         className="glass-card rounded-lg w-full h-full px-3 py-2 flex items-center gap-3 cursor-pointer relative overflow-hidden"
@@ -159,7 +161,7 @@ export function ToastPopupView() {
               />
             )}
             <span className="truncate font-medium">
-              {payload.app_name ?? payload.title}
+              {payload.app_name ?? (allowance ? payload.title.replace("Data allowance used up: ", "") : payload.title)}
             </span>
             <span
               className="px-1.5 py-0.2 rounded text-[9px] uppercase shrink-0"

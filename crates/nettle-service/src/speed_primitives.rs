@@ -89,10 +89,10 @@ pub fn packet_tuple(packet: &[u8], outbound: bool) -> Option<FlowTuple> {
     })
 }
 
-/// Reserve a shared deadline for one application's one direction. Rejected
-/// reservations leave the clock unchanged. Caller serializes access per key.
-pub fn reserve(
-    due: &mut Instant,
+/// When a budget that is used up until `due` has paid for a packet too. None if that is later than
+/// `max_delay`. One packet's own time is on top, or none would fit at a low rate.
+pub fn delay(
+    due: Instant,
     now: Instant,
     bytes: u64,
     bytes_per_second: u64,
@@ -103,14 +103,10 @@ pub fn reserve(
         return None;
     }
     let nanos = (u128::from(bytes) * 1_000_000_000).div_ceil(u128::from(bytes_per_second));
-    let nanos = u64::try_from(nanos).ok()?;
-    let base = (*due).max(now.checked_sub(burst).unwrap_or(now));
-    let next = base.checked_add(Duration::from_nanos(nanos))?;
-    if next.saturating_duration_since(now) > max_delay {
-        return None;
-    }
-    *due = next;
-    Some(next)
+    let own_time = Duration::from_nanos(u64::try_from(nanos).ok()?);
+    let base = due.max(now.checked_sub(burst).unwrap_or(now));
+    let next = base.checked_add(own_time)?;
+    (next.saturating_duration_since(now) <= max_delay.saturating_add(own_time)).then_some(next)
 }
 
 #[cfg(test)]
@@ -152,22 +148,14 @@ mod tests {
         assert!(packet_tuple(&p, true).is_none());
     }
     #[test]
-    fn shared_deadlines_are_bounded_and_rejection_does_not_advance() {
+    fn waiting_is_bounded() {
         let now = Instant::now();
-        let mut due = now;
-        let zero = Duration::ZERO;
-        let bound = Duration::from_millis(250);
-        assert_eq!(
-            reserve(&mut due, now, 100, 1000, zero, bound),
-            Some(now + Duration::from_millis(100))
-        );
-        assert_eq!(
-            reserve(&mut due, now, 100, 1000, zero, bound),
-            Some(now + Duration::from_millis(200))
-        );
-        let before = due;
-        assert!(reserve(&mut due, now, 100, 1000, zero, bound).is_none());
-        assert_eq!(due, before);
-        assert!(reserve(&mut due, now, 1, 0, zero, bound).is_none());
+        let ms = Duration::from_millis;
+        let wait = |due, bytes, rate| delay(due, now, bytes, rate, Duration::ZERO, ms(250));
+        assert_eq!(wait(now, 100, 1000), Some(now + ms(100)));
+        assert_eq!(wait(now + ms(250), 100, 1000), Some(now + ms(350)));
+        assert_eq!(wait(now + ms(251), 100, 1000), None);
+        assert_eq!(wait(now, 1, 0), None);
+        assert_eq!(delay(now - ms(500), now, 100, 1000, ms(50), ms(250)), Some(now + ms(50)));
     }
 }

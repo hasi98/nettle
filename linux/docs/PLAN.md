@@ -65,6 +65,7 @@ Still to solve:
 | `nettle-core/capture` | same name | Types only |
 | `nettled/speed_limits`, `speed_primitives` | same names | Validation and saving kept |
 | `nettle-lock` | same name | The messages are unchanged; `name.rs` is new |
+| `nettle-rules` | same name | Identical copy |
 | `nettled/lock` | same name | Logic kept, with a file instead of the registry and times that ignore the clock |
 | `nettled/speed_engine` | `speed_engine`, `divert`, `speed_snapshot` | Written for Linux; the kernel program does the work |
 | `nettled/devices`, `device_mdns` | same names | Logic kept |

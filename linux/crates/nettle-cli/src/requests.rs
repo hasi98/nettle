@@ -4,10 +4,10 @@
 
 use serde_json::{json, Value};
 
-use crate::args::{name, By, Direction, Every, Kind, Lan, StartDay};
+use crate::args::{name, Action, AutoAdd, By, Days, Direction, Every, Kind, Lan, StartDay};
 
 /// Requests without fields: `status`, `live`, `flows`, `ports`, `apps`, `metrics`, `plan`,
-/// `devices`, `rules`, `limits`, `panic`, `plan_off`, `lock`, `lock_close` and `lock_grant`.
+/// `devices`, `rules`, `limits`, `computer_limit`, `auto_rules`, `countries`, `ask`, `vpn_guard`, `sites`, `panic`, `plan_off`, `lock`, `lock_close` and `lock_grant`.
 pub fn simple(cmd: &str) -> Value {
     json!({ "cmd": cmd })
 }
@@ -65,6 +65,85 @@ pub fn unblock(app: &str) -> Value {
 
 pub fn limit(app: &str, down: Option<u64>, up: Option<u64>, off: bool) -> Value {
     json!({ "cmd": "limit", "app": app, "down": down, "up": up, "off": off })
+}
+
+/// `None` is no limit.
+pub fn computer_limit_set(down: Option<u64>, up: Option<u64>) -> Value {
+    json!({ "cmd": "computer_limit_set", "down": down, "up": up })
+}
+
+pub fn auto_rule_save(rule: &Value) -> Value {
+    json!({ "cmd": "auto_rule_save", "rule": rule })
+}
+
+pub fn auto_rule_delete(id: i64) -> Value {
+    json!({ "cmd": "auto_rule_delete", "id": id })
+}
+
+pub fn countries_set(enabled: bool, codes: &[String], except_apps: &[String]) -> Value {
+    json!({ "cmd": "countries_set", "enabled": enabled, "codes": codes, "except_apps": except_apps })
+}
+
+pub fn ask_set(on: bool) -> Value {
+    json!({ "cmd": "ask_set", "mode": if on { "ask" } else { "off" } })
+}
+
+pub fn ask_answer(app: &str, allow: bool, until_restart: bool) -> Value {
+    let how_long = if until_restart { "restart" } else { "always" };
+    json!({ "cmd": "ask_answer", "path": app, "allow": allow, "for": how_long })
+}
+
+pub fn ask_forget(app: &str) -> Value {
+    json!({ "cmd": "ask_forget", "path": app })
+}
+
+pub fn vpn_guard_set(enabled: bool, adapter: Option<&str>, programs: &[String], allow_lan: bool) -> Value {
+    json!({ "cmd": "vpn_guard_set", "enabled": enabled, "adapter": adapter, "programs": programs, "allow_lan": allow_lan })
+}
+
+pub fn sites_set(enabled: bool, blocked: &[String], allowed: &[String], lists: &[String], encrypted_dns: bool) -> Value {
+    json!({
+        "cmd": "sites_set", "enabled": enabled, "blocked": blocked, "allowed": allowed, "lists": lists,
+        "block_encrypted_dns": encrypted_dns,
+    })
+}
+
+pub fn sites_check(name: &str) -> Value {
+    json!({ "cmd": "sites_check", "name": name })
+}
+
+/// A new rule. Its apps are what was typed, and the service finds their paths.
+pub fn auto_rule(add: AutoAdd) -> Value {
+    let when = match (add.after, add.per) {
+        (Some(bytes), Some(per)) => {
+            // The first day of the week is a Monday, which is 1 here.
+            let first = match add.reset_day {
+                Some(StartDay::Week(0)) => 7,
+                Some(StartDay::Week(day) | StartDay::Month(day)) => day,
+                None => 1,
+            };
+            json!({ "kind": "allowance", "bytes": bytes, "period": name(per), "reset_day": first })
+        }
+        _ => json!({
+            "kind": "schedule", "days": add.days.unwrap_or(Days((1..=7).collect())).0,
+            // The same time twice is the whole day.
+            "from": add.from.as_deref().unwrap_or("00:00"), "to": add.to.as_deref().unwrap_or("00:00"),
+        }),
+    };
+    let target = if add.computer {
+        json!({ "kind": "computer" })
+    } else if !add.sites.is_empty() {
+        json!({ "kind": "websites", "sites": add.sites })
+    } else {
+        json!({ "kind": "apps", "apps": add.apps })
+    };
+    json!({
+        "id": null, "name": add.name.unwrap_or_default(), "enabled": true, "when": when, "target": target,
+        "then": match add.action {
+            Action::Block => json!({ "kind": "block" }),
+            Action::Limit => json!({ "kind": "limit", "down": add.down, "up": add.up }),
+        },
+    })
 }
 
 /// `None` fields stay as they are. A new period without a day starts on the 1st or on Monday.
@@ -143,7 +222,8 @@ mod tests {
         let documented = documented();
         let mut requests: Vec<Value> = [
             "status", "live", "flows", "ports", "apps", "metrics", "plan", "devices", "rules", "limits", "panic",
-            "plan_off", "lock", "lock_close", "lock_grant",
+            "plan_off", "lock", "lock_close", "lock_grant", "computer_limit", "auto_rules",
+            "countries", "ask", "vpn_guard", "sites",
         ]
         .map(simple)
         .into();
@@ -160,6 +240,16 @@ mod tests {
             block("curl", Direction::Both, None),
             unblock("curl"),
             limit("curl", Some(1), None, false),
+            computer_limit_set(Some(1), None),
+            auto_rule_save(&json!({})),
+            auto_rule_delete(1),
+            countries_set(true, &[], &[]),
+            ask_set(true),
+            ask_answer("curl", true, false),
+            ask_forget("curl"),
+            vpn_guard_set(true, None, &[], true),
+            sites_set(true, &[], &[], &[], false),
+            sites_check("example.com"),
             plan_set(None, None, None, None, None),
             device_scan(None),
             device_rename("tv", ""),
@@ -183,6 +273,31 @@ mod tests {
             sent.insert(cmd);
         }
         assert_eq!(sent, documented.into_keys().collect(), "every documented request is used");
+    }
+
+    #[test]
+    fn rules_are_what_was_typed() {
+        let rule = |line: &str| match crate::args::parse_from(line.split(' ')).map(|cli| cli.command) {
+            Ok(crate::args::Command::Auto { change: Some(crate::args::AutoChange::Add(add)) }) => auto_rule(add),
+            _ => panic!("{line}"),
+        };
+        assert_eq!(
+            rule("nettle auto add block steam wget --days sat,sun --from 9:00 --to 17:00 --name Night"),
+            json!({
+                "id": null, "name": "Night", "enabled": true, "target": { "kind": "apps", "apps": ["steam", "wget"] },
+                "when": { "kind": "schedule", "days": [6, 7], "from": "09:00", "to": "17:00" },
+                "then": { "kind": "block" },
+            })
+        );
+        let limit = rule("nettle auto add limit --computer --down 500K --after 5G --per week --reset-day sun");
+        assert_eq!(limit["target"], json!({ "kind": "computer" }));
+        assert_eq!(limit["then"], json!({ "kind": "limit", "down": 512_000, "up": null }));
+        let when = json!({ "kind": "allowance", "bytes": 5_000_000_000u64, "period": "week", "reset_day": 7 });
+        assert_eq!(limit["when"], when);
+        let sites = rule("nettle auto add block --site a.com --site b.com --days mon");
+        assert_eq!(sites["target"], json!({ "kind": "websites", "sites": ["a.com", "b.com"] }));
+        let whole_days = rule("nettle auto add block steam --days mon")["when"].clone();
+        assert_eq!((&whole_days["from"], &whole_days["to"]), (&json!("00:00"), &json!("00:00")));
     }
 
     #[test]

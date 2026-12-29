@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [master, "linux-**"]
+    branches: [master, "linux-**", "nettle-**"]
     paths: ["linux/gui/**", ".github/workflows/linux-gui.yml"]
   pull_request:
     paths: ["linux/gui/**", ".github/workflows/linux-gui.yml"]

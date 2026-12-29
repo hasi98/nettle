@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::fs::read_to_string;
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -108,6 +108,37 @@ pub fn networks() -> Result<Vec<Lan>, String> {
     // SAFETY: `head` came from getifaddrs and no entry is used after this.
     unsafe { libc::freeifaddrs(head) };
     Ok(found)
+}
+
+/// All addresses of this computer. Empty if they cannot be read.
+pub fn own_addresses() -> Vec<IpAddr> {
+    let mut head = std::ptr::null_mut();
+    let mut found = Vec::new();
+    // SAFETY: `head` receives a list that is released below. Every entry stays valid until then, and
+    // the address family says what an address points to.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 {
+            return found;
+        }
+        let mut next = head;
+        while let Some(entry) = next.as_ref() {
+            next = entry.ifa_next;
+            let at = entry.ifa_addr;
+            match at.as_ref().map(|address| i32::from(address.sa_family)) {
+                Some(libc::AF_INET) => {
+                    let address = at.cast::<libc::sockaddr_in>().read_unaligned();
+                    found.push(Ipv4Addr::from(address.sin_addr.s_addr.to_ne_bytes()).into());
+                }
+                Some(libc::AF_INET6) => {
+                    let address = at.cast::<libc::sockaddr_in6>().read_unaligned();
+                    found.push(Ipv6Addr::from(address.sin6_addr.s6_addr).into());
+                }
+                _ => {}
+            }
+        }
+        libc::freeifaddrs(head);
+    }
+    found
 }
 
 /// # Safety

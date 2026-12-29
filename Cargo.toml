@@ -3,7 +3,10 @@ resolver = "2"
 members = [
     "crates/nettle-core",
     "crates/nettle-lock",
+    "crates/nettle-priority",
+    "crates/nettle-rules",
     "crates/nettle-service",
+    "crates/nettle-sites",
     "crates/nettle-spike",
 ]
 exclude = [
@@ -12,5 +15,5 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.6.0"
 license = "GPL-3.0-or-later"

@@ -278,8 +278,8 @@ select option {
 
 /* Compact desktop scrollbars */
 *::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 9px;
+  height: 9px;
 }
 
 *::-webkit-scrollbar-track {
@@ -287,13 +287,16 @@ select option {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-secondary) 28%, transparent);
+  background: color-mix(in srgb, var(--text-secondary) 44%, transparent);
   border-radius: 9999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text-secondary) 48%, transparent);
+  background: color-mix(in srgb, var(--text-secondary) 68%, transparent);
 }
+
+/* Next to a long text these must not become narrower. */
+input:is([type="checkbox"],[type="radio"]), [role="switch"] { flex: none; }
 
 /* Desktop workspace */
 :root:not([data-theme="light"]) {
@@ -323,11 +326,23 @@ select option {
 .studio button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .mast { height: 48px; padding: 0 14px; }
 .mast > div:first-child { gap: 10px; }
-.mast > div:first-child > div:last-child { flex-direction: row; align-items: center; gap: 12px; }
+.mast .window-control:is(:hover,:focus-visible) { background-color: color-mix(in srgb, var(--text-primary) 14%, transparent); }
+.mast .window-control:active { background-color: color-mix(in srgb, var(--text-primary) 22%, transparent); }
+.mast .mast-name { flex-direction: row; align-items: center; gap: 10px; }
 .mast > div:first-child .tracking-tight { font-size: 17px; letter-spacing: -.7px; }
 .mast > div:first-child img { width:26px; height:26px; }
-.mast nav { gap: 5px; }
-.mast nav button { padding: 5px 11px; gap: 6px; font-size: 13px; border-radius: 7px; }
+.mast nav { gap: 6px; min-width:0; overflow-x:auto; scrollbar-width:none; }
+.mast nav button { flex:none; padding: 6px 11px; gap: 6px; font-size: 14px; border-radius: 7px; }
+.mast > div { flex:none; min-width:0; }
+@media(max-width:1150px) {
+  .mast nav { gap:4px; }
+  .mast nav button { padding:6px 9px; font-size:13px; }
+  .update-pill span { display:none; }
+}
+@media(max-width:1050px) {
+  .mast nav svg { display:none; }
+  .mast nav button { padding-inline:10px; }
+}
 .mast nav button:hover, .view-tools button:hover { background: var(--glass-hover) !important; color: var(--text-primary) !important; }
 .mast svg:not([viewBox="0 0 12 12"]) { width: 15px; height: 15px; }
 .preview-label, [data-service] { padding: 4px 14px; font-size: 11px; background: color-mix(in srgb,var(--status-warn) 8%,transparent) !important; }
@@ -337,7 +352,8 @@ select option {
 .studio main > div:not(.section-heading,.traffic), .traffic-canvas, .traffic-key, .view-tools {
   background: var(--chart-surface) !important; border: 1px solid var(--glass-border); border-radius: 11px;
 }
-.studio main > div:not(.section-heading,.traffic) { overflow: hidden; }
+/* Let long workspaces scroll when their contents exceed the available height. */
+.studio main > div:not(.section-heading,.traffic) { overflow: auto; min-width: 0; }
 .section-heading, .readings { display:flex; align-items:center; gap:12px; padding: 13px 4px; }
 .section-heading h1 { font-size: 19px; font-weight: 600; letter-spacing: -.7px; }
 .section-heading span, .readings small, .empty-graph span { color: var(--text-secondary); }
@@ -371,18 +387,32 @@ select option {
 .distribution > div { grid-column:span 2; background:#fa995d; border-radius:4px; overflow:hidden; }
 .distribution > div > div { height:4px; background:var(--accent); }
 @media(max-width:1040px) {
-  .mast:has(.update-pill) nav button { padding:5px 8px; }
+  .mast:has(.update-pill) nav { gap:2px; }
+  .mast:has(.update-pill) nav button { padding:5px 7px; }
+  .update-pill span { display:none; }
 }
+@media(max-width:1020px) { .mast:has(.update-pill) nav svg { display:none; } }
 @media(max-width:960px) {
   .mast { padding:0 10px; }
   .mast > div { min-width:0; }
-  .mast nav button { padding:5px 8px; }
+  .mast nav { gap:2px; }
+  .mast nav button { padding:5px 7px; }
   .mast nav svg { display:none; }
   .studio main { margin-inline:10px; }
   .view-tools { padding:0 8px; }
   .view-tools [role=tab] svg, .rate > span { display:none; }
   .view-tools :is(button,select) { padding-inline:6px; }
   .traffic-key:has(.legend i) .plan-used { display:none; }
+}
+/* Text at 125% or 150% leaves this little room in a small window. The last tabs can then be scrolled to. */
+@media(max-width:820px) {
+  .mast > div { flex:none; }
+  .mast > div:first-child :is(.tracking-tight,.mast-state) { display:none; }
+  .mast nav { min-width:0; overflow-x:auto; scrollbar-width:none; }
+  .mast nav button { flex:none; padding:5px 6px; font-size:12px; }
+}
+@media(max-width:640px) {
+  .mast nav button { padding:5px 4px; gap:3px; }
 }
 @media(max-width:790px) {
   .view-tools { display:flex; flex-wrap:wrap; justify-content:space-between; height:auto; padding-block:6px; }
@@ -392,7 +422,7 @@ select option {
 @media(max-width:1200px) { .legend span { max-width:150px; } }
 @media(max-height:899px) { .top-region:nth-child(n+7) { display:none; } }
 @media(max-height:620px) {
-  .mast { height:42px; }
+  .mast { height:48px; }
   .section-heading,.readings { padding-block:9px; }
   .view-tools { min-height:42px; height:auto; }
   .traffic-key { min-height:40px; padding-block:5px; }
@@ -403,7 +433,7 @@ select option {
 }
 [aria-label="Settings"] > .glass-card > :first-child { height:36px; padding-inline:12px; }
 [aria-label="Settings"] :is([class~="text-[11px]"],[class~="text-[12px]"]) { font-size:12px; }
-[aria-label="Settings"] .glass-card button { min-height:26px; }
+[aria-label="Settings"] .glass-card button:not([role="switch"]) { min-height:26px; }
 
 .studio main[data-view="protect"] td[colspan]:not(.text-center) { height:30px; padding-block:5px; }
 [aria-label="Settings"].detached {
@@ -443,7 +473,9 @@ select option {
 .dv-summary {position:relative}
 .dv-summary strong {color:var(--text-primary);font-size:12px}
 .dv-summary progress {position:absolute;bottom:0;left:0;width:100%;height:3px;accent-color:var(--accent)}
-.dv-scroll {flex:1;min-height:0;overflow:auto}
+.dv-scroll {flex:1;min-height:128px;overflow:auto}
+.dv-tools select {max-width:100%}
+.devices-page :is(.dv-message,dialog) {overflow-wrap:anywhere}
 .dv-scroll table {font-size:12px;width:100%;table-layout:fixed;text-align:left;border-spacing:0;border-collapse:separate}
 .dv-scroll th {position:sticky;top:0;background:var(--glass-strip-bg);z-index:1}
 .dv-scroll :is(th,td) {padding-inline:10px;overflow-wrap:anywhere}
@@ -478,14 +510,14 @@ select option {
 
 /* Connections: small second texts, and the details below a row */
 .quiet {min-width:0;color:var(--text-secondary);font-size:11px;font-variant-numeric:tabular-nums}
-/* The second text leaves the line when there is no room for a useful part of it. */
-.label-line {display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;min-width:0;height:18px;line-height:18px;overflow:hidden}
+/* Let the secondary label move to another line when both cannot fit. */
+.label-line {display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;min-width:0;line-height:18px}
 .label-line .quiet {flex:1 1 62px;max-width:max-content}
 .label-line .quiet[data-short] {flex-basis:24px}
 .conn-toggle {display:flex;align-items:center;gap:6px;width:100%;min-width:0;text-align:left;cursor:pointer}
 .studio .conn-toggle:focus-visible {outline-offset:-1px}
 .studio main .conn-details {height:auto;padding:9px 14px 11px 25px;font-size:12px;user-select:text;-webkit-user-select:text}
-.conn-details p {margin-bottom:8px}
+.conn-details p {margin-bottom:8px;overflow-wrap:anywhere}
 .conn-details strong {font-weight:600}
 .conn-details dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 18px}
 .conn-details [data-wide] {grid-column:span 2}

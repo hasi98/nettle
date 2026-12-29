@@ -53,14 +53,14 @@ out="$(ask "v['admin_account']" lock) $(as child nettle lock --json | grep -c '"
 check "Knows who could become root" "$([ "$out" = "True 1 1" ]; echo $?)" "$out"
 
 # --- Closed ---
-for command in "block $new" "unblock $new" "limit $new --down 1M" panic "plan set 1G" "plan off" "alerts --mute curl" "alerts --disable spike" "devices rename 10.0.0.9 tv" "devices watch off"; do
+for command in "block $new" "unblock $new" "limit $new --down 1M" "limit --computer --off" "auto add block $new --days mon" "auto rm 1" panic "plan set 1G" "plan off" "alerts --mute curl" "alerts --disable spike" "devices rename 10.0.0.9 tv" "devices watch off"; do
     # shellcheck disable=SC2086 # The words are separate arguments.
     out=$(as child nettle $command); code=$?
     [ $code = 1 ] && [ "$out" = "nettle: $LOCKED"$'\n'"Run nettle lock open, or use sudo." ] || { check "Closed: $command" 1 "exit $code: $out"; }
 done
 check "A member cannot change anything" "$([[ $(nettle rules) == Nothing* && $(nettle limits) == *"no speed limits"* ]]; echo $?)" "$(as child nettle panic | head -1)"
 bad=""
-for command in status live recent apps rules limits flows ports plan devices metrics lock alerts_read; do
+for command in status live recent apps rules limits computer_limit auto_rules flows ports plan devices metrics lock alerts_read; do
     out=$(raw "{\"cmd\":\"$command\"}"); [[ $out == '{"ok":'* ]] || bad+="$command: $out "
 done
 check "A member can look at everything" "$([ -z "$bad" ]; echo $?)" "${bad:-ok}"
@@ -160,9 +160,18 @@ check "A restart ends what was not used" "$([[ $out == *"too long"* ]]; echo $?)
 for command in '{"cmd":"unblock","app":"nettle-test-new"}' '{"cmd":"block","app":"/usr/bin/never-seen","directions":["in"],"seconds":null}' '{"cmd":"plan_off"}'; do
     out=$(signed 1 "$command"); [[ $out == *"does not know the app"* || $out == *"Unknown request"* ]] || check "Refuses $command" 1 "$out"
 done
+rule="{\"cmd\":\"auto_rule_save\",\"rule\":{\"target\":{\"kind\":\"apps\",\"apps\":[\"$new\"]},\"when\":{\"kind\":\"schedule\",\"days\":[1],\"from\":\"22:00\",\"to\":\"07:00\"},\"then\":{\"kind\":\"block\"}}}"
+out=$(signed 1 "$rule"); count=$(ask "len(v['rules'])" auto); wrong=$(signed 1 "${rule/$new/nettle-test-new}")
+gone=$(signed 1 '{"cmd":"auto_rule_delete","id":1}')
+check "Its signed automatic rule works" "$([[ $out == '{"ok"'* && $count = 1 ]]; echo $?)" "$count rule: $out"
+check "Not for an app that is not named by its path" "$(refused "$wrong" "does not know the app")" "$wrong"
+check "It removes the rule" "$([[ $gone == '{"ok"'* ]] && [ "$(ask "len(v['rules'])" auto)" = 0 ]; echo $?)" "$gone"
+out=$(signed 1 '{"cmd":"computer_limit_set","down":1048576,"up":null}'); down=$(ask "v['computer_limit_down']" status)
+signed 1 '{"cmd":"computer_limit_set","down":null,"up":null}' > /dev/null
+check "Its signed limit of the computer works" "$([ "$down" = 1048576 ] && [ "$(ask "v['computer_limit_down']" status)" = None ]; echo $?)" "$out"
 raw "$($manager 1 passcode "$(challenge)" remote1)" > /dev/null; as child nettle lock open <<< remote1 > /dev/null
 check "It sets the passcode" "$([ "$(state)" = open ]; echo $?)" "$(state)"
-out=$(nettle log --limit 50); check "The log names it" "$([[ $out == *"Sent by Main PC, which manages the lock: block $new"* && $out == *"Passcode of the lock set by Main PC"* ]]; echo $?)" "$(grep -c "Main PC" <<< "$out") lines"
+out=$(nettle log --limit 200); check "The log names it" "$([[ $out == *"Sent by Main PC, which manages the lock: block $new"* && $out == *"Passcode of the lock set by Main PC"* ]]; echo $?)" "$(grep -c "Main PC" <<< "$out") lines"
 old=$($manager 1 sign "$(challenge)" '{"cmd":"lock_off"}'); nettle lock on --owner "$id" --owner-name "Main PC" > /dev/null 2>&1; out=$(raw "$old")
 check "A command for an earlier lock does nothing" "$([[ $out == *"too long"* ]] && [ "$(state)" = on ]; echo $?)" "$out"
 out=$(signed 1 '{"cmd":"lock_off"}'); check "It removes the lock" "$([ "$(state)" = off ] && [ ! -e $file ]; echo $?)" "$out"
@@ -170,7 +179,12 @@ check "Blocks stay when the lock goes" "$([[ $(nettle rules) == *$new* ]]; echo 
 
 # --- Asking on a terminal, and a lock without a passcode ---
 printf 'secret1\n' | nettle lock on --passcode > /dev/null 2>&1
-out=$( (sleep 1; printf 'secret1\n'; sleep 1) | sudo -u child script -qec "nettle lock open" /dev/null 2>&1)
+# Typed only when it is asked for, because the terminal shows what comes earlier.
+typed=$(mktemp)
+(for _ in $(seq 100); do grep -q "Passcode: " "$typed" && break; sleep 0.1; done
+ printf 'secret1\n'
+ for _ in $(seq 100); do [ "$(state)" = on ] || break; sleep 0.1; done) | sudo -u child script -qec "nettle lock open" /dev/null > "$typed" 2>&1
+out=$(cat "$typed")
 check "A typed passcode is not shown" "$([ "$(state)" = open ] && [[ $out == *"Passcode: "* && $out != *secret1* ]]; echo $?)" "$(tr -d '\r' <<< "$out" | head -1)"
 nettle lock off > /dev/null; nettle lock on > /dev/null 2>&1
 out=$(raw '{"cmd":"lock_set_passcode","new":"mine123","old":null}'); check "Without --passcode nobody else can choose one" "$(refused "$out" "Enter the old passcode")" "$out"
@@ -189,7 +203,8 @@ check "Not for a lock that another PC manages" "$([[ $out == *'"error"'* ]] && [
 # --- The question of the desktop ---
 install -D -m644 packaging/io.github.hasi98.nettle.policy /usr/share/polkit-1/actions/io.github.hasi98.nettle.policy
 if command -v pkaction > /dev/null; then
-    sleep 1; out=$(pkaction --verbose --action-id io.github.hasi98.nettle.lock 2>&1)
+    # polkit may need a moment to notice the new file.
+    for _ in $(seq 20); do out=$(pkaction --verbose --action-id io.github.hasi98.nettle.lock 2>&1) && break; sleep 0.5; done
     check "polkit accepts the policy" "$([ "$(grep -cE 'implicit (any|inactive|active): +auth_admin$' <<< "$out")" = 3 ] && [[ $out == *"/usr/bin/nettle"* ]]; echo $?)" "$(grep message: <<< "$out" | xargs)"
 else skip "polkit accepts the policy" "pkaction is missing"; fi
 nettle lock off > /dev/null; nettle panic > /dev/null

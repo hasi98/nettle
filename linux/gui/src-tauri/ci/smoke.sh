@@ -73,6 +73,7 @@ wait_for 60 "asks for the status" was_asked status
 wait_for 60 "asks for live speeds" was_asked live
 wait_for 30 "asks for alerts" was_asked alerts
 wait_for 30 "asks for the last minutes" was_asked recent
+wait_for 30 "shows a notification for a new program" grep -q "backup-tool wants to connect" "$notified"
 wait_for 30 "listens for paired computers" listens
 grep -q '"secret_key": "' "$remote" || fail "saves the key of this computer"
 [ "$(mode "$remote") $(mode "$(dirname "$remote")")" = "600 700" ] || fail "nobody else can read the key"
@@ -94,6 +95,11 @@ page() {
     [ "$(identify -format %k "$shots/$1.png")" -gt 200 ] || fail "the page $1 shows something"
 }
 page firewall ctrl+2
+wait_for 20 "asks which new programs wait" was_asked ask
+# From the search field back to the tabs of the page. Left goes from the first tab to the last one, Protection.
+xdotool key ctrl+f shift+Tab shift+Tab
+page protection Left
+wait_for 20 "asks for blocked websites" was_asked sites
 page connections ctrl+3
 page remote ctrl+6
 page settings ctrl+comma

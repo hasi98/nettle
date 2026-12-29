@@ -7,6 +7,7 @@
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 use nettle_core::accounts::is_admin_account;
 use nettle_core::storage::{local_tz_offset_secs, Database};
@@ -17,6 +18,8 @@ use serde_json::{json, Value};
 use crate::api::State;
 use crate::lock::{Owner, Signed, OPEN_SECS};
 use crate::now_utc_secs;
+use crate::rules::Rules;
+use crate::sites;
 
 type Answer = Result<Value, String>;
 
@@ -144,6 +147,22 @@ enum Command {
     Block { app: String, directions: Vec<String>, seconds: Option<i64>, #[serde(default)] replace: bool },
     Unblock { app: String },
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool, #[serde(default)] replace: bool },
+    ComputerLimitSet { down: Option<u64>, up: Option<u64> },
+    AutoRuleSave { rule: Value },
+    AutoRuleDelete { id: i64 },
+    CountriesSet { enabled: bool, codes: Vec<String>, #[serde(default)] except_apps: Vec<String> },
+    AskSet { mode: String },
+    AskAnswer { path: String, allow: bool, #[serde(rename = "for")] how_long: String },
+    AskForget { path: String },
+    VpnGuardSet {
+        enabled: bool,
+        adapter: Option<String>,
+        #[serde(default)]
+        programs: Vec<String>,
+        #[serde(default = "crate::api::yes")]
+        allow_lan: bool,
+    },
+    SitesSet(sites::Settings),
     Panic,
     /// `null` leaves only the managing PC and administrators.
     LockPasscode { sealed: Option<Sealed> },
@@ -158,14 +177,32 @@ fn parse(command: &str) -> Result<Command, String> {
 }
 
 /// The signature is for one program, so a name that could fit another one is not enough.
-fn check_app(state: &State, path: &str) -> Result<(), String> {
-    let db = Database::open_read_only(&state.db_path).map_err(|e| e.to_string())?;
+fn check_app(db_path: &Path, path: &str) -> Result<(), String> {
+    let db = Database::open_read_only(db_path).map_err(|e| e.to_string())?;
     let known = db.read_apps_with_today_totals(now_utc_secs(), local_tz_offset_secs()).map_err(|e| e.to_string())?;
     if path.starts_with('/') && known.iter().any(|a| a.exe_path == path) {
         Ok(())
     } else {
         Err(format!("Nettle on that PC does not know the app {path}."))
     }
+}
+
+/// An app that the same rule names already is fine too. Otherwise a rule for a program that is gone
+/// could not even be turned off.
+fn check_rule_apps(rules: &Rules, db_path: &Path, rule: &Value) -> Result<(), String> {
+    let named = rule["id"].as_i64().map(|id| rules.apps_of_rule(id)).unwrap_or_default();
+    let apps = rule["target"]["apps"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    apps.filter(|app| !named.iter().any(|n| n == app)).try_for_each(|app| check_app(db_path, app))
+}
+
+/// Only by the full path.
+fn check_asked(state: &State, path: &str) -> Result<(), String> {
+    if state.rules.protection.find_asked(path).as_deref() == Some(path) { Ok(()) } else { check_app(&state.db_path, path) }
+}
+
+/// Apps that Nettle knows, or that `kept` names.
+fn check_apps(db_path: &Path, apps: &[String], kept: &[String]) -> Result<(), String> {
+    apps.iter().filter(|app| !kept.contains(app)).try_for_each(|app| check_app(db_path, app))
 }
 
 /// Works at any time, whoever passes it on.
@@ -180,27 +217,84 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
     let sent = |action: &str, what: &str| note(state, action, &format!("Sent by {owner}, which manages the lock: {what}"));
     match command {
         Command::Block { app, directions, seconds, replace } => {
-            check_app(state, &app)?;
+            check_app(&state.db_path, &app)?;
             let directions: Vec<&str> = directions.iter().map(String::as_str).collect();
             let answer = state.rules.block(&app, &directions, seconds, replace)?;
             sent("create", &format!("block {app}"));
             Ok(answer)
         }
         Command::Unblock { app } => {
-            check_app(state, &app)?;
+            check_app(&state.db_path, &app)?;
             let answer = state.rules.unblock(&app)?;
             sent("delete", &format!("unblock {app}"));
             Ok(answer)
         }
         Command::Limit { app, down, up, off, replace } => {
-            check_app(state, &app)?;
+            check_app(&state.db_path, &app)?;
             let answer = state.rules.limit(&app, down, up, off, replace)?;
             sent(if off { "delete" } else { "create" }, &format!("speed limit of {app}"));
             Ok(answer)
         }
+        Command::ComputerLimitSet { down, up } => {
+            let answer = state.rules.set_computer_limit(down, up)?;
+            let action = if down.or(up).is_some() { "create" } else { "delete" };
+            sent(action, "speed limit of the whole computer");
+            Ok(answer)
+        }
+        Command::AutoRuleSave { rule } => {
+            check_rule_apps(&state.rules, &state.db_path, &rule)?;
+            let answer = state.rules.save_automatic_rule(rule)?;
+            sent("create", &format!("automatic rule {}", answer["id"]));
+            Ok(answer)
+        }
+        Command::AutoRuleDelete { id } => {
+            let answer = state.rules.delete_automatic_rule(id)?;
+            sent("delete", &format!("automatic rule {id}"));
+            Ok(answer)
+        }
+        Command::CountriesSet { enabled, codes, except_apps } => {
+            check_apps(&state.db_path, &except_apps, &state.rules.protection.excepted_apps())?;
+            let answer = state.rules.set_countries(enabled, codes, except_apps)?;
+            sent(if enabled { "enable" } else { "disable" }, "blocked countries");
+            Ok(answer)
+        }
+        Command::AskSet { mode } => {
+            let answer = state.rules.set_ask(&mode)?;
+            sent(if mode == "off" { "disable" } else { "enable" }, "asking about new programs");
+            Ok(answer)
+        }
+        Command::AskAnswer { path, allow, how_long } => {
+            check_asked(state, &path)?;
+            let answer = state.rules.answer_ask(&path, allow, &how_long)?;
+            sent(if allow { "disable" } else { "create" }, &format!("answer about {path}"));
+            Ok(answer)
+        }
+        Command::AskForget { path } => {
+            check_asked(state, &path)?;
+            let answer = state.rules.forget_ask(&path)?;
+            sent("delete", &format!("answer about {path}"));
+            Ok(answer)
+        }
+        Command::VpnGuardSet { enabled, adapter, programs, allow_lan } => {
+            let mut kept = state.rules.protection.guard_programs();
+            if programs.iter().any(|program| !kept.contains(program)) {
+                let guard = state.rules.protection.guard();
+                let suggested = guard["adapters"].as_array().into_iter().flatten().filter_map(|a| a["program"].as_str());
+                kept.extend(suggested.map(String::from));
+            }
+            check_apps(&state.db_path, &programs, &kept)?;
+            let answer = state.rules.set_vpn_guard(enabled, adapter, programs, allow_lan)?;
+            sent(if enabled { "enable" } else { "disable" }, "VPN guard");
+            Ok(answer)
+        }
+        Command::SitesSet(settings) => {
+            let answer = state.rules.set_sites(settings)?;
+            sent(if answer["enabled"] == true { "enable" } else { "disable" }, "blocked websites");
+            Ok(answer)
+        }
         Command::Panic => {
             let answer = state.rules.panic()?;
-            sent("panic", "remove every block and limit");
+            sent("panic", "turn off every block, limit and rule");
             Ok(answer)
         }
         Command::LockPasscode { sealed } => {
@@ -219,6 +313,8 @@ fn run(state: &State, command: Command, signed: Signed, owner: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protection::Protection;
+    use crate::sites::tests::sites_in;
 
     #[test]
     fn the_kernel_tells_who_is_asking() {
@@ -239,6 +335,15 @@ mod tests {
             r#"{"cmd":"block","app":"/usr/bin/curl","directions":["in"],"seconds":null,"replace":true}"#,
             r#"{"cmd":"unblock","app":"/usr/bin/curl"}"#,
             r#"{"cmd":"limit","app":"/usr/bin/curl","down":65536,"up":null,"off":false}"#,
+            r#"{"cmd":"computer_limit_set","down":65536,"up":null}"#,
+            r#"{"cmd":"auto_rule_save","rule":{"id":null,"target":{"kind":"computer"}}}"#,
+            r#"{"cmd":"auto_rule_delete","id":1}"#,
+            r#"{"cmd":"countries_set","enabled":true,"codes":["CN"],"except_apps":[]}"#,
+            r#"{"cmd":"ask_set","mode":"off"}"#,
+            r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":false,"for":"restart"}"#,
+            r#"{"cmd":"ask_forget","path":"/usr/bin/curl"}"#,
+            r#"{"cmd":"vpn_guard_set","enabled":false,"adapter":null,"programs":[],"allow_lan":false}"#,
+            r#"{"cmd":"sites_set","enabled":true,"blocked":["youtube.com"],"allowed":[],"lists":["ads"],"block_encrypted_dns":false}"#,
             r#"{"cmd":"panic"}"#,
             r#"{"cmd":"lock_passcode","sealed":null}"#,
             r#"{"cmd":"lock_passcode","sealed":{"key":"00","data":"00"}}"#,
@@ -249,10 +354,46 @@ mod tests {
         for bad in [
             "", "x", r#"{"cmd":"plan_off"}"#, r#"{"cmd":"lock_on","owner":null}"#, r#"{"cmd":"signed"}"#,
             r#"{"cmd":"lock_open","passcode":null}"#, r#"{"cmd":"block","app":"/x"}"#,
+            r#"{"cmd":"auto_rules"}"#, r#"{"cmd":"auto_rule_save"}"#, r#"{"cmd":"ask"}"#, r#"{"cmd":"sites"}"#,
+            r#"{"cmd":"sites_set","blocked":["youtube.com"]}"#,
+            r#"{"cmd":"ask_answer","path":"/usr/bin/curl","allow":true}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(matches!(parse(r#"{"cmd":"panic","cmd":"lock_off"}"#), Ok(Command::LockOff)));
+    }
+
+    #[test]
+    fn a_rule_for_a_program_that_is_gone_can_still_be_changed() {
+        let folder = std::env::temp_dir().join(format!("nettle-signed-rule-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("nettle.db");
+        let mut db = Database::open(&path).unwrap();
+        let (gone, other) = ("/opt/nettle-test/gone", "/opt/nettle-test/other");
+        db.ensure_app_for_exe(gone, "gone", 1).unwrap();
+        let (limits, automatic) = (folder.join("limits.json"), folder.join("auto-rules.json"));
+        let protection = Protection::load(&folder, folder.join("geo"), false, Default::default());
+        let rules = Rules::load(&path, limits, automatic, Default::default(), Default::default(), protection, sites_in(&folder)).unwrap();
+        let rule = |id: Option<i64>, enabled: bool, apps: &[&str]| json!({
+            "id": id, "enabled": enabled, "target": { "kind": "apps", "apps": apps },
+            "when": { "kind": "schedule", "days": [1], "from": "22:00", "to": "07:00" }, "then": { "kind": "block" },
+        });
+        let save = |rule: Value| {
+            check_rule_apps(&rules, &path, &rule)?;
+            rules.save_automatic_rule(rule)
+        };
+        let id = save(rule(None, true, &[gone])).unwrap()["id"].as_i64();
+        db.connection().execute("DELETE FROM apps", []).unwrap();
+
+        let off = save(rule(id, false, &[gone])).unwrap();
+        assert_eq!((&off["enabled"], &off["target"]["apps"]), (&json!(false), &json!([gone])));
+        // Only for the rule that names it, and for nothing else.
+        for (id, apps) in [(None, vec![gone]), (Some(99), vec![gone]), (id, vec![gone, other]), (id, vec!["gone"])] {
+            assert!(save(rule(id, true, &apps)).unwrap_err().contains("does not know the app"), "{id:?} {apps:?}");
+        }
+        assert_eq!(rules.automatic_rules()["rules"][0]["enabled"], false);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

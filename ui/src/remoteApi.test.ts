@@ -5,10 +5,11 @@ const invoke = vi.hoisted(() => vi.fn());
 const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-import { lockApi, remote } from "./remoteApi";
+import { localProtection, lockApi, remote, remoteProtection } from "./remoteApi";
 import contract from "./remoteTypes.ts?raw";
 
 const input = { name: "Web", host: "web.example.com", user: "", port: null, identity_file: null, view_only: true };
+const sites = { enabled: true, blocked: ["example.com"], allowed: [], lists: ["ads"], block_encrypted_dns: true };
 
 beforeEach(() => { invoke.mockReset().mockResolvedValue(null); listen.mockReset(); });
 
@@ -69,6 +70,31 @@ describe("remote commands", () => {
     expect(await sent(() => remote.unblock("d", "/a"))).toEqual({ cmd: "unblock", app: "/a" });
     expect(await sent(() => remote.limit("d", "/a", { down: 70_000, up: null, off: false }))).toEqual({ cmd: "limit", app: "/a", down: 70_000, up: null, off: false });
     expect(await sent(() => remote.panic("d"))).toEqual({ cmd: "panic" });
+    const protection = remoteProtection("d");
+    const draft = { adapter: "wg0", programs: ["/a"], allow_lan: false };
+    expect(await sent(protection.ask)).toEqual({ cmd: "ask" });
+    expect(await sent(() => protection.setAsk(true))).toEqual({ cmd: "ask_set", mode: "ask" });
+    expect(await sent(() => protection.answer("/a", true, false))).toEqual({ cmd: "ask_answer", path: "/a", allow: true, for: "always" });
+    expect(await sent(() => protection.forget("/a"))).toEqual({ cmd: "ask_forget", path: "/a" });
+    expect(await sent(protection.countries)).toEqual({ cmd: "countries" });
+    expect(await sent(() => protection.setCountries(true, ["CN"], ["/a"]))).toEqual({ cmd: "countries_set", enabled: true, codes: ["CN"], except_apps: ["/a"] });
+    expect(await sent(protection.guard)).toEqual({ cmd: "vpn_guard" });
+    expect(await sent(() => protection.setGuard(true, draft))).toEqual({ cmd: "vpn_guard_set", enabled: true, ...draft });
+    expect(await sent(protection.sites)).toEqual({ cmd: "sites" });
+    expect(await sent(() => protection.setSites(sites))).toEqual({ cmd: "sites_set", ...sites });
+    expect(await sent(() => protection.checkSite("example.com"))).toEqual({ cmd: "sites_check", name: "example.com" });
+  });
+
+  it("changes the protection of this PC", async () => {
+    const sent = async (run: () => Promise<unknown>) => { await run(); return invoke.mock.lastCall; };
+    expect(await sent(() => localProtection.setAsk(false))).toEqual(["set_ask", { mode: "off" }]);
+    expect(await sent(() => localProtection.answer("C:\\a.exe", false, true))).toEqual(["answer_ask", { path: "C:\\a.exe", allow: false, for: "restart" }]);
+    expect(await sent(() => localProtection.setCountries(true, ["CN"], []))).toEqual(["set_countries", { enabled: true, codes: ["CN"], exceptApps: [] }]);
+    expect(await sent(() => localProtection.setGuard(true, { adapter: "a", programs: [], allow_lan: true })))
+      .toEqual(["set_vpn_guard", { enabled: true, adapter: "a", programs: [], allowLan: true }]);
+    const { block_encrypted_dns: blockEncryptedDns, ...rest } = sites;
+    expect(await sent(() => localProtection.setSites(sites))).toEqual(["set_sites", { ...rest, blockEncryptedDns }]);
+    expect(await sent(() => localProtection.checkSite("example.com"))).toEqual(["check_site", { name: "example.com" }]);
   });
 });
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod ask_popup;
 mod demo;
 mod export;
+mod game_candidates;
 mod icons;
 mod lock;
 mod opening;
@@ -66,6 +68,176 @@ async fn set_speed_limit(
     download_bps: Option<u64>,
 ) -> Result<service_client::SpeedLimitsResponse, String> {
     client.set_speed_limit(service_client::SpeedLimit { app_id, group_id: None, upload_bps, download_bps }).await
+}
+
+#[tauri::command]
+async fn get_computer_limit(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_computer_limit().await
+}
+
+#[tauri::command]
+async fn set_computer_limit(client: State<'_, NettleClient>, download_bps: Option<u64>, upload_bps: Option<u64>) -> Result<serde_json::Value, String> {
+    client.set_computer_limit(download_bps, upload_bps).await
+}
+
+#[tauri::command]
+async fn get_auto_rules(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_auto_rules().await
+}
+
+#[tauri::command]
+async fn save_auto_rule(client: State<'_, NettleClient>, rule: serde_json::Value) -> Result<serde_json::Value, String> {
+    client.save_auto_rule(&rule).await
+}
+
+#[tauri::command]
+async fn delete_auto_rule(client: State<'_, NettleClient>, id: i64) -> Result<serde_json::Value, String> {
+    client.delete_auto_rule(id).await
+}
+
+#[tauri::command]
+async fn get_countries(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("countries").await
+}
+
+#[tauri::command]
+async fn set_countries(client: State<'_, NettleClient>, enabled: bool, codes: Vec<String>, except_apps: Vec<String>) -> Result<serde_json::Value, String> {
+    client.set_protection("countries", serde_json::json!({ "enabled": enabled, "codes": codes, "except_apps": except_apps })).await
+}
+
+static GAMING_REQUEST: AtomicBool = AtomicBool::new(false);
+
+fn gaming_marker() -> std::path::PathBuf {
+    settings::settings_file_path().with_file_name("gaming-setup-v1")
+}
+
+#[tauri::command]
+fn gaming_setup_needed() -> bool {
+    !gaming_marker().is_file()
+}
+
+#[tauri::command]
+fn take_gaming_request() -> bool {
+    GAMING_REQUEST.swap(false, Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn finish_gaming_setup() -> Result<(), String> {
+    let path = gaming_marker();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, b"1").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn discover_games() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(game_candidates::discover).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_modes(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes and priorities require a connected Windows service.".into());
+    }
+    client.get_protection("modes").await
+}
+
+#[tauri::command]
+async fn save_mode(client: State<'_, NettleClient>, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes and priorities require a connected Windows service.".into());
+    }
+    client.set_protection("modes", body).await
+}
+
+#[tauri::command]
+async fn start_mode(client: State<'_, NettleClient>, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes and priorities require a connected Windows service.".into());
+    }
+    client.mode_action("start", body).await
+}
+
+#[tauri::command]
+async fn normal_mode(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes require a connected Windows service.".into());
+    }
+    client.mode_action("normal", serde_json::json!({})).await
+}
+
+#[tauri::command]
+async fn stop_mode(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes and priorities require a connected Windows service.".into());
+    }
+    client.mode_action("stop", serde_json::json!({})).await
+}
+
+#[tauri::command]
+async fn get_priorities(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes and priorities require a connected Windows service.".into());
+    }
+    client.get_protection("priorities").await
+}
+
+#[tauri::command]
+async fn set_priorities(client: State<'_, NettleClient>, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    if demo::is_demo_mode() {
+        return Err("Modes and priorities require a connected Windows service.".into());
+    }
+    client.set_protection("priorities", body).await
+}
+
+#[tauri::command]
+async fn get_ask(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("ask").await
+}
+
+#[tauri::command]
+async fn set_ask(client: State<'_, NettleClient>, mode: String) -> Result<serde_json::Value, String> {
+    client.set_protection("ask", serde_json::json!({ "mode": mode })).await
+}
+
+/// `for`: always or restart.
+#[tauri::command]
+async fn answer_ask(client: State<'_, NettleClient>, path: String, allow: bool, r#for: String) -> Result<serde_json::Value, String> {
+    client.ask_action("answer", serde_json::json!({ "path": path, "allow": allow, "for": r#for })).await
+}
+
+#[tauri::command]
+async fn forget_ask(client: State<'_, NettleClient>, path: String) -> Result<serde_json::Value, String> {
+    client.ask_action("forget", serde_json::json!({ "path": path })).await
+}
+
+#[tauri::command]
+async fn get_vpn_guard(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("vpn-guard").await
+}
+
+#[tauri::command]
+async fn set_vpn_guard(client: State<'_, NettleClient>, enabled: bool, adapter: String, programs: Vec<String>, allow_lan: bool) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({ "enabled": enabled, "adapter": adapter, "programs": programs, "allow_lan": allow_lan });
+    client.set_protection("vpn-guard", body).await
+}
+
+#[tauri::command]
+async fn get_sites(client: State<'_, NettleClient>) -> Result<serde_json::Value, String> {
+    client.get_protection("sites").await
+}
+
+/// `lists`: the ids of the block lists that are on.
+#[tauri::command]
+async fn set_sites(client: State<'_, NettleClient>, enabled: bool, blocked: Vec<String>, allowed: Vec<String>, lists: Vec<String>, block_encrypted_dns: bool) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({ "enabled": enabled, "blocked": blocked, "allowed": allowed, "lists": lists, "block_encrypted_dns": block_encrypted_dns });
+    client.set_protection("sites", body).await
+}
+
+#[tauri::command]
+async fn check_site(client: State<'_, NettleClient>, name: String) -> Result<serde_json::Value, String> {
+    client.check_site(&name).await
 }
 
 #[tauri::command]
@@ -440,6 +612,14 @@ fn center_settings(app: &AppHandle, win: &tauri::WebviewWindow) -> tauri::Result
     ))
 }
 
+fn main_background(light: bool) -> tauri::window::Color {
+    if light {
+        tauri::window::Color(233, 240, 236, 255)
+    } else {
+        tauri::window::Color(18, 26, 22, 255)
+    }
+}
+
 // Shown until the settings page paints, so it must match the resolved theme.
 fn settings_background(theme: &ThemeMode) -> tauri::window::Color {
     if settings::light_window_theme(theme) {
@@ -521,14 +701,19 @@ async fn save_ui_settings(app: AppHandle, client: tauri::State<'_, NettleClient>
         client.save_enrichment(&wanted).await.map_err(|e| format!("Privacy setting not changed: {e}"))?;
     }
     save_settings(&settings)?;
+    update_window_appearance(&app, &settings, is_dark);
+    let _ = app.emit("nettle:ui-settings-changed", &settings);
+    Ok(())
+}
+
+fn update_window_appearance(app: &AppHandle, settings: &UiSettings, is_dark: bool) {
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_background_color(Some(main_background(!is_dark)));
         apply_window_vibrancy(&win, settings.window_vibrancy, is_dark);
     }
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.set_background_color(Some(settings_background(&settings.theme)));
     }
-    let _ = app.emit("nettle:ui-settings-changed", &settings);
-    Ok(())
 }
 
 #[tauri::command]
@@ -606,14 +791,16 @@ pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
 
     let initial = load_settings();
     let light = settings::light_window_theme(&initial.theme);
-    let background = if light {
-        (233, 240, 236, 255).into()
-    } else {
-        (18, 26, 22, 255).into()
-    };
+    let background = main_background(light);
     let generation = opening::begin_pending();
     opening::mark("native_build_start", None);
-    let url = format!("index.html?openingTheme={}", if light { "light" } else { "dark" });
+    // Keep System distinct from the current colour so reopening never caches it as an override.
+    let mode = match initial.theme {
+        ThemeMode::System => "system",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    };
+    let url = format!("index.html?openingTheme={mode}");
     if let Ok(win) = tauri::WebviewWindowBuilder::new(
         app,
         "main",
@@ -722,6 +909,7 @@ pub fn run() {
             window_active: Arc::clone(&window_active),
         })
         .manage(SettingsWindowState::default())
+        .manage(ask_popup::AskPopup::default())
         .manage(remote::Remote::new(
             settings::settings_file_path().with_file_name(""),
             &std::env::var("COMPUTERNAME").unwrap_or_default(),
@@ -732,15 +920,10 @@ pub fn run() {
             let initial = load_settings();
             let start_hidden = std::env::args().any(|a| a == "--hidden");
             if let Some(win) = app.get_webview_window("main") {
-                let background = if settings::light_window_theme(&initial.theme) {
-                    (233, 240, 236, 255).into()
-                } else {
-                    (18, 26, 22, 255).into()
-                };
-                let _ = win.set_background_color(Some(background));
+                let light = settings::light_window_theme(&initial.theme);
+                let _ = win.set_background_color(Some(main_background(light)));
                 if initial.window_vibrancy {
-                    let dark = initial.theme != ThemeMode::Light;
-                    apply_window_vibrancy(&win, true, dark);
+                    apply_window_vibrancy(&win, true, !light);
                 }
                 if start_hidden {
                     let _ = win.close();
@@ -782,6 +965,13 @@ pub fn run() {
         .on_window_event(move |window, event| {
             if window.label() == "main" {
                 match event {
+                    WindowEvent::ThemeChanged(_) => {
+                        let current = load_settings();
+                        if current.theme == ThemeMode::System {
+                            let dark = !settings::light_window_theme(&current.theme);
+                            update_window_appearance(window.app_handle(), &current, dark);
+                        }
+                    }
                     WindowEvent::CloseRequested { .. } => {
                         opening::closed();
                         window_state::closing(window.app_handle());
@@ -842,6 +1032,37 @@ pub fn run() {
             report::problem_report,
             get_speed_limits,
             set_speed_limit,
+            get_computer_limit,
+            set_computer_limit,
+            get_auto_rules,
+            save_auto_rule,
+            delete_auto_rule,
+            get_countries,
+            set_countries,
+            get_modes,
+            gaming_setup_needed,
+            take_gaming_request,
+            finish_gaming_setup,
+            discover_games,
+            save_mode,
+            start_mode,
+            stop_mode,
+            normal_mode,
+            get_priorities,
+            set_priorities,
+            get_ask,
+            set_ask,
+            answer_ask,
+            forget_ask,
+            get_vpn_guard,
+            set_vpn_guard,
+            get_sites,
+            set_sites,
+            check_site,
+            ask_popup::ask_popup_later,
+            ask_popup::ask_popup_close,
+            ask_popup::ask_popup_open_nettle,
+            ask_popup::take_pending_protection,
             get_speed_group_related,
             set_speed_group,
             get_service_status,

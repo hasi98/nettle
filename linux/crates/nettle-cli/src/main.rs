@@ -10,6 +10,7 @@ mod follow;
 mod lock;
 mod notify;
 mod output;
+mod protect;
 mod report;
 mod requests;
 mod scan;
@@ -21,7 +22,7 @@ mod views;
 use std::io::{BufReader, ErrorKind, Write};
 use std::process::ExitCode;
 
-use args::{By, Cli, Command, DeviceChange, Format, PlanChange, Switch};
+use args::{AutoChange, By, Cli, Command, DeviceChange, Format, PlanChange, SiteChange, Switch};
 use client::ask;
 use serde_json::Value;
 
@@ -118,10 +119,40 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Unblock { app } => (ask(&requests::unblock(&app))?, Views::message(output::unblocked)),
         Command::Rules => (simple("rules")?, Views::table(output::rules, csv::rules)),
-        Command::Limit { app, down, up, off } => {
+        Command::Limit { app: Some(app), down, up, off, .. } => {
             (ask(&requests::limit(&app, down, up, off))?, Views::message(output::limited))
         }
-        Command::Limits => (simple("limits")?, Views::table(output::limits, csv::limits)),
+        Command::Limit { app: None, down, up, off, .. } => {
+            // As for an app, a direction that is not named stays as it is.
+            let now = if off { Value::Null } else { simple("computer_limit")? };
+            let (down, up) = (down.or(now["download_bps"].as_u64()), up.or(now["upload_bps"].as_u64()));
+            (ask(&requests::computer_limit_set(down, up))?, Views::message(output::computer_limited))
+        }
+        Command::Limits => {
+            let mut answer = simple("limits")?;
+            answer["computer"] = simple("computer_limit")?;
+            (answer, Views::table(output::limits, csv::limits))
+        }
+        Command::Auto { change: None } => (simple("auto_rules")?, Views::table(output::auto_rules, csv::auto_rules)),
+        Command::Auto { change: Some(AutoChange::Add(add)) } => {
+            (ask(&requests::auto_rule_save(&requests::auto_rule(add)))?, Views::message(output::auto_rule_saved))
+        }
+        Command::Auto { change: Some(AutoChange::On { id }) } => (switch_rule(id, true)?, Views::message(output::auto_rule_saved)),
+        Command::Auto { change: Some(AutoChange::Off { id }) } => {
+            (switch_rule(id, false)?, Views::message(output::auto_rule_saved))
+        }
+        Command::Auto { change: Some(AutoChange::Rm { id }) } => {
+            (ask(&requests::auto_rule_delete(id))?, Views::message(output::auto_rule_removed))
+        }
+        Command::Countries { change } => {
+            (protect::countries(change)?, Views::table(output::countries, csv::countries))
+        }
+        Command::Ask { change } => (protect::ask(change)?, Views::table(output::ask, csv::ask)),
+        Command::VpnGuard { change } => (protect::vpn_guard(change)?, Views::table(output::vpn_guard, csv::vpn_guard)),
+        Command::Sites { change: Some(SiteChange::Check { name }) } => {
+            (ask(&requests::sites_check(&name))?, Views::message(output::site_checked))
+        }
+        Command::Sites { change } => (protect::sites(change)?, Views::table(output::sites, csv::sites)),
         Command::Lock { change } => {
             let (answer, show) = lock::run(change)?;
             (answer, Views::message(show))
@@ -145,6 +176,14 @@ fn run(cli: Cli) -> Result<(), String> {
         Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(e.to_string()),
         _ => Ok(()),
     }
+}
+
+fn switch_rule(id: i64, on: bool) -> Result<Value, String> {
+    let answer = ask(&requests::simple("auto_rules"))?;
+    let rule = answer["rules"].as_array().into_iter().flatten().find(|rule| rule["id"] == id);
+    let mut rule = rule.cloned().ok_or_else(|| format!("There is no automatic rule {id}. List them with: nettle auto"))?;
+    rule["enabled"] = on.into();
+    ask(&requests::auto_rule_save(&rule))
 }
 
 fn main() -> ExitCode {

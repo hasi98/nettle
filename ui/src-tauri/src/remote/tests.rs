@@ -11,7 +11,7 @@ use nettle_lock::{open, verify_command, Challenge, EphemeralPrivateKey, LOCKED};
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout, Instant};
 
-use super::answers::{answer, Greeter, Service};
+use super::answers::{after, answer, After, Greeter, Service};
 use super::net::{bind, PcLink, REMOTE_ALPN};
 use super::store::Device;
 use super::*;
@@ -109,6 +109,18 @@ impl Service for Fake {
     fn limits(&self) -> BoxFuture<'_, Result<SpeedLimitsResponse, String>> {
         self.reply(self.current())
     }
+    fn computer_limit(&self) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "download_bps": MIB, "upload_bps": null, "source": "manual", "available": true, "error": null }))
+    }
+    fn auto_rules(&self) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "rules": [{ "id": 3, "app_names": ["Steam"], "active": true }], "error": null }))
+    }
+    fn protection(&self, part: &'static str) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "part": part }))
+    }
+    fn check_site(&self, name: String) -> BoxFuture<'_, Result<Value, String>> {
+        self.reply(json!({ "name": name, "blocked": false }))
+    }
     fn change(&self, command: String, signed: Option<(String, String)>) -> BoxFuture<'_, Result<Value, String>> {
         let result = self.run(&command, signed);
         Box::pin(async { result })
@@ -136,13 +148,22 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 5] {
+fn changing_requests() -> [Value; 14] {
     [
         json!({ "cmd": "block", "app": CHROME, "directions": ["in", "out"], "seconds": null }),
         json!({ "cmd": "unblock", "app": CHROME }),
         json!({ "cmd": "limit", "app": CHROME, "down": MIB, "up": null, "off": false }),
         json!({ "cmd": "panic" }),
         json!({ "cmd": "signed", "command": "{\"cmd\":\"panic\"}", "nonce": "", "signature": "" }),
+        json!({ "cmd": "computer_limit_set", "down": MIB, "up": null }),
+        json!({ "cmd": "auto_rule_save", "rule": { "id": null, "name": "Night", "target": { "kind": "apps", "apps": [CHROME] } } }),
+        json!({ "cmd": "auto_rule_delete", "id": 3 }),
+        json!({ "cmd": "countries_set", "enabled": true, "codes": ["CN"], "except_apps": [] }),
+        json!({ "cmd": "ask_set", "mode": "ask" }),
+        json!({ "cmd": "ask_answer", "path": CHROME, "allow": true, "for": "always" }),
+        json!({ "cmd": "ask_forget", "path": CHROME }),
+        json!({ "cmd": "vpn_guard_set", "enabled": true, "adapter": "{a}", "programs": [], "allow_lan": true }),
+        json!({ "cmd": "sites_set", "enabled": true, "blocked": ["example.com"], "allowed": [], "lists": ["ads"], "block_encrypted_dns": false }),
     ]
 }
 
@@ -163,6 +184,13 @@ async fn answers_as_the_protocol_says() {
     for bad in [json!({}), json!({ "cmd": "format" }), json!({ "cmd": "signed" }), json!([1])] {
         assert!(ask(&fake, true, bad).await.unwrap_err().contains("Unknown request"));
     }
+    // Looking is allowed without control.
+    assert_eq!(ask(&fake, false, json!({ "cmd": "computer_limit" })).await.unwrap()["download_bps"], MIB);
+    assert_eq!(ask(&fake, false, json!({ "cmd": "auto_rules" })).await.unwrap()["rules"][0]["id"], 3);
+    for (cmd, part) in [("countries", "countries"), ("ask", "ask"), ("vpn_guard", "vpn-guard"), ("sites", "sites")] {
+        assert_eq!(ask(&fake, false, json!({ "cmd": cmd })).await.unwrap()["part"], part);
+    }
+    assert_eq!(ask(&fake, false, json!({ "cmd": "sites_check", "name": "example.com" })).await.unwrap()["name"], "example.com");
     *lock(&fake.stopped) = true;
     assert!(ask(&fake, true, json!({ "cmd": "apps" })).await.unwrap_err().contains("service is not running"));
 }
@@ -191,7 +219,8 @@ async fn view_only_changes_nothing() {
 #[tokio::test]
 async fn passes_changes_on_as_they_came() {
     let fake = Fake::default();
-    for request in &changing_requests()[..4] {
+    for request in changing_requests().iter().filter(|r| r["cmd"] != "signed") {
+        assert!(matches!(after(request.to_string().as_bytes()), After::Refresh));
         ask(&fake, true, request.clone()).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(lock(&fake.commands).last().unwrap()).unwrap(), *request);
     }
@@ -608,6 +637,12 @@ async fn manages_a_locked_pc_with_signed_commands() {
     assert!(status["mine"] == true && status["admin_account"].is_boolean());
     viewer.remote.request(&id, block).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&lock(&host.service.commands).pop().unwrap()).unwrap(), *block);
+    // The longest list of websites still fits, also as text inside a signed command.
+    let names = |start: usize| (start..start + 500).map(|n| format!("{n:063}.{0}.{0}.{1}.com", "a".repeat(63), "b".repeat(57))).collect::<Vec<_>>();
+    let sites = json!({ "cmd": "sites_set", "enabled": true, "blocked": names(0), "allowed": names(500), "lists": [], "block_encrypted_dns": false });
+    assert!(sites.to_string().len() > 250_000);
+    viewer.remote.request(&id, &sites).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&lock(&host.service.commands).pop().unwrap()).unwrap(), sites);
 
     assert!(viewer.remote.lock_passcode(&id, Some("short")).await.unwrap_err().message.contains("at least 6"));
     viewer.remote.lock_passcode(&id, Some("secret1")).await.unwrap();

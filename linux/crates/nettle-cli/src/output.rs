@@ -39,6 +39,33 @@ pub fn status(v: &Value) -> String {
     if blocked + limited > 0 {
         out.push_str(&format!("\nBlocked apps: {blocked}, limited apps: {limited}\n"));
     }
+    if v["computer_limit_down"].is_number() || v["computer_limit_up"].is_number() {
+        let (down, up) = (limit_speed(&v["computer_limit_down"]), limit_speed(&v["computer_limit_up"]));
+        out.push_str(&format!("\nLimit of the whole computer: down {down}, up {up}\n"));
+    }
+    let rules = number(&v["active_auto_rules"]);
+    if rules > 0 {
+        out.push_str(&format!("\nActive automatic rules: {rules}. See them with: nettle auto\n"));
+    }
+    let countries = number(&v["blocked_countries"]);
+    if countries > 0 {
+        out.push_str(&format!("\nBlocked countries: {countries}. See them with: nettle countries\n"));
+    }
+    if v["ask"] == true {
+        let waiting = match number(&v["waiting_programs"]) {
+            0 => String::new(),
+            n => format!(" {} for an answer. See: nettle ask", count(n, "program waits", "programs wait")),
+        };
+        out.push_str(&format!("\nNew programs are asked about.{waiting}\n"));
+    }
+    if v["vpn_guard"] == true {
+        let state = if v["vpn_guard_blocking"] == true { "the VPN is down, so the internet is blocked" } else { "on" };
+        out.push_str(&format!("\nVPN guard: {state}\n"));
+    }
+    if v["sites"] == true {
+        let today = number(&v["blocked_sites_today"]);
+        out.push_str(&format!("\nWebsites are blocked, {today} times today. See: nettle sites\n"));
+    }
     let unread = number(&v["unread_alerts"]);
     if unread > 0 {
         out.push_str(&format!("\nUnread alerts: {unread}. See them with: nettle alerts --unread\n"));
@@ -634,7 +661,13 @@ pub fn blocked(v: &Value) -> String {
 }
 
 pub fn unblocked(v: &Value) -> String {
-    format!("Unblocked {} ({})\n", text(&v["app"]), text(&v["exe_path"]))
+    let mut out = format!("Unblocked {} ({})\n", text(&v["app"]), text(&v["exe_path"]));
+    let rule = &v["still_blocked_by"];
+    if rule.is_object() {
+        let id = text(&rule["id"]);
+        out.push_str(&format!("Automatic rule {id} still blocks it. Turn that off with: nettle auto off {id}\n"));
+    }
+    out
 }
 
 pub fn rules(v: &Value) -> String {
@@ -664,6 +697,127 @@ pub fn limited(v: &Value) -> String {
     format!("Limited {app} ({path}): down {}, up {}\n", limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]))
 }
 
+pub fn computer_limited(v: &Value) -> String {
+    let mut out = if v["download_bps"].is_null() && v["upload_bps"].is_null() {
+        "Removed the speed limit of the whole computer\n".to_string()
+    } else {
+        let (down, up) = (limit_speed(&v["download_bps"]), limit_speed(&v["upload_bps"]));
+        format!("Limited the whole computer: down {down}, up {up}\n")
+    };
+    if v["source"] == "auto" {
+        let (down, up) = (limit_speed(&v["active_download_bps"]), limit_speed(&v["active_upload_bps"]));
+        out.push_str(&format!("An automatic rule is active too. Together: down {down}, up {up}\n"));
+    }
+    out.push_str(&warning(&v["error"]));
+    out
+}
+
+fn warning(error: &Value) -> String {
+    if error.is_string() { format!("\nWarning: {}\n", text(error)) } else { String::new() }
+}
+
+const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// Such as `Mon-Fri` or `Mon, Wed, Sat-Sun`.
+fn day_names(days: &Value) -> String {
+    let on = |day: usize| rows(days).iter().any(|d| d.as_u64() == Some(day as u64 + 1));
+    if (0..7).all(on) {
+        return "Every day".into();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut day = 0;
+    while day < 7 {
+        let end = (day..7).take_while(|d| on(*d)).last();
+        match end {
+            Some(end) if end > day => parts.push(format!("{}-{}", DAYS[day], DAYS[end])),
+            Some(_) => parts.push(DAYS[day].into()),
+            None => {}
+        }
+        day = end.unwrap_or(day) + 1;
+    }
+    parts.join(", ")
+}
+
+/// What a rule does, to what, and when.
+pub fn auto_rule_parts(rule: &Value) -> [String; 3] {
+    let then = &rule["then"];
+    let does = if then["kind"] == "block" {
+        "block".into()
+    } else {
+        let part = |name: &str, bps: &Value| (!bps.is_null()).then(|| format!("{name} {}", speed(bps)));
+        [part("down", &then["down"]), part("up", &then["up"])].into_iter().flatten().collect::<Vec<_>>().join(", ")
+    };
+    let target = if rule["target"]["kind"] == "computer" {
+        "whole computer".into()
+    } else if rule["target"]["kind"] == "websites" {
+        rows(&rule["target"]["sites"]).iter().map(text).collect::<Vec<_>>().join(", ")
+    } else {
+        rows(&rule["app_names"]).iter().map(text).collect::<Vec<_>>().join(", ")
+    };
+    let when = &rule["when"];
+    let when = if when["kind"] == "allowance" {
+        format!("after {} per {}", size(&when["bytes"]), text(&when["period"]))
+    } else if when["from"] == when["to"] {
+        day_names(&when["days"])
+    } else {
+        format!("{} {}-{}", day_names(&when["days"]), text(&when["from"]), text(&when["to"]))
+    };
+    [does, target, when]
+}
+
+fn auto_rule_state(rule: &Value) -> Cell {
+    let until = |start: &str| match rule["next_change"].is_i64() {
+        true => format!("{start} {}", date_time(&rule["next_change"])),
+        false => String::new(),
+    };
+    if rule["enabled"] == false {
+        Cell::from("off").color(Color::Dim)
+    } else if rule["error"].is_string() {
+        Cell::from("error").color(Color::Red)
+    } else if rule["active"] == true {
+        Cell::from(format!("active {}", until("until")).trim_end()).color(Color::Yellow)
+    } else if rule["used_bytes"].is_number() {
+        Cell::from(format!("{} used", size(&rule["used_bytes"])))
+    } else {
+        Cell::from(until("starts"))
+    }
+}
+
+pub fn auto_rules(v: &Value) -> String {
+    let list = rows(&v["rules"]);
+    let cells: Vec<_> = list
+        .iter()
+        .map(|rule| {
+            let [does, target, when] = auto_rule_parts(rule).map(Cell::from);
+            vec![text(&rule["id"]).into(), does, target, when, auto_rule_state(rule), text_or(&rule["name"], "").into()]
+        })
+        .collect();
+    let mut out = if cells.is_empty() {
+        "There are no automatic rules. See: nettle auto add --help\n".into()
+    } else {
+        table(&[">ID", "RULE", "~FOR", "WHEN", "NOW", "~NAME"], &cells)
+    };
+    for rule in list.iter().filter(|rule| rule["error"].is_string()) {
+        out.push_str(&format!("\nRule {}: {}\n", text(&rule["id"]), text(&rule["error"])));
+    }
+    out.push_str(&warning(&v["error"]));
+    out
+}
+
+pub fn auto_rule_saved(rule: &Value) -> String {
+    let [does, target, when] = auto_rule_parts(rule);
+    let state = match (rule["enabled"] == false, rule["active"] == true) {
+        (true, _) => "off",
+        (_, true) => "active now",
+        _ => "on",
+    };
+    format!("Rule {} is {state}: {does}, {target}, {when}\n{}", text(&rule["id"]), warning(&rule["error"]))
+}
+
+pub fn auto_rule_removed(_: &Value) -> String {
+    "Removed the rule\n".into()
+}
+
 pub fn limits(v: &Value) -> String {
     let list: Vec<_> = rows(&v["limits"])
         .iter()
@@ -678,14 +832,203 @@ pub fn limits(v: &Value) -> String {
     } else {
         table(&[">DOWN", ">UP", "~APP", "^PATH"], &list)
     };
-    if v["error"].is_string() {
-        out.push_str(&format!("\nWarning: {}\n", text(&v["error"])));
+    let computer = &v["computer"];
+    if computer["source"].is_string() {
+        let (down, up) = (limit_speed(&computer["active_download_bps"]), limit_speed(&computer["active_upload_bps"]));
+        out.push_str(&format!("\nWhole computer: down {down}, up {up}\n"));
     }
+    out.push_str(&warning(&v["error"]));
+    out.push_str(&warning(&computer["error"]));
     out
 }
 
+pub fn countries(v: &Value) -> String {
+    let codes = rows(&v["codes"]).iter().map(text).collect::<Vec<_>>().join(", ");
+    let mut out = match (v["enabled"] == true, codes.is_empty()) {
+        (true, _) => format!("Blocked countries: {codes}\n"),
+        (_, true) => "No country is blocked. Block one with, for example: nettle countries block CN\n".into(),
+        _ => format!("No country is blocked now. On the list: {codes}\nBlock them with: nettle countries on\n"),
+    };
+    if v["enabled"] == true && v["data_date"].is_i64() {
+        let ranges = count(number(&v["ranges"]), "range", "ranges");
+        out.push_str(&format!("{ranges} of addresses, from country data of {}\n", date(&v["data_date"])));
+    }
+    for app in rows(&v["except_apps"]) {
+        out.push_str(&format!("Not for {}\n", text(app)));
+    }
+    let list: Vec<Vec<Cell>> = rows(&v["blocked_today"])
+        .iter()
+        .map(|b| [text(&b["code"]), number(&b["count"]).to_string(), text(&b["last_app"]), clock(&b["last_time"])].map(Cell::from).into())
+        .collect();
+    if !list.is_empty() {
+        out.push_str(&format!("\n{}", table(&["BLOCKED TODAY", ">TRIES", "~LAST APP", "LAST TIME"], &list)));
+    }
+    out + &warning(&v["error"])
+}
+
+pub fn ask(v: &Value) -> String {
+    let mut out = if v["mode"] == "ask" {
+        "New programs cannot use the internet until you allow them.\n".to_string()
+    } else {
+        "New programs can use the internet without a question. Change that with: nettle ask on\n".into()
+    };
+    let waiting: Vec<Vec<Cell>> = rows(&v["waiting"])
+        .iter()
+        .map(|q| {
+            let host = text(if q["host"].is_string() { &q["host"] } else { &q["remote_ip"] });
+            let host = if host.contains(':') { format!("[{host}]") } else { host };
+            let end = if q["port"].is_u64() { format!(":{}", number(&q["port"])) } else { format!(" ({})", text(&q["protocol"])) };
+            vec![
+                clock(&q["last"]).into(), text(&q["name"]).into(), Cell::with_end(host, &end),
+                text(&q["country"]).into(), number(&q["tries"]).to_string().into(), text(&q["path"]).into(),
+            ]
+        })
+        .collect();
+    if !waiting.is_empty() {
+        let headers = ["LAST TRY", "~WAITING", "^WANTS TO REACH", "CC", ">TRIES", "^PATH"];
+        out.push_str(&format!("\n{}", table(&headers, &waiting)));
+        out.push_str("\nAnswer with: nettle ask allow APP, or nettle ask block APP\n");
+    }
+    let (before, answers): (Vec<&Value>, Vec<&Value>) = rows(&v["answers"]).iter().partition(|a| a["known_before"] == true);
+    let list: Vec<Vec<Cell>> = answers
+        .iter()
+        .map(|a| {
+            let answer = if a["allow"] == true { Cell::from("allowed") } else { Cell::from("blocked").color(Color::Yellow) };
+            let until = if a["until_restart"] == true { "restart" } else { "changed" };
+            vec![text(&a["name"]).into(), answer, until.into(), text(&a["path"]).into()]
+        })
+        .collect();
+    if !list.is_empty() {
+        out.push_str(&format!("\n{}", table(&["~APP", "ANSWER", "UNTIL", "^PATH"], &list)));
+    }
+    if !before.is_empty() {
+        let programs = count(before.len() as u64, "program is", "programs are");
+        out.push_str(&format!("\n{programs} allowed because Nettle knew them before.\n"));
+    }
+    out + &warning(&v["error"])
+}
+
+pub fn vpn_guard(v: &Value) -> String {
+    let adapter = text(&v["adapter_name"]);
+    let mut out = match (v["enabled"] == true, v["adapter_up"] == true) {
+        (true, true) => format!("Protected: the internet works only through {adapter}.\n"),
+        (true, false) => format!("The VPN ({adapter}) is down, so the internet is blocked.\n"),
+        _ => "The VPN guard is off. The internet works on every interface.\n".into(),
+    };
+    if v["enabled"] == true {
+        for program in rows(&v["programs"]) {
+            out.push_str(&format!("Program of the VPN, free on every interface: {}\n", text(program)));
+        }
+        let lan = if v["allow_lan"] == true { "works" } else { "is blocked too" };
+        out.push_str(&format!("The local network {lan}.\n"));
+    }
+    let list: Vec<Vec<Cell>> = rows(&v["adapters"])
+        .iter()
+        .map(|a| {
+            let state = if a["up"] == true { "up" } else { "down" };
+            let kind = if a["likely_vpn"] == true { "VPN" } else { "" };
+            [text(&a["name"]), state.into(), kind.into(), text_or(&a["program"], "")].map(Cell::from).into()
+        })
+        .collect();
+    if !list.is_empty() {
+        out.push_str(&format!("\n{}", table(&["INTERFACE", "STATE", "LIKELY", "^PROGRAM"], &list)));
+    }
+    out + &warning(&v["error"])
+}
+
+/// Why a website is blocked.
+fn site_reason(v: &Value) -> String {
+    match v["reason"].as_str() {
+        Some("list") => format!("block list {}", text(&v["entry"])),
+        Some("user") => format!("your list, {}", text(&v["entry"])),
+        Some("schedule") => format!("automatic rule, {}", text(&v["entry"])),
+        Some("encrypted_dns") => "encrypted DNS".into(),
+        _ => "-".into(),
+    }
+}
+
+pub fn sites(v: &Value) -> String {
+    let names = |field: &str| rows(&v[field]).iter().map(text).collect::<Vec<_>>().join(", ");
+    let is_on = v["enabled"] == true;
+    let mut out = if is_on {
+        format!("Websites are blocked. Today: {}\n", count(number(&v["blocked_today"]), "time", "times"))
+    } else {
+        "Blocking of websites is off. Start with, for example: nettle sites block youtube.com\n".into()
+    };
+    for (title, field) in [("Blocked", "blocked"), ("Allowed", "allowed"), ("Blocked by automatic rules now", "scheduled")] {
+        let names = names(field);
+        if !names.is_empty() {
+            out.push_str(&format!("{title}: {names}\n"));
+        }
+    }
+    if v["block_encrypted_dns"] == true {
+        out.push_str("Browsers are kept from switching to encrypted DNS by themselves.\n");
+    }
+    let lists: Vec<Vec<Cell>> = rows(&v["lists"])
+        .iter()
+        .map(|list| {
+            let state = match list["state"].as_str() {
+                Some("off") if list["on"] == true => Cell::from("on, but blocking is off").color(Color::Dim),
+                Some("off") => Cell::from("off").color(Color::Dim),
+                Some("failed") => Cell::from("failed").color(Color::Red),
+                _ => Cell::from(text(&list["state"])),
+            };
+            let names = if number(&list["domains"]) > 0 { number(&list["domains"]).to_string() } else { "-".into() };
+            let updated = if list["updated"].is_i64() { date(&list["updated"]) } else { "-".into() };
+            vec![text(&list["id"]).into(), state, names.into(), updated.into(), text(&list["name"]).into(), text(&list["author"]).into()]
+        })
+        .collect();
+    if !lists.is_empty() {
+        out.push_str(&format!("\n{}", table(&["BLOCK LIST", "STATE", ">WEBSITES", "UPDATED", "~NAME", "BY"], &lists)));
+    }
+    let recent: Vec<Vec<Cell>> = rows(&v["recent"])
+        .iter()
+        .take(20)
+        .map(|r| [date_time(&r["last"]), number(&r["count"]).to_string(), text(&r["name"]), site_reason(r)].map(Cell::from).into())
+        .collect();
+    if !recent.is_empty() {
+        out.push_str(&format!("\n{}", table(&["LAST TRY", ">TRIES", "^BLOCKED", "~BECAUSE OF"], &recent)));
+    }
+    for list in rows(&v["lists"]).iter().filter(|list| list["error"].is_string()) {
+        let why = text(&list["error"]);
+        out.push_str(&format!("\nBlock list {} could not be updated: {}.\n", text(&list["id"]), why.trim_end_matches('.')));
+    }
+    if v["note"].is_string() {
+        out.push_str(&format!("\nNote: {}\n", text(&v["note"])));
+    }
+    out + &warning(&v["error"])
+}
+
+pub fn site_checked(v: &Value) -> String {
+    let name = text(&v["name"]);
+    match (v["blocked"] == true, v["reason"].is_string()) {
+        (true, _) => format!("{name} is blocked: {}\n", site_reason(v)),
+        (false, true) => format!("{name} is allowed: {}\n", site_reason(v)),
+        (false, false) => format!("{name} is not blocked\n"),
+    }
+}
+
 pub fn panic(v: &Value) -> String {
-    format!("Removed {} blocks and {} speed limits. Nothing is restricted now.\n", number(&v["blocks"]), number(&v["limits"]))
+    let mut out = format!("Removed {} blocks and {} speed limits. ", number(&v["blocks"]), number(&v["limits"]));
+    if v["computer_limit"] == true {
+        out.push_str("Removed the limit of the whole computer. ");
+    }
+    let rules = number(&v["auto_rules"]);
+    if rules > 0 {
+        out.push_str(&format!("Turned off {}. ", count(rules, "automatic rule", "automatic rules")));
+    }
+    let on = |field: &str, name: &'static str| (v[field] == true).then_some(name);
+    let off: Vec<&str> = [
+        on("countries", "blocked countries"), on("ask", "asking"), on("vpn_guard", "the VPN guard"), on("sites", "blocked websites"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !off.is_empty() {
+        out.push_str(&format!("Turned off {}. ", off.join(", ")));
+    }
+    out.push_str("Nothing is restricted now.\n");
+    out
 }
 
 #[cfg(test)]
@@ -719,6 +1062,14 @@ mod tests {
             lock_for(&json!({ "locked": true, "owner": { "name": bad } }), false),
             lock_for(&json!({ "locked": true, "error": bad }), false),
             admins_warning(&[bad.into()]).unwrap(),
+            countries(&json!({ "enabled": true, "codes": [bad], "except_apps": [bad], "error": bad,
+                "blocked_today": [{ "code": bad, "last_app": bad }] })),
+            ask(&json!({ "waiting": [{ "name": bad, "host": bad, "path": bad, "protocol": bad }],
+                "answers": [{ "name": bad, "path": bad }] })),
+            vpn_guard(&json!({ "enabled": true, "adapter_name": bad, "programs": [bad], "adapters": [{ "name": bad, "program": bad }] })),
+            sites(&json!({ "enabled": true, "blocked": [bad], "note": bad, "error": bad, "recent": [{ "name": bad, "entry": bad, "reason": "list" }],
+                "lists": [{ "id": bad, "name": bad, "author": bad, "state": bad, "error": bad }] })),
+            site_checked(&json!({ "name": bad, "blocked": true, "reason": "user", "entry": bad })),
         ] {
             assert!(!out.contains('\u{1b}'), "{out}");
         }
@@ -809,6 +1160,59 @@ mod tests {
         assert!(lock_for(&v, false).starts_with("The lock is open until"));
         assert_eq!(admins_warning(&[]), None);
         assert!(admins_warning(&["anna".into(), "ben".into()]).unwrap().ends_with(": anna, ben"));
+    }
+
+    #[test]
+    fn automatic_rules_are_told_in_words() {
+        let days = |days: &[u8]| day_names(&json!(days));
+        assert_eq!((days(&[1, 2, 3, 4, 5]).as_str(), days(&[1, 3, 6, 7]).as_str()), ("Mon-Fri", "Mon, Wed, Sat-Sun"));
+        assert_eq!(days(&[7, 6, 5, 4, 3, 2, 1]), "Every day");
+        let rule = json!({
+            "id": 2, "name": "Night\u{1b}", "enabled": true, "active": false, "app_names": ["steam", "discord"],
+            "target": { "kind": "apps", "apps": [] }, "then": { "kind": "limit", "down": 500_000, "up": null },
+            "when": { "kind": "allowance", "bytes": 5_000_000_000u64, "period": "month", "reset_day": 1 },
+            "used_bytes": 3_100_000_000u64, "next_change": null, "error": null,
+        });
+        let out = auto_rules(&json!({ "rules": [rule], "error": "Damaged" }));
+        for part in ["steam, discord", "after 5.00 GB per month", "3.10 GB used", "Night", "Warning: Damaged"] {
+            assert!(out.contains(part), "{part} in {out}");
+        }
+        assert!(!out.contains('\u{1b}'));
+        let sites = json!({
+            "id": 3, "enabled": true, "active": true, "app_names": [], "then": { "kind": "block" },
+            "target": { "kind": "websites", "sites": ["a.com", "b.com"] },
+            "when": { "kind": "schedule", "days": [1], "from": "09:00", "to": "17:00" },
+        });
+        assert_eq!(auto_rule_parts(&sites), ["block", "a.com, b.com", "Mon 09:00-17:00"]);
+        let limited = computer_limited(&json!({ "download_bps": 1_000_000, "source": "manual" }));
+        assert_eq!(limited, "Limited the whole computer: down 1.00 MB/s, up no limit\n");
+        assert!(panic(&json!({ "blocks": 0, "limits": 0, "auto_rules": 1 })).contains("Turned off 1 automatic rule. "));
+    }
+
+    #[test]
+    fn protection_says_what_is_blocked() {
+        let guard = |on: bool, up: bool| vpn_guard(&json!({ "enabled": on, "adapter_name": "wg0", "adapter_up": up }));
+        assert!(guard(true, true).starts_with("Protected") && guard(false, true).contains("off"));
+        assert!(guard(true, false).contains("(wg0) is down, so the internet is blocked"));
+        let blocked = json!({ "name": "ads.a.com", "count": 14, "reason": "list", "entry": "ads", "last": 1_766_600_000 });
+        let out = sites(&json!({ "enabled": true, "blocked": ["a.com"], "blocked_today": 14, "recent": [blocked] }));
+        assert!(out.contains("Today: 14 times\nBlocked: a.com\n") && out.contains("block list ads"), "{out}");
+        let failed = |why: &str| sites(&json!({ "enabled": true, "lists": [{ "id": "ads", "on": true, "state": "failed", "error": why }] }));
+        for why in ["no answer", "no answer."] {
+            assert!(failed(why).ends_with("\nBlock list ads could not be updated: no answer.\n"), "{}", failed(why));
+        }
+        let check = |blocked: bool, reason: Value| site_checked(&json!({ "name": "a.com", "blocked": blocked, "reason": reason, "entry": "a.com" }));
+        assert_eq!(check(true, json!("schedule")), "a.com is blocked: automatic rule, a.com\n");
+        assert_eq!(check(false, json!("user")), "a.com is allowed: your list, a.com\n");
+        assert_eq!(check(false, Value::Null), "a.com is not blocked\n");
+        let list = json!({ "enabled": false, "codes": ["CN", "RU"], "error": null });
+        assert!(countries(&list).contains("On the list: CN, RU"));
+        let out = ask(&json!({
+            "mode": "ask", "answers": [{ "name": "a", "path": "/a", "allow": true, "known_before": true }],
+            "waiting": [{ "name": "curl", "path": "/usr/bin/curl", "remote_ip": "2001:db8::1", "host": null, "port": 443,
+                          "country": "DE", "tries": 3, "last": 1 }],
+        }));
+        assert!(out.contains("[2001:db8::1]:443") && out.contains("1 program is allowed"), "{out}");
     }
 
     #[test]

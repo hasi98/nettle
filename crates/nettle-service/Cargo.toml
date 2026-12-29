@@ -9,6 +9,9 @@ axum = { version = "0.8", features = ["ws"] }
 ctrlc = "3.5"
 nettle-core = { path = "../nettle-core" }
 nettle-lock = { path = "../nettle-lock" }
+nettle-priority = { path = "../nettle-priority" }
+nettle-rules = { path = "../nettle-rules" }
+nettle-sites = { path = "../nettle-sites" }
 rand = "0.8"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
@@ -19,16 +22,27 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows = { version = "0.57", features = [
+    "Networking_Connectivity",
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
     "Win32_Networking_NetworkListManager",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_SystemInformation",
+    "Win32_System_WinRT",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

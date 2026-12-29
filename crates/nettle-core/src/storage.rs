@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::System::Time::{
+    GetTimeZoneInformation, TzSpecificLocalTimeToSystemTime, TIME_ZONE_INFORMATION,
+};
 
 use crate::config::{RetentionConfig, StorageConfig};
 use crate::ports::lookup_port;
@@ -219,9 +222,10 @@ pub fn normalize_ip(ip: IpAddr) -> String {
 }
 
 pub fn is_local_or_lan_ip(ip_str: &str) -> bool {
-    let Ok(ip) = ip_str.trim().parse::<IpAddr>() else {
-        return false;
-    };
+    ip_str.trim().parse().is_ok_and(is_local_ip)
+}
+
+pub fn is_local_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             v4.is_private()
@@ -794,6 +798,30 @@ pub fn local_tz_offset_secs() -> i64 {
         _ => tzi.Bias,
     };
     -(bias_minutes as i64) * 60
+}
+
+/// Unix time of a time on the wall clock (seconds since 1970 in local time), with the summer time
+/// rules of that day instead of today's.
+pub fn local_to_utc(local: i64) -> i64 {
+    let (year, month, day) = civil_from_days(local.div_euclid(86400));
+    let secs = local.rem_euclid(86400);
+    let convert = || {
+        let wall = SYSTEMTIME {
+            wYear: u16::try_from(year).ok()?,
+            wMonth: month as u16,
+            wDay: day as u16,
+            wHour: (secs / 3600) as u16,
+            wMinute: (secs / 60 % 60) as u16,
+            wSecond: (secs % 60) as u16,
+            ..Default::default()
+        };
+        let mut utc = SYSTEMTIME::default();
+        unsafe { TzSpecificLocalTimeToSystemTime(None, &wall, &mut utc) }.ok()?;
+        let days = days_from_civil(utc.wYear.into(), utc.wMonth.into(), utc.wDay.into());
+        let secs = i64::from(utc.wHour) * 3600 + i64::from(utc.wMinute) * 60 + i64::from(utc.wSecond);
+        Some(days * 86400 + secs)
+    };
+    convert().unwrap_or_else(|| local - local_tz_offset_secs())
 }
 
 /// Returns the UTC unix timestamp corresponding to local midnight for `utc_ts`.
@@ -2356,6 +2384,61 @@ impl Database {
         Ok((lan_down, lan_up))
     }
 
+    /// Download plus upload since `from_ts` (a local midnight) without local network traffic, of
+    /// these apps or of all. Uses hours instead of days, because the days of the table move when
+    /// summer time starts or ends.
+    pub fn read_internet_bytes(
+        &self,
+        app_ids: Option<&[i64]>,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> Result<u64, StorageError> {
+        let apps = match app_ids {
+            None => String::new(),
+            Some(ids) => {
+                let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+                format!(" AND app_id IN ({})", ids.join(","))
+            }
+        };
+        let last_hour: Option<i64> = self.conn.query_row(
+            "SELECT MAX(hour_ts) FROM usage_1h WHERE hour_ts < ?1",
+            params![to_ts],
+            |r| r.get(0),
+        )?;
+        let first_hour = from_ts.saturating_add(3599).div_euclid(3600) * 3600;
+        // Whole hours, and the minutes before and after them.
+        let hours_end = last_hour.map_or(first_hour, |h| (h + 3600).max(first_hour));
+        let total: i64 = self.conn.query_row(
+            &format!(
+                "SELECT (SELECT COALESCE(SUM(bytes_down + bytes_up), 0) FROM usage_1h
+                         WHERE hour_ts >= ?2 AND hour_ts < ?3{apps})
+                      + (SELECT COALESCE(SUM(bytes_down + bytes_up), 0) FROM usage_1m
+                         WHERE minute_ts >= ?1 AND minute_ts < ?2{apps})
+                      + (SELECT COALESCE(SUM(bytes_down + bytes_up), 0) FROM usage_1m
+                         WHERE minute_ts >= ?3 AND minute_ts <= ?4{apps})"
+            ),
+            params![from_ts, first_hour, hours_end, to_ts],
+            |r| r.get(0),
+        )?;
+        // The first day may have been saved with another time zone.
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT remote_addr, SUM(bytes_down + bytes_up) FROM connections
+             WHERE day_ts > ?1 - 43200 AND last_seen >= ?1 AND first_seen <= ?2{apps}
+             GROUP BY remote_addr"
+        ))?;
+        let rows = stmt.query_map(params![from_ts, to_ts], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut local = 0i64;
+        for row in rows {
+            let (address, bytes) = row?;
+            if is_local_or_lan_ip(&address) {
+                local = local.saturating_add(bytes);
+            }
+        }
+        Ok(total.saturating_sub(local).max(0) as u64)
+    }
+
     pub fn is_app_muted(&self, app_id: i64) -> Result<bool, StorageError> {
         let muted: Option<i64> = self
             .conn
@@ -3396,6 +3479,66 @@ mod tests {
             .usage_1m
             .insert((exe_path.to_string(), minute_ts), (down, up));
         batch
+    }
+
+    #[test]
+    fn internet_bytes_of_a_period() {
+        let mut db = Database::open_in_memory().unwrap();
+        // Midnight in India: not on a whole UTC hour.
+        let tz = 19_800;
+        let start = local_midnight_utc(1_700_000_000, tz);
+        let mut add = |app: &str, ts: i64, lan: u64| {
+            let mut batch = make_batch(app, app, ts, 1000, 100);
+            for (address, bytes) in [("192.168.1.5", lan), ("93.184.216.34", 1100 - lan)] {
+                batch.connections.insert(
+                    ConnectionKey {
+                        exe_path: app.into(),
+                        day_ts: local_midnight_utc(ts, tz),
+                        direction: "in",
+                        proto: "tcp",
+                        remote_addr: address.into(),
+                        remote_port: 443,
+                    },
+                    ConnectionTotals {
+                        first_seen: ts,
+                        last_seen: ts,
+                        bytes_down: bytes,
+                        ..Default::default()
+                    },
+                );
+            }
+            db.flush_batch(&batch, 500).unwrap();
+        };
+        add("a", start - 60, 100);
+        add("a", start, 100);
+        add("a", start + 5 * 3600, 0);
+        add("b", start + 26 * 3600, 1100);
+        add("b", start + 27 * 3600, 0);
+        let id = |db: &Database, app: &str| db.find_app_by_exe_path(app).unwrap().unwrap().id;
+        let read = |db: &Database, apps: Option<&[i64]>| {
+            db.read_internet_bytes(apps, start, start + 28 * 3600).unwrap()
+        };
+        // Before and after the hours are rolled up, also with other days after a time change.
+        for tz in [None, Some(tz), Some(tz + 3600)] {
+            if let Some(tz) = tz {
+                db.run_maintenance(start + 27 * 3600 + 60, tz, &RetentionConfig::default()).unwrap();
+            }
+            assert_eq!(read(&db, None), 1000 + 1100 + 1100, "{tz:?}");
+            assert_eq!(read(&db, Some(&[id(&db, "a")])), 2100);
+            assert_eq!(read(&db, Some(&[id(&db, "a"), id(&db, "b")])), 3200);
+            assert_eq!(read(&db, Some(&[])), 0);
+        }
+    }
+
+    #[test]
+    fn wall_clock_times_convert_back() {
+        let now = 1_700_000_000;
+        // Whatever the time zone of this PC is: the same second within one day of it.
+        let utc = local_to_utc(now);
+        assert!((utc - now).abs() <= 86_400 && (utc - now) % 900 == 0);
+        assert_eq!(local_to_utc(now + 60) - utc, 60);
+        local_to_utc(i64::MAX / 2);
+        local_to_utc(-1);
     }
 
     #[test]

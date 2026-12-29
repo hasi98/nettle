@@ -32,11 +32,27 @@
 | 📈 **See your traffic** | A live graph for each app, a world map, and the history by app, host and country |
 | 🚫 **Block apps** | Incoming, outgoing or both, for good or for a limited time |
 | 🐢 **Limit speed** | Separate download and upload limits for each app |
+| 🛡️ **Decide who may connect** | Ask about new programs, block countries, or use the internet only through your VPN |
+| 🧹 **Block websites, ads and trackers** | In all programs, with your own list, block lists, or on a schedule |
 | 🔎 **Understand connections** | "Amazon server" and "Web (encrypted)" next to the bare address and port |
 | 🖥️ **Control other computers** | Your servers and PCs in one window, on Windows and Linux |
 | 🔒 **Lock it** | Others can look, but not change blocks, limits and settings |
 | 📡 **Find devices** | What is on your local network, and who made it |
 | 🔔 **Get alerts** | New apps, unusual peaks, new devices, and your data plan |
+
+### Modes and speed priorities in Windows 1.6
+
+Use the menu next to the Nettle logo or the system tray to switch modes. Choose **Normal** to return to your usual settings. You can edit each mode under **Protection → Modes**.
+
+| Mode | What you can do |
+| --- | --- |
+| **Gaming** | Review detected games the first time you switch to Gaming, or add games yourself. You can start Gaming automatically when a selected game opens. Discord and TeamSpeak can also get High priority without starting Gaming on their own. |
+| **Work** | Pick workdays and hours, block distracting apps and websites, and quiet notifications. Nettle still shows questions that need an answer. |
+| **Hotspot** | Block data-heavy apps while tethering. Nettle waits until the mode ends to download block lists and check for updates. |
+
+For bandwidth priorities, first enter your plan’s download and upload speeds under **Protection → Speed priorities**. Put games and calls in **High** and background downloads in **Low**. Low-priority apps share the bandwidth left over when other apps are busy. Apps you leave unassigned start at **Normal** priority.
+
+Gaming priorities use a packet driver. Compatibility with individual anti-cheat systems is unverified.
 
 ### Your computers in one window
 
@@ -118,8 +134,11 @@ It also shows traffic by service, container and user.
 | --- | :---: | :---: |
 | Desktop app: traffic, map, history, connections | ✅ | ✅ |
 | Block apps and limit speed | ✅ | ✅ |
+| Ask about new programs, block countries, VPN guard | ✅ | ✅ |
+| Block websites, ads and trackers | ✅ | ✅ |
 | Alerts, data plan and devices | ✅ | ✅ |
 | Remote and lock | ✅ | ✅ |
+| Modes and speed priorities | 1.6 | – |
 | Firewall presets and Windows Firewall check | ✅ | – |
 | Terminal command, also for servers | – | ✅ |
 | Traffic by service, container and user | – | ✅ |
@@ -129,7 +148,14 @@ It also shows traffic by service, container and user.
 
 Your history stays in a database on your own computer. There is no Nettle account, and no Nettle server between your computers.
 
-Nettle contacts others only to look up the name of an address, to download the country lists each month, and to check for a new version. You can turn off each of these in **Settings**. [Everything Nettle for Windows sends and changes](Docs/how-it-works.md)
+Nettle contacts others only to look up the name of an address, to download the country lists each month, and to check for a new version. You can turn off each of these in **Settings**. Lists that block ads and malware are downloaded only if you turn them on. [Everything Nettle for Windows sends and changes](Docs/how-it-works.md)
+
+## Code signing policy
+
+The downloads are not signed yet. We are applying for free code signing for the Windows installer: *Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).*
+
+- **Committers, reviewers and approvers:** [hasi98](https://github.com/hasi98)
+- **Privacy:** [Privacy policy](PRIVACY.md)
 
 ## Questions
 
@@ -148,6 +174,8 @@ Choose **Clear all rules** on the **Firewall** page. If the app does not open, r
 & "C:\Program Files\Nettle\nettle-service.exe" panic
 ```
 
+This removes all blocks and speed limits and turns automatic rules and everything in **Protection** off, also if the service does not work.
+
 On Linux, run `sudo nettle panic`. More help is in [Troubleshooting](Docs/troubleshooting.md).
 </details>
 
@@ -155,6 +183,12 @@ On Linux, run `sudo nettle panic`. More help is in [Troubleshooting](Docs/troubl
 <summary><strong>Can a program get around a block or a limit?</strong></summary>
 
 A block applies to one program file, so another program, or a copy in another place, is not covered. Speed limits manage bandwidth and do not promise that every packet is slowed down. Nettle does not replace an antivirus.
+</details>
+
+<details>
+<summary><strong>Does it block all ads?</strong></summary>
+
+No. It blocks most ads and trackers in all programs, not only in the browser. Ads that come from the same address as the content stay, such as those on YouTube, on Facebook and in search results. An empty space can stay where an ad was. A browser extension such as uBlock Origin removes more, and both work well together. [More about this](Docs/protection.md#websites)
 </details>
 
 <details>
@@ -171,7 +205,7 @@ No. Nettle uses parts of Windows and Linux that macOS does not have.
 
 ## Guides
 
-[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/master/linux/README.md)
+[Remote](Docs/remote.md) · [Lock](Docs/lock.md) · [Speed limits](Docs/speed-limits.md) · [Protection](Docs/protection.md) · [Troubleshooting](Docs/troubleshooting.md) · [How Nettle for Windows works](Docs/how-it-works.md) · [Remote protocol](Docs/remote-protocol.md) · [Linux](https://github.com/hasi98/nettle/blob/master/linux/README.md)
 
 ## Help and contribute
 

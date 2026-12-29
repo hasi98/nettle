@@ -35,7 +35,9 @@ pub fn collect(status: &Answer) -> Value {
             for field in [
                 "version", "uptime_secs", "today_bytes_down", "today_bytes_up", "blocked_apps", "limited_apps",
                 "uncounted_packets", "unread_alerts", "database_bytes", "geoip_date", "reverse_dns",
-                "include_loopback", "geoip_auto_download",
+                "include_loopback", "geoip_auto_download", "computer_limit_down", "computer_limit_up",
+                "active_auto_rules", "blocked_countries", "ask", "waiting_programs", "vpn_guard", "vpn_guard_blocking",
+                "sites", "blocked_sites_today",
             ] {
                 report[field] = status[field].clone();
             }
@@ -72,6 +74,14 @@ pub fn show(v: &Value) -> String {
     line("Packets not counted", number(&v["uncounted_packets"]).to_string());
     line("Blocked apps", number(&v["blocked_apps"]).to_string());
     line("Limited apps", number(&v["limited_apps"]).to_string());
+    let limited = v["computer_limit_down"].is_number() || v["computer_limit_up"].is_number();
+    line("Computer limit", switch(&limited.into()));
+    line("Active auto rules", number(&v["active_auto_rules"]).to_string());
+    line("Blocked countries", number(&v["blocked_countries"]).to_string());
+    line("Ask before connect", switch(&v["ask"]));
+    line("Waiting programs", number(&v["waiting_programs"]).to_string());
+    line("VPN guard", switch(&v["vpn_guard"]) + if v["vpn_guard_blocking"] == true { ", VPN is down" } else { "" });
+    line("Website blocking", switch(&v["sites"]));
     line("Unread alerts", number(&v["unread_alerts"]).to_string());
     line("Database", size(&v["database_bytes"]));
     let geoip = if v["geoip_date"].is_number() { date(&v["geoip_date"]) } else { text(&v["geoip_date"]) };

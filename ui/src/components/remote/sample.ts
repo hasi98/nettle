@@ -9,12 +9,17 @@
 //   ?preview&nolock    the paired PCs cannot be locked: Windows runs the portable Nettle, Linux an older one
 //   ?preview&lockme    another PC asks to manage this one after 2 seconds
 //   ?preview&asking    another PC asks for access after 2 seconds, on any tab
+//   ?preview&rules=…   see ../rules/sample.ts
+//   ?preview&protect=… see ../protection/sample.ts
 // The code 1234 5678 is right. A server address that contains an error code, such as
 // not_installed.example.com, answers with that error. "Show code" leads to a request after 8 seconds.
 
 import type {
   HostStatus, LockStatus, RemoteAccess, RemoteConnection, RemoteDevice, RemoteErrorCode, RemoteHello, RemoteLimit, RemoteRule, RemoteState, ServerInput,
 } from "../../remoteTypes";
+import { sampleApps } from "../../sampleTraffic";
+import { sampleProtection, type SampleProtection } from "../protection/sample";
+import { sampleRules, type SampleRules } from "../rules/sample";
 
 type Args = Record<string, unknown>;
 interface App { name: string; path: string; down: number; up: number; today: number }
@@ -181,13 +186,43 @@ const wave = (seed: number) => {
 };
 const day = (ago: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ago); return d.getTime() / 1000; };
 
+const LONG_APPS = options.has("long") ? [
+  { name: "Host Process for Example Cloud Synchronisation and Backup Services (64 bit)", exe_path: "C:\\Program Files\\Example Corporation\\Cloud Synchronisation Services\\2026.11.4821.0\\ExampleCloudSynchronisationHost.exe" },
+  { name: "ExampleCompanyVideoConferencingAndCollaborationClientLauncher.exe", exe_path: "C:\\Users\\someone\\AppData\\Local\\ExampleCompanyVideoConferencingAndCollaborationClientLauncher.exe" },
+] : [];
+const ownApps = [...LONG_APPS, ...sampleApps].map(a => ({ name: a.name, path: a.exe_path }));
+const ownRules = sampleRules(ownApps);
+const ownProtection = sampleProtection(ownApps, "windows");
+const computerProtection = new Map<string, SampleProtection>();
+function protectionOf(id: string, { apps, hello }: Computer): SampleProtection {
+  const found = computerProtection.get(id) ?? sampleProtection(apps, hello.os);
+  computerProtection.set(id, found);
+  return found;
+}
+const computerRules = new Map<string, SampleRules>();
+function rulesOf(id: string, { apps }: Computer): SampleRules {
+  const found = computerRules.get(id) ?? sampleRules(apps);
+  computerRules.set(id, found);
+  return found;
+}
+/** Changes on this PC while it is locked are refused like by the service, which also opens the unlock window. */
+function changeOwn(command: string, args: Args): unknown {
+  if (lock.locked && !lock.open_until) {
+    emit("nettle:locked", "main");
+    throw "Nettle is locked on this PC.";
+  }
+  return ownRules.answer(command, args) ?? ownProtection.answer(command, args);
+}
+
 function answerRequest(id: string, ask: Args): unknown {
   const computer = computers.get(id);
   if (!computer || devices.find(d => d.id === id)?.status.state !== "connected") return fail("unreachable", "Not connected.");
   const { apps } = computer;
   const app = apps.find(a => a.path === ask.app) ?? { name: String(ask.app).split(/[/\\]/).pop()!, path: String(ask.app) };
   const isBlocked = (path: string) => computer.rules.some(r => r.exe_path === path);
-  if (["block", "unblock", "limit", "panic"].includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
+  if (["block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete", "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set"].includes(ask.cmd as string) && !computer.hello.can_control) fail("no_permission", "This connection is view only.");
+  const ruled = rulesOf(id, computer).answer(ask.cmd as string, ask) ?? protectionOf(id, computer).answer(ask.cmd as string, ask);
+  if (ruled !== undefined) return ruled;
   switch (ask.cmd) {
     case "live": {
       const rows = apps.map((a, i) => {
@@ -250,7 +285,7 @@ function answerRequest(id: string, ask: Args): unknown {
       }
       return {};
     }
-    case "panic": computer.rules = []; computer.limits = []; return {};
+    case "panic": computer.rules = []; computer.limits = []; rulesOf(id, computer).off(); protectionOf(id, computer).off(); return {};
     default: return fail("other", `Unknown request ${String(ask.cmd)}`);
   }
 }
@@ -324,6 +359,30 @@ async function run(command: string, args: Args): Promise<unknown> {
       return null;
     case "remote_lock_passcode": remoteLocks.set(id, { ...remoteLocks.get(id)!, has_passcode: args.passcode !== null }); return null;
     case "remote_lock_off": remoteLocks.delete(id); return null;
+    case "get_computer_limit": return ownRules.answer("computer_limit", args);
+    case "set_computer_limit": return changeOwn("computer_limit_set", { down: args.downloadBps, up: args.uploadBps });
+    case "get_auto_rules": return ownRules.answer("auto_rules", args);
+    case "save_auto_rule": return changeOwn("auto_rule_save", args);
+    case "delete_auto_rule": return changeOwn("auto_rule_delete", args);
+    case "get_speed_group_related":
+      return args.appId === 2 ? [{ name: "Steam Web Helper", exe_path: "Apps/steamwebhelper.exe" }, { name: "Steam Service", exe_path: "Apps/steamservice.exe" }] : [];
+    case "get_countries": return ownProtection.answer("countries", args);
+    case "set_countries": return changeOwn("countries_set", { enabled: args.enabled, codes: args.codes, except_apps: args.exceptApps });
+    case "get_ask": return ownProtection.answer("ask", args);
+    case "set_ask": return changeOwn("ask_set", args);
+    case "answer_ask": return changeOwn("ask_answer", args);
+    case "forget_ask": return changeOwn("ask_forget", args);
+    case "get_vpn_guard": return ownProtection.answer("vpn_guard", args);
+    case "set_vpn_guard": return changeOwn("vpn_guard_set", { enabled: args.enabled, adapter: args.adapter, programs: args.programs, allow_lan: args.allowLan });
+    case "get_sites": return ownProtection.answer("sites", args);
+    case "set_sites": {
+      const { blockEncryptedDns: block_encrypted_dns, ...sites } = args;
+      return changeOwn("sites_set", { ...sites, block_encrypted_dns });
+    }
+    case "check_site": return ownProtection.answer("sites_check", args);
+    case "ask_popup_later": return [];
+    case "ask_popup_close": case "ask_popup_open_nettle": document.title = command; return null;
+    case "take_pending_protection": return null;
     case "lock_status": return lock;
     case "lock_open": checkPasscode(args.passcode); setLock({ open_until: now() + 600 }); return null;
     case "lock_close": setLock({ open_until: null }); return null;

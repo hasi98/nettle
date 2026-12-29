@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ModeMenu } from "../networkMode";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ConnectionStateEvent, FirewallStatus, ServiceStatus } from "../types";
 import { useMaximized } from "../utils/useMaximized";
 import { NettleLogo } from "./NettleLogo";
 
-export type NavTab = "traffic" | "protect" | "connections" | "devices" | "remote" | "alerts";
+export type NavTab = "traffic" | "protect" | "protection" | "connections" | "devices" | "remote" | "alerts";
 
 const NAV_TABS: Array<{ id: NavTab; label: string }> = [
   { id: "traffic", label: "Traffic" },
   { id: "protect", label: "Firewall" },
+  { id: "protection", label: "Protection" },
   { id: "connections", label: "Connections" },
   { id: "devices", label: "Devices" },
   { id: "remote", label: "Remote" },
@@ -26,6 +28,12 @@ function TabIcon({ id }: { id: NavTab }) {
         </svg>
       );
     case "protect":
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <path d="M3 5h18v14H3zM3 9.7h18M3 14.3h18M9 5v4.7M15 9.7v4.6M9 14.3V19" strokeLinejoin="round" />
+        </svg>
+      );
+    case "protection":
       return (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
           <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" strokeLinejoin="round" />
@@ -74,6 +82,7 @@ export function TopBar({
   fwStatus,
   demoMode,
   unreadAlerts = 0,
+  waitingPrograms = 0,
   updateVersion = null,
 }: {
   activeTab: NavTab;
@@ -86,6 +95,8 @@ export function TopBar({
   fwStatus?: FirewallStatus | null;
   demoMode: boolean;
   unreadAlerts?: number;
+  /** New programs that wait for an answer. */
+  waitingPrograms?: number;
   updateVersion?: string | null;
 }) {
   const maximized = useMaximized();
@@ -133,7 +144,7 @@ export function TopBar({
       className="mast glass-strip h-12 px-3.5 flex items-center justify-between shrink-0 z-20 select-none"
     >
       {/* Left: Brand + compact state */}
-      <div data-tauri-drag-region className="flex items-center gap-2 min-w-[155px]">
+      <div data-tauri-drag-region className="mast-brand flex items-center gap-2 min-w-[155px]">
         <div
           data-tauri-drag-region
           className="w-9 h-9 flex items-center justify-center shrink-0 overflow-hidden"
@@ -142,25 +153,27 @@ export function TopBar({
             <NettleLogo size={34} />
           </div>
         </div>
-        <div data-tauri-drag-region className="flex flex-col leading-tight">
+        <div data-tauri-drag-region className="mast-name flex flex-col leading-tight">
           <span data-tauri-drag-region className="text-[12px] font-semibold tracking-tight">
             Nettle
           </span>
           <span
             data-tauri-drag-region
-            className="text-[10px] inline-flex items-center gap-1"
+            className="mast-state text-[10px] inline-flex items-center gap-1"
             style={{ color: statusColor }}
           >
             <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ backgroundColor: statusColor }} />
             {statusLabel}
           </span>
         </div>
+        <ModeMenu />
       </div>
 
       {/* Center: Compact GlassWire-style icon + label tabs */}
       <nav aria-label="Primary navigation" className="flex items-center gap-1">
         {NAV_TABS.map((tab) => {
           const active = activeTab === tab.id;
+          const badge = tab.id === "alerts" ? unreadAlerts : tab.id === "protection" ? waitingPrograms : 0;
           return (
             <button
               key={tab.id}
@@ -179,15 +192,16 @@ export function TopBar({
             >
               <TabIcon id={tab.id} />
               <span>{tab.label}</span>
-              {tab.id === "alerts" && unreadAlerts > 0 && (
+              {badge > 0 && (
                 <span
+                  title={tab.id === "alerts" ? "Unread alerts" : "Programs that wait for your answer"}
                   className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold tabular-nums"
                   style={{
                     backgroundColor: "var(--status-err)",
                     color: "#fff",
                   }}
                 >
-                  {unreadAlerts > 99 ? "99+" : unreadAlerts}
+                  {badge > 99 ? "99+" : badge}
                 </span>
               )}
             </button>
@@ -209,7 +223,7 @@ export function TopBar({
               color: "var(--accent-text)",
             }}
           >
-            Update v{updateVersion}
+            Update<span> v{updateVersion}</span>
           </button>
         )}
 
@@ -234,7 +248,7 @@ export function TopBar({
             aria-label="Minimize"
             title="Minimize"
             onClick={() => void getCurrentWindow().minimize()}
-            className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+            className="window-control w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer"
             style={{ color: "var(--text-secondary)" }}
           >
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -246,7 +260,7 @@ export function TopBar({
             aria-label={maximized ? "Restore" : "Maximize"}
             title={maximized ? "Restore" : "Maximize"}
             onClick={() => void getCurrentWindow().toggleMaximize()}
-            className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+            className="window-control w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer"
             style={{ color: "var(--text-secondary)" }}
           >
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">

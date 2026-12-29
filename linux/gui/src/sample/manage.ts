@@ -2,6 +2,8 @@
 // Made-up blocks, alerts, data plan and devices that react to changes like the service does.
 import type { Params } from "../api";
 import { formatRate } from "../format";
+import { sampleProtection } from "../protection/sample";
+import { sampleRules } from "../rules/sample";
 import type { Alert, AlertKind, Alerts, Device, Devices, Limit, LogEntry, Plan, Rule } from "../types";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -17,6 +19,8 @@ let rules: Rule[] = [
   { app_name: "rclone", exe_path: "/usr/bin/rclone", direction: "in", action: "block", expires_at: null, enabled: true },
   { app_name: "rclone", exe_path: "/usr/bin/rclone", direction: "out", action: "block", expires_at: null, enabled: true },
 ];
+export const protection = sampleProtection([FIREFOX, "/usr/bin/git", "/usr/bin/node", "/usr/bin/curl"].map((path) => ({ name: nameOf(path), path })), "linux");
+const autoRules = sampleRules(["/usr/bin/python3.12", "/usr/bin/node", "/usr/bin/git", "/usr/bin/restic", FIREFOX].map((path) => ({ name: nameOf(path), path })));
 let limits: Limit[] = [{ app: "dockerd", exe_path: "/usr/bin/dockerd", download_bps: 5_000_000, upload_bps: null }];
 let log: LogEntry[] = [
   { ts: start - 6 * MINUTE, action: "create", actor: "cli", detail: "Speed limit: dockerd (/usr/bin/dockerd) down 5.00 MB/s, up no limit" },
@@ -66,7 +70,8 @@ function unblock(path: string) {
   if (!removed.length) throw new Error(`${nameOf(path)} is not blocked.`);
   rules = rules.filter((r) => r.exe_path !== path);
   for (const r of removed) record("delete", `${r.app_name} (${path}) delete ${r.direction} block rule`);
-  return { app: nameOf(path), exe_path: path };
+  const rule = autoRules.blocking(path);
+  return { app: nameOf(path), exe_path: path, still_blocked_by: rule && { id: rule.id, name: rule.name } };
 }
 
 function limit(path: string, down: number | null, up: number | null, off: boolean, replace: boolean) {
@@ -91,6 +96,7 @@ let muted: Alerts["muted"] = [{ name: "steam", exe_path: "/usr/lib/steam/steam" 
 const sampleAlert = (id: number, kind: AlertKind, severity: Alert["severity"], path: string | null, title: string, body: string, ago: number): Alert =>
   ({ id, kind, severity, app: path && nameOf(path), exe_path: path, title, body, created_at: start - ago, read: id < 39, notify: severity !== "info" });
 let alerts: Alert[] = [
+  sampleAlert(42, "data-plan", "high", null, "Data allowance used up: restic (Backups on the mobile plan)", "All 20.00 GB used. Slowed down until the next period starts.", 2 * MINUTE),
   sampleAlert(41, "spike", "high", "/usr/bin/node", "node sent much more than usual", "It uploaded 12.40 GB in the last hour. On other days it sends about 310.00 MB per hour.", 4 * MINUTE),
   sampleAlert(40, "new-app", "info", "/usr/bin/python3.12", "python3.12 used the network for the first time", "It connected to pypi.org.", 22 * MINUTE),
   sampleAlert(39, "new-device", "warning", null, "New device on your network", "Espressif Inc. at 192.168.1.87 (a0:b7:65:12:4e:9c)", 2 * HOUR),
@@ -193,6 +199,8 @@ function rename(wanted: string, name: string) {
 export function answer(cmd: string, p: Params): unknown {
   expire();
   const path = String(p.app ?? "");
+  const ruled = autoRules.answer(cmd, p) ?? protection.answer(cmd, p);
+  if (ruled !== undefined) return ruled;
   switch (cmd) {
     case "rules": return { rules };
     case "limits": return { limits, error: null };
@@ -201,7 +209,8 @@ export function answer(cmd: string, p: Params): unknown {
     case "unblock": return unblock(path);
     case "limit": return limit(path, p.down as number | null, p.up as number | null, Boolean(p.off), Boolean(p.replace));
     case "panic": {
-      const answered = { blocks: rules.length, limits: limits.length };
+      const answered = { blocks: rules.length, limits: limits.length, ...autoRules.off() };
+      protection.off();
       rules = [];
       limits = [];
       record("panic", "Panic: removed all Nettle firewall rules");

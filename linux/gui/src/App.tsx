@@ -27,6 +27,8 @@ const Requests = lazy(() => import("./remote/Requests"));
 /** Asks for permission when a change is refused, and shows which PC wants to manage this one. */
 const LockRequest = lazy(() => import("./lock/LockRequest").then((m) => ({ default: m.LockRequest })));
 const UnlockPrompt = lazy(() => import("./lock/LockDialog").then((m) => ({ default: m.UnlockPrompt })));
+/** Asks about a new program after a click on its notification. */
+const AskDialog = lazy(() => import("./protection/AskDialog").then((m) => ({ default: m.AskDialog })));
 const LockStrip = lazy(() => import("./lock/LockStrip").then((m) => ({ default: m.LockStrip })));
 
 const TABS: ReadonlyArray<{ view: View; label: string; icon: string }> = [
@@ -102,6 +104,7 @@ export default function App() {
   const live = useLive();
   const status = usePolled<Status>("status", {}, 3000);
   const unread = status.data?.unread_alerts ?? 0;
+  const waiting = status.data?.waiting_programs ?? 0;
   const Page = PAGES[view];
   // Without any answer yet there is nothing to show, except on the pages that do not need the service.
   const unreachable = live.error !== null && live.now === null && view !== "settings" && view !== "remote";
@@ -119,6 +122,9 @@ export default function App() {
             <button key={tab.view} type="button" title={`${tab.label} (Ctrl+${i + 1})`} aria-current={view === tab.view ? "page" : undefined}
               onClick={() => openView(tab.view)}>
               <Icon path={tab.icon} /><span>{tab.label}</span>
+              {tab.view === "firewall" && waiting > 0 && (
+                <b className="nt-badge" aria-label={waiting === 1 ? "1 program waits for an answer" : `${waiting} programs wait for an answer`}>{waiting}</b>
+              )}
               {tab.view === "alerts" && unread > 0 && (
                 <b className="nt-badge" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</b>
               )}
@@ -140,7 +146,7 @@ export default function App() {
         {unreachable ? <Offline error={live.error ?? ""} />
           : <Suspense fallback={<p className="nt-loading" role="status">Loading</p>}><Page key={view} /></Suspense>}
       </main>
-      <Suspense fallback={null}><Requests /><LockRequest /><UnlockPrompt /></Suspense>
+      <Suspense fallback={null}><Requests /><LockRequest /><AskDialog /><UnlockPrompt /></Suspense>
     </div>
   );
 }

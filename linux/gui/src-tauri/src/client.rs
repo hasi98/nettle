@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// The same as in `nettled`: enough for 1000 websites with long names.
+const MAX_REQUEST_BYTES: usize = 512 * 1024;
 
 struct Limits {
     time: Duration,
@@ -241,7 +242,7 @@ mod tests {
     #[test]
     fn sends_only_valid_requests() {
         let nowhere = Path::new("/nonexistent/nettled.sock");
-        for request in [json!(null), json!("status"), json!({}), json!({ "cmd": 1 }), json!({ "cmd": "x".repeat(70_000) })] {
+        for request in [json!(null), json!("status"), json!({}), json!({ "cmd": 1 }), json!({ "cmd": "x".repeat(MAX_REQUEST_BYTES) })] {
             assert_eq!(ask_at(nowhere, &request, &LIMITS), Err(Failure::BadRequest));
         }
         // A name with a line break stays one line.

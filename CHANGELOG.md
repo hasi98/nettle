@@ -2,6 +2,47 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.5.0] - Unreleased
+
+### Added
+- **Websites**, a new part of **Protection**. It is off until you turn it on. See [the guide](Docs/protection.md#websites).
+  - **Your own list:** block websites in all programs on this PC. Paste names or whole links, one or many at once.
+  - **Block lists** against ads and trackers, and against malware and scams, by HaGeZi and AdGuard. A list is downloaded only after you turn it on. This blocks most ads and trackers, but not those on YouTube, on Facebook or in search results.
+  - **Blocked just now** shows what was blocked and why, with a button to allow it. **Check** tells whether a website is blocked, and by what.
+  - **Block encrypted DNS in browsers**, so that browsers cannot look up websites past Nettle.
+- **Limits & schedules:** a rule can block websites on the days and hours you choose.
+- Both also for other computers in **Remote**, when they run Nettle 1.5 or Nettle for Linux 0.5.
+
+### Changed
+- **Clear all rules** and `nettle-service.exe panic` also turn off blocked websites. Your lists are kept.
+
+## [1.4.0] - Unreleased
+
+### Added
+- **Protection**, a new tab on the Firewall page, with three features. All are off until you turn them on. See [the guide](Docs/protection.md).
+  - **Ask before connecting:** a program that is new on this PC cannot use the internet until you allow it. Nettle asks in a small window.
+  - **Blocked countries:** block all connections to and from the countries you choose, or allow only some countries. Programs can be excepted.
+  - **VPN guard:** the internet is only used through your VPN. When the VPN drops, the internet is blocked.
+- The same page for other computers in **Remote**, when they run Nettle 1.4 or Nettle for Linux 0.4.
+- The Apps list shows when an app waits for your answer or is blocked in Protection.
+
+### Changed
+- **Clear all rules** and `nettle-service.exe panic` also turn off everything in Protection. The settings are kept.
+
+## [1.3.0] - Unreleased
+
+### Added
+- **Limits & schedules**, a new tab on the Firewall page:
+  - **Whole computer limit:** one download and one upload speed for all internet traffic. Your local network is not slowed.
+  - **Schedules:** block or slow apps, or slow the whole computer, on the days and hours you choose.
+  - **Data allowance:** block or slow apps after they used an amount of data in a day, week or month.
+- The same page for other computers in **Remote**, when they run Nettle 1.3 or Nettle for Linux 0.3.
+- The Apps list shows when an automatic rule blocks or slows an app.
+
+### Changed
+- **Clear all rules** also turns off the whole computer limit and the automatic rules. The automatic rules are kept, switched off.
+- `nettle-service.exe panic` now clears everything for good. Before, the service could put blocks back a few minutes later.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

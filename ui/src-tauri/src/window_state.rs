@@ -14,13 +14,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
 };
 
-pub const SIZE: (f64, f64) = (980.0, 640.0);
-pub const MIN_SIZE: (f64, f64) = (860.0, 560.0);
+pub const SIZE: (f64, f64) = (1200.0, 720.0);
+const DEFAULT_MARGIN: f64 = 16.0;
+pub const MIN_SIZE: (f64, f64) = (900.0, 560.0);
 const SETTLE: Duration = Duration::from_millis(600);
 
 /// The position is in screen pixels. The size is not, so it survives a change of display scaling.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    wide_layout: bool,
+    #[serde(default)]
+    responsive_layout: bool,
     x: i32,
     y: i32,
     width: f64,
@@ -95,7 +100,22 @@ fn place(saved: Option<&Saved>, screens: &[Screen]) -> Option<Placement> {
     let fit = |length: f64, min: f64, available: i32| {
         screen.pixels(length).clamp(screen.pixels(min).min(available), available)
     };
-    let (width, height) = saved.map_or(SIZE, |s| (s.width, s.height));
+    // Leave room around defaults where the minimum permits. Explicit resizes can
+    // still use the whole work area, even if they match a previous default.
+    let default = (
+        SIZE.0.min(f64::from(screen.width) / screen.scale - 2.0 * DEFAULT_MARGIN),
+        SIZE.1.min(f64::from(screen.height) / screen.scale - 2.0 * DEFAULT_MARGIN),
+    );
+    let (width, height) = saved.map_or(default, |s| {
+        let size = (s.width, s.height);
+        if !s.wide_layout && (s.width <= 860.0 || size == (980.0, 640.0)) {
+            (default.0, s.height.max(default.1))
+        } else if !s.responsive_layout && size == (1100.0, 720.0) {
+            default
+        } else {
+            size
+        }
+    });
     let width = fit(width, MIN_SIZE.0, screen.width);
     let height = fit(height, MIN_SIZE.1, screen.height);
     let (spare_x, spare_y) = (screen.width - width, screen.height - height);
@@ -188,6 +208,8 @@ fn current(window: &WebviewWindow) -> Option<Saved> {
     };
     let scale = monitor.scale_factor();
     Some(Saved {
+        wide_layout: true,
+        responsive_layout: true,
         x,
         y,
         width: f64::from(width) / scale,
@@ -259,7 +281,7 @@ mod tests {
         Screen { x: -3840, y: 0, width: 3840, height: 2100, scale: 1.5, main: false };
 
     fn saved(x: i32, y: i32, width: f64, height: f64) -> Saved {
-        Saved { x, y, width, height, maximized: false }
+        Saved { wide_layout: true, responsive_layout: true, x, y, width, height, maximized: false }
     }
 
     fn at(saved: Option<Saved>, screens: &[Screen]) -> (i32, i32, i32, i32) {
@@ -269,9 +291,32 @@ mod tests {
 
     #[test]
     fn opens_at_the_usual_size_in_the_middle_of_the_main_display() {
-        assert_eq!(at(None, &[LEFT_4K, HD]), (470, 200, 980, 640));
+        assert_eq!(at(None, &[LEFT_4K, HD]), (360, 160, 1200, 720));
         assert_eq!(place(None, &[HD]).unwrap().min, MIN_SIZE);
         assert_eq!(place(None, &[]), None);
+    }
+
+    #[test]
+    fn upgrades_compact_windows_once() {
+        let old: Saved = serde_json::from_str(r#"{"x":10,"y":20,"width":860,"height":595,"maximized":false}"#).unwrap();
+        assert_eq!(at(Some(old), &[HD]), (10, 20, 1200, 720));
+        assert_eq!(at(Some(saved(10, 20, 900.0, 595.0)), &[HD]), (10, 20, 900, 595));
+    }
+
+    #[test]
+    fn upgrades_only_the_previous_default_and_preserves_its_position() {
+        let recent = saved(100, 50, 1100.0, 720.0);
+        let old = Saved { responsive_layout: false, ..recent };
+        assert_eq!(at(Some(old), &[HD]), (100, 50, 1200, 720));
+        assert_eq!(at(Some(recent), &[HD]), (100, 50, 1100, 720));
+        assert_eq!(at(Some(Saved { height: 700.0, ..old }), &[HD]), (100, 50, 1100, 700));
+    }
+
+    #[test]
+    fn fits_a_square_display_without_reducing_a_saved_size() {
+        let square = Screen { width: 1280, height: 1280, scale: 1.25, ..HD };
+        assert_eq!(at(None, &[square]), (20, 190, 1240, 900));
+        assert_eq!(at(Some(saved(0, 0, 1024.0, 800.0)), &[square]), (0, 0, 1280, 1000));
     }
 
     #[test]
@@ -297,7 +342,7 @@ mod tests {
     fn keeps_its_apparent_size_when_scaling_changes() {
         let zoomed = Screen { scale: 1.5, ..HD };
         assert_eq!(at(Some(saved(100, 20, 980.0, 640.0)), &[zoomed]), (100, 20, 1470, 960));
-        assert_eq!(at(None, &[zoomed]), (225, 40, 1470, 960));
+        assert_eq!(at(None, &[zoomed]), (60, 24, 1800, 992));
     }
 
     #[test]
@@ -306,7 +351,7 @@ mod tests {
         // A small laptop at 150 %: less than the usual minimum fits, so the minimum shrinks too.
         let small = Screen { width: 1366, height: 728, scale: 1.5, ..HD };
         let p = place(None, &[small]).unwrap();
-        assert_eq!((p.x, p.y, p.width, p.height), (0, 0, 1366, 728));
+        assert_eq!((p.x, p.y, p.width, p.height), (8, 0, 1350, 728));
         assert!(p.min.0 == MIN_SIZE.0 && p.min.1 < 486.0);
     }
 
@@ -318,7 +363,7 @@ mod tests {
             saved(i32::MIN, i32::MAX, 900.0, 600.0),
         ] {
             let p = place(Some(&odd), &[HD, LEFT_4K]).unwrap();
-            assert!(p.width >= 860 && p.height >= 560 && p.x >= -3840 && p.x + p.width <= 1920);
+            assert!(p.width >= 900 && p.height >= 560 && p.x >= -3840 && p.x + p.width <= 1920);
             assert!(p.y >= 0 && p.y + p.height <= 2100);
         }
     }

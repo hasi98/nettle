@@ -98,6 +98,10 @@ fn verify(path: &Path, expected: &str) -> io::Result<()> {
 type Open = unsafe extern "C" fn(*const c_char, i32, i16, u64) -> isize;
 type Recv = unsafe extern "C" fn(isize, *mut u8, u32, *mut u32, *mut Address) -> i32;
 type SendFn = unsafe extern "C" fn(isize, *const u8, u32, *mut u32, *const Address) -> i32;
+type RecvEx =
+    unsafe extern "C" fn(isize, *mut u8, u32, *mut u32, u64, *mut Address, *mut u32, *mut c_void) -> i32;
+type SendEx =
+    unsafe extern "C" fn(isize, *const u8, u32, *mut u32, u64, *const Address, u32, *mut c_void) -> i32;
 type Shutdown = unsafe extern "C" fn(isize, i32) -> i32;
 type Close = unsafe extern "C" fn(isize) -> i32;
 type SetParam = unsafe extern "C" fn(isize, i32, u64) -> i32;
@@ -106,6 +110,8 @@ pub struct Divert {
     open: Open,
     recv: Recv,
     send: SendFn,
+    recv_ex: RecvEx,
+    send_ex: SendEx,
     shutdown: Shutdown,
     close: Close,
     set_param: SetParam,
@@ -158,14 +164,24 @@ impl Divert {
             open: symbol!("WinDivertOpen", Open),
             recv: symbol!("WinDivertRecv", Recv),
             send: symbol!("WinDivertSend", SendFn),
+            recv_ex: symbol!("WinDivertRecvEx", RecvEx),
+            send_ex: symbol!("WinDivertSendEx", SendEx),
             shutdown: symbol!("WinDivertShutdown", Shutdown),
             close: symbol!("WinDivertClose", Close),
             set_param: symbol!("WinDivertSetParam", SetParam),
         }))
     }
-    pub fn open(self: &Arc<Self>, filter: &str, layer: i32, flags: u64) -> io::Result<Handle> {
+    /// Handles with a higher `priority` see a packet first. A packet that a handle sends again is
+    /// only seen by handles with a lower priority.
+    pub fn open(
+        self: &Arc<Self>,
+        filter: &str,
+        layer: i32,
+        priority: i16,
+        flags: u64,
+    ) -> io::Result<Handle> {
         let filter = CString::new(filter).map_err(|_| io::Error::other("Invalid filter"))?;
-        let h = unsafe { (self.open)(filter.as_ptr(), layer, 0, flags) };
+        let h = unsafe { (self.open)(filter.as_ptr(), layer, priority, flags) };
         if h == -1 {
             return Err(io::Error::last_os_error());
         }
@@ -173,6 +189,55 @@ impl Divert {
             h,
             api: Arc::clone(self),
         })
+    }
+}
+#[cfg(test)]
+impl Divert {
+    /// Asks WinDivert.dll, without the driver, whether a filter takes a packet.
+    pub fn matches(&self, filter: &str, packet: &[u8], addr: &Address) -> Result<bool, String> {
+        type Compile = unsafe extern "C" fn(
+            *const c_char, i32, *mut c_char, u32, *mut *const c_char, *mut u32,
+        ) -> i32;
+        type Eval = unsafe extern "C" fn(*const c_char, *const u8, u32, *const Address) -> i32;
+        let filter = CString::new(filter).map_err(|e| e.to_string())?;
+        // SAFETY: the signatures are those of windivert.h 2.2 and all pointers outlive the calls.
+        unsafe {
+            let find = |name: &[u8]| GetProcAddress(self.module, name.as_ptr().cast());
+            let compile = find(b"WinDivertHelperCompileFilter\0");
+            let eval = find(b"WinDivertHelperEvalFilter\0");
+            assert!(!compile.is_null() && !eval.is_null());
+            let compile = std::mem::transmute::<*mut c_void, Compile>(compile);
+            let eval = std::mem::transmute::<*mut c_void, Eval>(eval);
+            let (mut reason, mut at) = (std::ptr::null(), 0);
+            if compile(filter.as_ptr(), 0, std::ptr::null_mut(), 0, &mut reason, &mut at) == 0 {
+                let reason = if reason.is_null() { "?".into() } else { std::ffi::CStr::from_ptr(reason).to_string_lossy() };
+                return Err(format!("{reason} at {at}"));
+            }
+            Ok(eval(filter.as_ptr(), packet.as_ptr(), packet.len() as u32, addr) != 0)
+        }
+    }
+
+    /// The mean time of one test of a packet, with a filter that is compiled as for the driver.
+    pub fn time_filter(&self, filter: &str, packet: &[u8], addr: &Address, count: u32) -> std::time::Duration {
+        type Compile = unsafe extern "C" fn(
+            *const c_char, i32, *mut c_char, u32, *mut *const c_char, *mut u32,
+        ) -> i32;
+        type Eval = unsafe extern "C" fn(*const c_char, *const u8, u32, *const Address) -> i32;
+        let filter = CString::new(filter).unwrap();
+        let mut object = vec![0u8; 8192];
+        // SAFETY: as in `matches`.
+        unsafe {
+            let find = |name: &[u8]| GetProcAddress(self.module, name.as_ptr().cast());
+            let compile = std::mem::transmute::<*mut c_void, Compile>(find(b"WinDivertHelperCompileFilter\0"));
+            let eval = std::mem::transmute::<*mut c_void, Eval>(find(b"WinDivertHelperEvalFilter\0"));
+            let done = compile(filter.as_ptr(), 0, object.as_mut_ptr().cast(), 8192, std::ptr::null_mut(), std::ptr::null_mut());
+            assert_ne!(done, 0);
+            let start = std::time::Instant::now();
+            for _ in 0..count {
+                std::hint::black_box(eval(object.as_ptr().cast(), packet.as_ptr(), packet.len() as u32, addr));
+            }
+            start.elapsed() / count
+        }
     }
 }
 impl Drop for Divert {
@@ -206,6 +271,42 @@ impl Handle {
         }
         if n != len {
             return Err(io::Error::other("Short reinjection"));
+        }
+        Ok(())
+    }
+    /// Waits for at least one packet and returns all that are ready and fit, one after the other in
+    /// `buf`: the bytes and the number of packets. At most 255 packets.
+    pub fn recv_batch(&self, buf: &mut [u8], addrs: &mut [Address]) -> io::Result<(usize, usize)> {
+        let len = u32::try_from(buf.len()).map_err(|_| io::Error::other("buffer too large"))?;
+        let mut addr_len = std::mem::size_of_val(addrs) as u32;
+        let mut n = 0;
+        // SAFETY: both buffers are valid for the given lengths. Without OVERLAPPED the call waits.
+        if unsafe {
+            (self.api.recv_ex)(
+                self.h, buf.as_mut_ptr(), len, &mut n, 0, addrs.as_mut_ptr(), &mut addr_len, std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let count = addr_len as usize / std::mem::size_of::<Address>();
+        if n > len || count > addrs.len() {
+            return Err(io::Error::other("Invalid receive length"));
+        }
+        Ok((n as usize, count))
+    }
+    /// Sends the packets that follow each other in `buf`, one for each address.
+    pub fn send_batch(&self, buf: &[u8], addrs: &[Address]) -> io::Result<()> {
+        let len = u32::try_from(buf.len()).map_err(|_| io::Error::other("buffer too large"))?;
+        // SAFETY: both buffers are valid for the given lengths. Without OVERLAPPED the call waits.
+        if unsafe {
+            (self.api.send_ex)(
+                self.h, buf.as_ptr(), len, std::ptr::null_mut(), 0, addrs.as_ptr(),
+                std::mem::size_of_val(addrs) as u32, std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }

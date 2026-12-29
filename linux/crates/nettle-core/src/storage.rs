@@ -780,17 +780,28 @@ pub fn resolve_db_path(config: &StorageConfig) -> PathBuf {
     crate::paths::data_dir().join("nettle.db")
 }
 
-/// Returns the current local timezone offset from UTC in seconds (e.g. +19800 for +05:30).
-pub fn local_tz_offset_secs() -> i64 {
-    // SAFETY: both pointers are valid for the duration of the call, and `tm` is plain data.
+extern "C" {
+    fn tzset();
+}
+
+/// The offset of local time from UTC at `utc`, in seconds (e.g. +19800 for +05:30).
+pub fn tz_offset_at(utc: i64) -> i64 {
+    // SAFETY: `tzset` has no preconditions, and nothing here changes the environment while other
+    // threads run. Both pointers are valid for the duration of the call, and `tm` is plain data.
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        // `localtime_r` alone would keep the time zone that was set when the service started.
+        tzset();
         let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
+        if libc::localtime_r(&utc, &mut tm).is_null() {
             return 0;
         }
         tm.tm_gmtoff as i64
     }
+}
+
+pub fn local_tz_offset_secs() -> i64 {
+    // SAFETY: a null pointer is allowed.
+    tz_offset_at(unsafe { libc::time(std::ptr::null_mut()) })
 }
 
 /// Returns the UTC unix timestamp corresponding to local midnight for `utc_ts`.
@@ -798,7 +809,8 @@ pub fn local_midnight_utc(utc_ts: i64, tz_offset_secs: i64) -> i64 {
     (utc_ts + tz_offset_secs).div_euclid(86400) * 86400 - tz_offset_secs
 }
 
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+/// Year, month and day.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;

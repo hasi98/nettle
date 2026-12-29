@@ -20,6 +20,10 @@ use super::*;
 
 const FIREFOX: &str = "/usr/lib/firefox/firefox";
 const STEAM: &str = "/home/anna/.steam/steam";
+/// Only a rule, an answer or an exception still names it.
+const GONE: &str = "/opt/gone";
+/// Too new for the list of apps.
+const NEW: &str = "/opt/new";
 const MIB: u64 = 1 << 20;
 
 /// The service of a PC, as far as the lock matters.
@@ -66,6 +70,24 @@ impl Locking {
     }
 }
 
+const CHANGES: [&str; 13] = [
+    "block", "unblock", "limit", "panic", "computer_limit_set", "auto_rule_save", "auto_rule_delete",
+    "countries_set", "ask_set", "ask_answer", "ask_forget", "vpn_guard_set", "sites_set",
+];
+
+fn night_rule() -> Value {
+    json!({
+        "id": 3, "name": "Night", "enabled": true, "target": { "kind": "apps", "apps": [STEAM] },
+        "when": { "kind": "schedule", "days": [1, 2], "from": "22:00", "to": "07:00" }, "then": { "kind": "block" },
+    })
+}
+
+fn websites_rule() -> Value {
+    let mut rule = night_rule();
+    rule["target"] = json!({ "kind": "websites", "sites": ["example.com"] });
+    rule
+}
+
 /// Answers like `nettled`, with more fields than another PC may see.
 #[derive(Default)]
 struct Fake {
@@ -105,6 +127,29 @@ impl Fake {
             "connections" => json!({ "connections": [{ "app": "firefox", "proto": "tcp", "incoming": false, "remote_addr": "203.0.113.1", "user": "anna" }] }),
             "rules" => json!({ "rules": [{ "app_name": "steam", "exe_path": STEAM, "direction": "in", "action": "block", "expires_at": null, "enabled": true, "id": 1 }] }),
             "limits" => json!({ "limits": [{ "app": "steam", "exe_path": STEAM, "download_bps": MIB, "upload_bps": null, "id": 1 }], "error": null }),
+            "computer_limit" => json!({
+                "download_bps": MIB, "upload_bps": null, "active_download_bps": MIB, "active_upload_bps": null, "source": "manual", "available": true, "error": null, "x": 1,
+            }),
+            "auto_rules" => {
+                let mut rule = night_rule();
+                rule["next_change"] = 9.into();
+                rule["target"]["apps"] = json!([STEAM, GONE]);
+                rule["x"] = 1.into();
+                json!({ "rules": [rule], "error": null })
+            }
+            "countries" => json!({ "enabled": true, "codes": ["RU"], "except_apps": [GONE], "blocked_today": [], "x": 1 }),
+            "ask" => json!({
+                "mode": "ask", "waiting": [{ "id": 1, "path": NEW, "name": "new", "port": null, "user": "anna" }],
+                "answers": [{ "path": GONE, "name": "gone", "allow": false, "user": "anna" }], "x": 1,
+            }),
+            "vpn_guard" => json!({
+                "enabled": false, "adapter": null, "programs": [GONE], "adapters": [{ "id": "wg0", "name": "wg0", "program": NEW, "x": 1 }], "x": 1,
+            }),
+            "sites" => json!({
+                "enabled": true, "blocked": ["example.com"], "lists": [{ "id": "ads", "on": true, "file": "/var/x" }],
+                "recent": [{ "name": "ads.example", "count": 2, "user": "anna" }], "x": 1,
+            }),
+            "sites_check" => json!({ "name": request["name"], "blocked": true, "reason": "user", "entry": "example.com", "x": 1 }),
             "lock" => locking.status(),
             "lock_challenge" => locking.challenge(),
             "signed" => {
@@ -112,18 +157,19 @@ impl Fake {
                 lock(&self.asked).push(command);
                 json!({ "app": "firefox" })
             }
-            "block" | "unblock" | "limit" | "panic" if locking.owner.is_some() => {
+            cmd if CHANGES.contains(&cmd) && locking.owner.is_some() => {
                 lock(&self.asked).pop();
                 return Err(LOCKED.into());
             }
             "block" | "unblock" | "limit" => json!({ "app": "firefox", "exe_path": request["app"] }),
             "panic" => json!({ "blocks": 1, "limits": 0 }),
+            cmd if CHANGES.contains(&cmd) => json!({}),
             other => panic!("{other} must never reach the service"),
         })
     }
 
     fn changes(&self) -> Vec<Value> {
-        let is_change = |r: &&Value| ["block", "unblock", "limit", "panic"].contains(&r["cmd"].as_str().unwrap());
+        let is_change = |r: &&Value| CHANGES.contains(&r["cmd"].as_str().unwrap());
         lock(&self.asked).iter().filter(is_change).cloned().collect()
     }
 
@@ -143,12 +189,22 @@ async fn ask(service: &Fake, can_control: bool, request: Value) -> Result<Value,
     answer(service, request.to_string().as_bytes(), Greeter { name: "PC", can_control }).await
 }
 
-fn changing_requests() -> [Value; 4] {
+fn changing_requests() -> [Value; 14] {
     [
         json!({ "cmd": "block", "app": FIREFOX, "directions": ["in", "out"], "seconds": null, "replace": false }),
         json!({ "cmd": "unblock", "app": FIREFOX }),
         json!({ "cmd": "limit", "app": FIREFOX, "down": MIB, "up": null, "off": false, "replace": false }),
         json!({ "cmd": "panic" }),
+        json!({ "cmd": "computer_limit_set", "down": MIB, "up": null }),
+        json!({ "cmd": "auto_rule_save", "rule": night_rule() }),
+        json!({ "cmd": "auto_rule_delete", "id": 3 }),
+        json!({ "cmd": "countries_set", "enabled": true, "codes": ["CN"], "except_apps": [FIREFOX, GONE] }),
+        json!({ "cmd": "ask_set", "mode": "ask" }),
+        json!({ "cmd": "ask_answer", "path": NEW, "allow": true, "for": "restart" }),
+        json!({ "cmd": "ask_forget", "path": GONE }),
+        json!({ "cmd": "vpn_guard_set", "enabled": true, "adapter": "wg0", "programs": [NEW, GONE], "allow_lan": false }),
+        json!({ "cmd": "sites_set", "enabled": true, "blocked": ["example.com"], "allowed": [], "lists": ["ads"], "block_encrypted_dns": false }),
+        json!({ "cmd": "auto_rule_save", "rule": websites_rule() }),
     ]
 }
 
@@ -179,8 +235,23 @@ async fn answers_as_the_protocol_says() {
     ] {
         assert_eq!(ask(&fake, false, request).await.unwrap(), expected);
     }
+    let limit = ask(&fake, false, json!({ "cmd": "computer_limit" })).await.unwrap();
+    assert!(limit["active_download_bps"] == MIB && limit["source"] == "manual" && limit["x"].is_null());
+    let rules = ask(&fake, false, json!({ "cmd": "auto_rules" })).await.unwrap();
+    assert!(rules["rules"][0]["when"] == night_rule()["when"] && rules["rules"][0]["next_change"] == 9 && rules["rules"][0]["x"].is_null());
+    let asked = ask(&fake, false, json!({ "cmd": "ask" })).await.unwrap();
+    assert!(asked["mode"] == "ask" && asked["waiting"][0]["path"] == NEW && asked["answers"][0]["allow"] == false && asked["x"].is_null());
+    let countries = ask(&fake, false, json!({ "cmd": "countries" })).await.unwrap();
+    assert!(countries["codes"] == json!(["RU"]) && countries["x"].is_null());
+    let guard = ask(&fake, false, json!({ "cmd": "vpn_guard" })).await.unwrap();
+    assert!(guard["adapters"][0]["program"] == NEW && guard["adapters"][0]["x"].is_null() && guard["x"].is_null());
+    let sites = ask(&fake, false, json!({ "cmd": "sites" })).await.unwrap();
+    assert!(sites["blocked"] == json!(["example.com"]) && sites["lists"][0]["on"] == true && sites["recent"][0]["count"] == 2);
+    assert!(sites["x"].is_null() && sites["lists"][0]["file"].is_null());
+    let checked = ask(&fake, false, json!({ "cmd": "sites_check", "name": "a.example.com" })).await.unwrap();
+    assert_eq!(checked, json!({ "name": "a.example.com", "blocked": true, "reason": "user", "entry": "example.com" }));
     // Nothing that tells who uses this computer.
-    for request in [json!({ "cmd": "apps" }), json!({ "cmd": "connections", "app": null, "limit": 200 })] {
+    for request in [json!({ "cmd": "apps" }), json!({ "cmd": "ask" }), json!({ "cmd": "sites" }), json!({ "cmd": "connections", "app": null, "limit": 200 })] {
         assert!(!ask(&fake, false, request).await.unwrap().to_string().contains("user"));
     }
     *lock(&fake.stopped) = true;
@@ -215,8 +286,24 @@ async fn only_whole_paths_of_known_apps_count() {
             request["app"] = app.into();
             assert!(ask(&fake, true, request).await.unwrap_err().contains("does not know the app"), "{app}");
         }
+        let mut rule = night_rule();
+        rule["target"]["apps"] = json!([STEAM, app]);
+        assert!(ask(&fake, true, json!({ "cmd": "auto_rule_save", "rule": rule })).await.unwrap_err().contains("does not know the app"), "{app}");
+        for request in [
+            json!({ "cmd": "countries_set", "enabled": true, "codes": ["CN"], "except_apps": [FIREFOX, app] }),
+            json!({ "cmd": "ask_answer", "path": app, "allow": true, "for": "always" }),
+            json!({ "cmd": "ask_forget", "path": app }),
+            json!({ "cmd": "vpn_guard_set", "enabled": true, "adapter": "wg0", "programs": [STEAM, app], "allow_lan": true }),
+        ] {
+            assert!(ask(&fake, true, request).await.unwrap_err().contains("does not know the app"), "{app}");
+        }
     }
-    assert!(lock(&fake.asked).iter().all(|r| r["cmd"] == "apps"));
+    assert!(fake.changes().is_empty());
+    // Its rule can still be changed.
+    let mut rule = night_rule();
+    rule["target"]["apps"] = json!([STEAM, GONE]);
+    ask(&fake, true, json!({ "cmd": "auto_rule_save", "rule": rule })).await.unwrap();
+    assert_eq!(fake.changes().len(), 1);
     // Known, but this computer has no icon for it.
     assert_eq!(ask(&fake, false, json!({ "cmd": "icon", "app": STEAM })).await.unwrap(), json!({ "png": null }));
 }
@@ -242,7 +329,7 @@ async fn passes_changes_on_as_they_came() {
     assert_eq!(fake.changes(), changing_requests());
     // Something extra does not get through.
     ask(&fake, true, json!({ "cmd": "unblock", "app": FIREFOX, "more": 1 })).await.unwrap();
-    assert_eq!(fake.changes()[4], changing_requests()[1]);
+    assert_eq!(fake.changes()[14], changing_requests()[1]);
 }
 
 #[tokio::test]
@@ -271,10 +358,14 @@ async fn everyone_sees_the_lock_and_no_one_changes_a_locked_pc() {
 #[test]
 fn knows_what_follows_a_request() {
     let after = |request: Value| after(request.to_string().as_bytes());
-    assert_eq!(after(changing_requests()[1].clone()), After::Refresh);
+    for request in changing_requests() {
+        assert_eq!(after(request), After::Refresh);
+    }
     assert_eq!(after(json!({ "cmd": "signed", "command": "", "nonce": "", "signature": "" })), After::RefreshLock);
     assert_eq!(after(json!({ "cmd": "lock_request" })), After::AskForLock);
-    assert_eq!(after(json!({ "cmd": "lock" })), After::Nothing);
+    for cmd in ["lock", "auto_rules", "computer_limit", "countries", "ask", "vpn_guard", "sites", "sites_check"] {
+        assert_eq!(after(json!({ "cmd": cmd })), After::Nothing);
+    }
 }
 
 struct Pc {
@@ -620,6 +711,12 @@ async fn manages_a_locked_pc_with_signed_commands() {
     assert_eq!(viewer.remote.lock_status(&id).await.unwrap()["mine"], true);
     viewer.remote.request(&id, &block).await.unwrap();
     assert_eq!(lock(&windows).commands.pop().unwrap(), block);
+    // The longest list of websites still fits, also as text inside a signed command.
+    let names = |start: usize| (start..start + 500).map(|n| format!("{n:063}.{0}.{0}.{1}.com", "a".repeat(63), "b".repeat(57))).collect::<Vec<_>>();
+    let sites = json!({ "cmd": "sites_set", "enabled": true, "blocked": names(0), "allowed": names(500), "lists": [], "block_encrypted_dns": false });
+    assert!(sites.to_string().len() > 250_000);
+    viewer.remote.request(&id, &sites).await.unwrap();
+    assert_eq!(lock(&windows).commands.pop().unwrap(), sites);
 
     assert!(viewer.remote.lock_passcode(&id, Some("short")).await.unwrap_err().message.contains("at least 6"));
     viewer.remote.lock_passcode(&id, Some("secret1")).await.unwrap();

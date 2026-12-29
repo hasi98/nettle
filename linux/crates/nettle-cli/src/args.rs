@@ -14,6 +14,7 @@ Examples:
   nettle ports --public             What can other computers reach?
   nettle usage --by host --days 7   Where the traffic of this week went
   nettle block firefox --for 30m    Block an app for half an hour
+  nettle auto add block steam --days mon-fri --from 22:00 --to 07:00
   nettle apps --json | jq           Use the numbers in a script
 
 APP is a path, a name, or part of a name. `nettle help COMMAND` shows more examples.";
@@ -255,9 +256,21 @@ Examples:
     Unblock { app: String },
     /// List firewall rules
     Rules,
-    /// Limit an app's speed, for example --down 512K or --up 1.5M (bytes per second)
+    /// Limit the speed of an app or of the whole computer, for example --down 512K or --up 1.5M (bytes per second)
+    #[command(after_help = "\
+With --computer, all apps share the limit. Traffic in the local network is not slowed, and neither
+is SSH, so that a server stays reachable.
+
+Examples:
+  nettle limit steam --down 2M
+  nettle limit steam --off
+  nettle limit --computer --down 2M --up 500K")]
     Limit {
-        app: String,
+        #[arg(required_unless_present = "computer", conflicts_with = "computer")]
+        app: Option<String>,
+        /// The whole computer instead of one app
+        #[arg(long)]
+        computer: bool,
         /// Fastest download, for example 512K
         #[arg(long, value_name = "SPEED", value_parser = bytes)]
         down: Option<u64>,
@@ -270,7 +283,79 @@ Examples:
     },
     /// List speed limits
     Limits,
-    /// Remove every Nettle firewall rule and speed limit
+    /// List automatic rules, or change them: blocks and limits by time or by amount of data
+    #[command(after_help = "\
+A rule works together with the blocks and limits you set by hand: the strictest one applies.
+
+Examples:
+  nettle auto
+  nettle auto add block steam --days mon-fri --from 22:00 --to 07:00
+  nettle auto add limit firefox --down 500K --after 5G --per month
+  nettle auto off 2")]
+    Auto {
+        #[command(subcommand)]
+        change: Option<AutoChange>,
+    },
+    /// Show blocked countries, or change them
+    #[command(after_help = "\
+CODE has two letters, for example DE. Blocking counts in both directions and for all apps, except the
+ones you name. Addresses whose country is unknown, the local network and SSH to this computer
+always work.
+
+Examples:
+  nettle countries block CN RU
+  nettle countries except firefox
+  nettle countries off              Keeps the list for: nettle countries on")]
+    Countries {
+        #[command(subcommand)]
+        change: Option<CountryChange>,
+    },
+    /// Ask before a new program can use the internet
+    #[command(after_help = "\
+Everything that used the network before goes on working. A program that is new is refused until you
+allow it. If it does not connect by itself after that, try again in the program.
+
+Examples:
+  sudo nettle ask on
+  nettle ask                        Which programs wait for an answer
+  nettle ask allow curl --until-restart
+  nettle ask forget curl            Ask again the next time")]
+    Ask {
+        #[command(subcommand)]
+        change: Option<AskChange>,
+    },
+    /// Internet only through the VPN: when it drops, programs are blocked
+    #[command(after_help = "\
+While the VPN is down, only its own programs, the local network and SSH to this computer work.
+Without a change, this lists the network interfaces.
+
+Examples:
+  nettle vpn-guard on --adapter wg0
+  nettle vpn-guard on --adapter tun0 --program /usr/sbin/openvpn --no-lan
+  nettle vpn-guard off")]
+    VpnGuard {
+        #[command(subcommand)]
+        change: Option<GuardChange>,
+    },
+    /// Block websites, ads and trackers
+    #[command(after_help = "\
+A name includes everything below it: youtube.com also blocks m.youtube.com. Programs that use
+encrypted DNS of their own, and containers, are not covered.
+Block lists: ads, ads-strict, malware, adguard. They are downloaded only while they are on.
+
+Examples:
+  nettle sites block youtube.com
+  nettle sites allow example.com    Works also when a block list has it
+  nettle sites list on ads
+  nettle sites check example.com    Is it blocked, and why?
+  nettle sites off                  Keeps everything for: nettle sites on
+  nettle auto add block --site youtube.com --days mon-fri --from 09:00 --to 17:00")]
+    Sites {
+        #[command(subcommand)]
+        change: Option<SiteChange>,
+    },
+    /// Remove every block and speed limit, and turn off automatic rules, blocked countries and websites, asking and
+    /// the VPN guard
     Panic,
     /// Show the lock, or let only people with permission change anything
     #[command(after_help = "\
@@ -308,6 +393,109 @@ For the textfile collector of node_exporter:
         /// Refuse every change
         #[arg(long)]
         read_only: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CountryChange {
+    /// Block these countries too
+    Block {
+        #[arg(value_name = "CODE", required = true, value_parser = country)]
+        codes: Vec<String>,
+    },
+    /// Take these countries off the list
+    Unblock {
+        #[arg(value_name = "CODE", required = true, value_parser = country)]
+        codes: Vec<String>,
+    },
+    /// Let an app reach blocked countries
+    Except {
+        app: String,
+        /// Block them for this app again
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Block the countries on the list
+    On,
+    /// Block no country, and keep the list
+    Off,
+}
+
+#[derive(Subcommand)]
+pub enum AskChange {
+    /// Refuse new programs until you allow them
+    On,
+    /// Let every program connect. Keeps your answers
+    Off,
+    /// Let an app connect
+    Allow {
+        app: String,
+        /// Only until this computer restarts
+        #[arg(long)]
+        until_restart: bool,
+    },
+    /// Do not let an app connect
+    Block {
+        app: String,
+        /// Only until this computer restarts
+        #[arg(long)]
+        until_restart: bool,
+    },
+    /// Remove the answer about an app, so that it is asked about again
+    Forget { app: String },
+}
+
+#[derive(Subcommand)]
+pub enum GuardChange {
+    /// Allow the internet only through the VPN
+    On {
+        /// Network interface of the VPN, for example wg0 [default: the one from before]
+        #[arg(long, value_name = "NAME")]
+        adapter: Option<String>,
+        /// Program of the VPN, which may use any interface. Can be repeated [default: found by itself]
+        #[arg(long = "program", value_name = "APP")]
+        programs: Vec<String>,
+        /// Block the local network too
+        #[arg(long)]
+        no_lan: bool,
+    },
+    /// Allow the internet on every interface
+    Off,
+}
+
+#[derive(Subcommand)]
+pub enum SiteChange {
+    /// Block these websites too
+    Block {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Never block these websites because of a block list or a larger block
+    Allow {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Take websites off your own lists
+    Remove {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Turn a block list on or off, for example: nettle sites list on ads
+    List {
+        #[arg(value_enum)]
+        switch: Switch,
+        id: String,
+    },
+    /// Show whether a website is blocked, and why
+    Check { name: String },
+    /// Block what is on the lists
+    On,
+    /// Block no website, and keep the lists
+    Off,
+    /// Stop browsers from switching to encrypted DNS by themselves
+    EncryptedDns {
+        #[arg(value_enum)]
+        switch: Switch,
     },
 }
 
@@ -379,6 +567,80 @@ Examples:
     Off,
 }
 
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Action {
+    Block,
+    Limit,
+}
+
+/// 1 is Monday, 7 is Sunday.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Days(pub Vec<u8>);
+
+#[derive(Subcommand)]
+pub enum AutoChange {
+    /// Add a rule
+    #[command(after_help = "\
+A rule needs a time (--days, --from and --to) or an amount of data (--after and --per).
+Times are local. If --to is earlier than --from, it ends on the next day.
+The amount is download and upload together, without the local network.
+
+Examples:
+  nettle auto add block steam discord --days mon-fri --from 22:00 --to 07:00 --name Night
+  nettle auto add limit --computer --down 1M --from 09:00 --to 17:00
+  nettle auto add block firefox --after 2G --per day
+  nettle auto add block --site youtube.com --site reddit.com --days mon-fri --from 09:00 --to 17:00
+  nettle auto add limit --computer --down 500K --after 100G --per month --reset-day 15")]
+    Add(AutoAdd),
+    /// Turn a rule on
+    On { id: i64 },
+    /// Turn a rule off and keep it
+    Off { id: i64 },
+    /// Remove a rule
+    Rm { id: i64 },
+}
+
+#[derive(Args)]
+pub struct AutoAdd {
+    #[arg(value_enum)]
+    pub action: Action,
+    #[arg(value_name = "APP", required_unless_present_any = ["computer", "sites"], conflicts_with_all = ["computer", "sites"])]
+    pub apps: Vec<String>,
+    /// The whole computer instead of apps. It can only be limited
+    #[arg(long)]
+    pub computer: bool,
+    /// A website instead of apps. It can only be blocked, and at certain times. Can be repeated
+    #[arg(long = "site", value_name = "NAME", conflicts_with = "computer")]
+    pub sites: Vec<String>,
+    /// Fastest download, for example 512K (bytes per second)
+    #[arg(long, value_name = "SPEED", value_parser = bytes)]
+    pub down: Option<u64>,
+    /// Fastest upload
+    #[arg(long, value_name = "SPEED", value_parser = bytes)]
+    pub up: Option<u64>,
+    /// Days on which it starts, for example mon-fri or sat,sun [default: every day]
+    #[arg(long, value_parser = days, conflicts_with = "after")]
+    pub days: Option<Days>,
+    /// When it starts, for example 22:00
+    #[arg(long, value_name = "TIME", value_parser = time_of_day, requires = "to", conflicts_with = "after")]
+    pub from: Option<String>,
+    /// When it ends
+    #[arg(long, value_name = "TIME", value_parser = time_of_day, requires = "from", conflicts_with = "after")]
+    pub to: Option<String>,
+    /// Start when this much data is used, for example 5G
+    #[arg(long, value_name = "SIZE", value_parser = amount, requires = "per")]
+    pub after: Option<u64>,
+    /// Count the data per day, week or month
+    #[arg(long, value_enum, requires = "after")]
+    pub per: Option<Every>,
+    /// First day of the period: 1 to 31, or mon to sun [default: 1 or mon]
+    #[arg(long, value_name = "DAY", value_parser = start_day, requires = "after")]
+    pub reset_day: Option<StartDay>,
+    /// A name for the rule
+    #[arg(long)]
+    pub name: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum DeviceChange {
     /// Give a device a name. Without NAME, the name is removed
@@ -440,6 +702,15 @@ fn owner_name(text: &str) -> Result<String, String> {
     }
 }
 
+/// The service knows which codes exist.
+fn country(text: &str) -> Result<String, String> {
+    if text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Ok(text.to_ascii_uppercase())
+    } else {
+        Err("use a code of two letters, for example DE".into())
+    }
+}
+
 /// Reads times such as 90s, 30m, 2h or 1d.
 fn seconds(text: &str) -> Result<i64, String> {
     let units = [('s', 1), ('m', 60), ('h', 3600), ('d', 86_400)];
@@ -483,6 +754,42 @@ fn limit_size(text: &str) -> Result<u64, String> {
         0 => Err("this must be more than 0. To stop using a data plan: nettle plan off".into()),
         size => Ok(size),
     }
+}
+
+fn amount(text: &str) -> Result<u64, String> {
+    decimal_size(text).and_then(|size| if size == 0 { Err("this must be more than 0".into()) } else { Ok(size) })
+}
+
+/// Reads times such as 7:00 or 22:30.
+fn time_of_day(text: &str) -> Result<String, String> {
+    let number = |part: &str, below: u32| {
+        let digits = (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+        part.parse::<u32>().ok().filter(|n| digits && *n < below)
+    };
+    text.split_once(':')
+        .filter(|(_, minute)| minute.len() == 2)
+        .and_then(|(hour, minute)| Some(format!("{:02}:{:02}", number(hour, 24)?, number(minute, 60)?)))
+        .ok_or_else(|| "use hours and minutes from 00:00 to 23:59, for example 22:00".into())
+}
+
+/// Reads days such as mon-fri or sat,sun.
+fn days(text: &str) -> Result<Days, String> {
+    let day = |text: &str| match start_day(text.trim()) {
+        // Weeks begin on Monday here.
+        Ok(StartDay::Week(day)) => Ok(if day == 0 { 7 } else { day }),
+        _ => Err("use mon, tue, wed, thu, fri, sat and sun, for example mon-fri or sat,sun"),
+    };
+    let mut found = [false; 7];
+    for part in text.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let (mut now, last) = (day(first)?, day(last)?);
+        found[usize::from(now) - 1] = true;
+        while now != last {
+            now = now % 7 + 1;
+            found[usize::from(now) - 1] = true;
+        }
+    }
+    Ok(Days((1..=7).filter(|day| found[usize::from(*day) - 1]).collect()))
 }
 
 fn with_unit(text: &str, units: &[(char, f64)]) -> Option<f64> {
@@ -541,6 +848,14 @@ fn problem(cli: &Cli) -> Option<&'static str> {
         Command::Devices { change: Some(DeviceChange::Watch { switch: Switch::Off, every: Some(_) }), .. } => {
             return Some("--every is only for: nettle devices watch on");
         }
+        Command::Limit { computer: true, down: None, up: None, off: false, .. } => {
+            return Some("give a speed with --down or --up, or use --off");
+        }
+        Command::Auto { change: Some(AutoChange::Add(rule)) } => {
+            if let Some(problem) = auto_problem(rule) {
+                return Some(problem);
+            }
+        }
         Command::Plan { change: Some(PlanChange::Set { every, starts: Some(starts), .. }) } => match (every, starts) {
             (Some(Every::Day), _) => return Some("a daily plan starts at midnight, so leave out --starts"),
             (Some(Every::Week), StartDay::Month(_)) => {
@@ -556,10 +871,37 @@ fn problem(cli: &Cli) -> Option<&'static str> {
     (cli.csv && !has_table(&cli.command)).then_some("this command has no table to print as CSV. Try --json")
 }
 
+fn auto_problem(rule: &AutoAdd) -> Option<&'static str> {
+    let has_speed = rule.down.or(rule.up).is_some();
+    match (rule.per, rule.reset_day) {
+        _ if rule.computer && rule.action == Action::Block => Some("the whole computer can only be limited, not blocked"),
+        _ if !rule.sites.is_empty() && rule.action == Action::Limit => Some("websites can only be blocked, not limited"),
+        _ if !rule.sites.is_empty() && rule.after.is_some() => {
+            Some("websites can only be blocked at certain times, with --days, --from and --to")
+        }
+        _ if rule.action == Action::Block && has_speed => Some("--down and --up are only for: nettle auto add limit"),
+        _ if rule.action == Action::Limit && !has_speed => Some("give a speed with --down or --up"),
+        _ if rule.after.is_none() && rule.days.is_none() && rule.from.is_none() => {
+            Some("say when: --from and --to, --days, or --after and --per")
+        }
+        (Some(Every::Day), Some(_)) => Some("a day starts at midnight, so leave out --reset-day"),
+        (Some(Every::Week), Some(StartDay::Month(_))) => Some("a week starts on a day such as --reset-day mon"),
+        (Some(Every::Month), Some(StartDay::Week(_))) => {
+            Some("a month starts on a day from 1 to 31, such as --reset-day 15")
+        }
+        _ => None,
+    }
+}
+
 fn has_table(command: &Command) -> bool {
     match command {
         Command::Alerts(alerts) => !alerts.is_change(),
         Command::Devices { change, .. } => change.is_none(),
+        Command::Auto { change } => change.is_none(),
+        Command::Countries { change } => change.is_none(),
+        Command::Ask { change } => change.is_none(),
+        Command::VpnGuard { change } => change.is_none(),
+        Command::Sites { change } => change.is_none(),
         Command::Top { .. }
         | Command::Connections { .. }
         | Command::Ports { .. }
@@ -617,6 +959,23 @@ mod tests {
     }
 
     #[test]
+    fn reads_days_and_times_of_day() {
+        for (text, expected) in [
+            ("mon-fri", &[1, 2, 3, 4, 5][..]), ("sat,Sun", &[6, 7]), ("fri-mon", &[1, 5, 6, 7]), ("wed", &[3]),
+            ("mon-sun", &[1, 2, 3, 4, 5, 6, 7]), ("tue,mon-wed", &[1, 2, 3]),
+        ] {
+            assert_eq!(days(text), Ok(Days(expected.into())), "{text}");
+        }
+        for wrong in ["", "mon-", "mon,", "1", "mon-fri-sun", "daily"] {
+            assert!(days(wrong).is_err(), "{wrong}");
+        }
+        assert_eq!((time_of_day("7:05"), time_of_day("23:59")), (Ok("07:05".into()), Ok("23:59".into())));
+        for wrong in ["24:00", "7", "7:5", "12:60", "+1:00", "1:000", ":00", "é:00"] {
+            assert!(time_of_day(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn command_definitions_are_valid() {
         Cli::command().debug_assert();
         for right in [
@@ -634,6 +993,29 @@ mod tests {
             "nettle devices --json rename tv",
             "nettle devices watch on --every 10m",
             "nettle log --limit 5 --csv",
+            "nettle limit steam --down 1M",
+            "nettle limit --computer --down 2M --up 500K",
+            "nettle limit --computer --off",
+            "nettle auto --csv",
+            "nettle auto add block steam firefox --days mon-fri --from 22:00 --to 07:00 --name Night",
+            "nettle auto add block steam --days sat,sun",
+            "nettle auto add limit firefox --down 500K --after 5G --per month --reset-day 1",
+            "nettle auto add limit --computer --up 500K --after 5G --per week --reset-day mon",
+            "nettle auto off 3",
+            "nettle countries --csv",
+            "nettle countries block cn RU",
+            "nettle countries except firefox --remove",
+            "nettle countries off --json",
+            "nettle ask on",
+            "nettle ask allow curl --until-restart",
+            "nettle ask forget curl",
+            "nettle vpn-guard on",
+            "nettle vpn-guard on --adapter wg0 --program openvpn --program /opt/vpn --no-lan",
+            "nettle sites --csv",
+            "nettle sites block youtube.com reddit.com",
+            "nettle sites list on ads --json",
+            "nettle sites encrypted-dns off",
+            "nettle auto add block --site youtube.com --site a.com --days mon-fri --from 9:00 --to 17:00",
             "nettle lock --json",
             "nettle lock on --passcode",
             "nettle lock on --grant",
@@ -659,6 +1041,40 @@ mod tests {
             "nettle devices --interface eth0",
             "nettle devices --scan rename tv",
             "nettle devices watch off --every 10m",
+            "nettle limit",
+            "nettle limit --computer",
+            "nettle limit steam --computer --down 1M",
+            "nettle auto add block",
+            "nettle auto add block steam",
+            "nettle auto add block steam --computer --days mon",
+            "nettle auto add block --computer --days mon",
+            "nettle auto add block steam --days mon --down 1M",
+            "nettle auto add limit steam --days mon",
+            "nettle auto add block steam --from 22:00",
+            "nettle auto add block steam --after 5G",
+            "nettle auto add block steam --after 0G --per day",
+            "nettle auto add block steam --after 5G --per day --days mon",
+            "nettle auto add block steam --after 5G --per day --reset-day 1",
+            "nettle auto add block steam --after 5G --per week --reset-day 1",
+            "nettle auto add block steam --after 5G --per month --reset-day mon",
+            "nettle auto rm",
+            "nettle countries block",
+            "nettle countries block CHN",
+            "nettle countries block CN --csv",
+            "nettle ask curl",
+            "nettle ask allow",
+            "nettle ask forget curl --until-restart",
+            "nettle vpn-guard on wg0",
+            "nettle vpn-guard off --no-lan",
+            "nettle sites block",
+            "nettle sites list ads",
+            "nettle sites check a.com --csv",
+            "nettle auto add block steam --site youtube.com --days mon",
+            "nettle auto add block --computer --site youtube.com --days mon",
+            "nettle auto add limit --site youtube.com --down 1M --days mon",
+            "nettle auto add block --site youtube.com --after 5G --per day",
+            "nettle auto add block --site youtube.com",
+            "nettle auto rm 1 --csv",
             "nettle lock --csv",
             "nettle lock on secret1",
             "nettle lock open secret1",

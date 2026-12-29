@@ -15,3 +15,4 @@ pub mod rdns;
 pub mod ring_buffer;
 pub mod storage;
 pub mod mac_vendors;
+pub mod web;

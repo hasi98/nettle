@@ -1,6 +1,6 @@
 # Nettle for Linux
 
-Nettle shows which program, service, container or user is using the network, with whom it talks, and how much data it moved, live and for the past year. It can also block an app, limit its speed, and warn about things that are new or unusual.
+Nettle shows which program, service, container or user is using the network, with whom it talks, and how much data it moved, live and for the past year. It can also block an app, limit its speed or that of the whole computer, do so by time or by amount of data, block countries, ask before a new program connects, keep the internet inside a VPN, block websites, ads and trackers, and warn about things that are new or unusual.
 
 It has two parts: `nettled`, a systemd service that counts traffic inside the kernel with eBPF, and `nettle`, the command that shows the results. Everything stays on the computer. There is no account and no cloud.
 
@@ -133,7 +133,7 @@ nettle usage firefox --by host --days 7
 | 7 days | Traffic per minute |
 | 30 days | Hosts, countries, networks and ports |
 | 90 days | Alerts |
-| 180 days | Changes to blocks, limits and the lock |
+| 180 days | Changes to blocks, limits, automatic rules, who may connect, and the lock |
 | 1 year | Traffic per hour, and per service and user |
 | Always | Daily totals per app |
 
@@ -146,16 +146,123 @@ nettle limit steam --down 2M --up 512K  # bytes per second; --off removes it
 nettle rules
 nettle limits
 nettle log                              # what was changed
-nettle panic                            # remove every block and limit
+nettle panic                            # remove every block and limit, turn off everything below
 ```
 
 APP is a path, a name, or part of a name. If it fits several programs, nothing happens and Nettle lists their paths. This is normal for `apt`, which downloads with several small programs, and for a program that is installed twice. Blocks and limits return after a restart. They end when the service stops, so `sudo systemctl stop nettled` always frees the network. Traffic inside the computer is never blocked or limited. SSH, systemd and network managers are refused, so you cannot lock yourself out that way.
 
 A rule applies to a program file. Blocking `python3` blocks every Python script. Use a normal firewall for rules about ports and addresses; Nettle does not replace one.
 
+### The whole computer
+
+```bash
+nettle limit --computer --down 2M --up 500K
+nettle limit --computer --off
+```
+
+All apps share this limit, also those in containers. A limit of one app works inside it.
+
+- The local network, DNS and DHCP are never slowed, and neither is traffic inside the computer.
+- The SSH server is not slowed, so that you can always reach the computer. This includes `scp` and `sftp` to it.
+- Packets of up to 128 bytes, such as acknowledgements, always pass. They count, but with a low limit and a very fast transfer in the other direction the total can go above the limit.
+- Through a VPN, traffic counts once.
+
+## Automatic rules
+
+A rule blocks or limits by time, or when an amount of data is used up.
+
+```bash
+nettle auto                             # list them
+nettle auto add block steam --days mon-fri --from 22:00 --to 07:00
+nettle auto add limit firefox --down 500K --after 5G --per month
+nettle auto add limit --computer --down 1M --after 100G --per month --reset-day 15
+nettle auto off 2                       # or on, rm
+```
+
+- When `--to` is earlier than `--from`, the rule ends on the next day. Without times it lasts all day, without `--days` it applies every day.
+- Data is download and upload together, for all apps of the rule, without the local network. When it is used up you get one alert, and the rule stays active until the next period.
+- Rules work together with your own blocks and limits, and never change them. The strictest one applies.
+- Changes of the clock and the time zone are noticed within a few seconds. Someone who may change them can shift a schedule.
+- `nettle panic` turns all rules off and keeps them, so `nettle auto on` brings them back.
+
+## Who may connect
+
+Three switches decide for all programs at once. All are off until you turn them on, and end when the service stops. They never block traffic inside the computer, the local network, DHCP, and the SSH server, so that you can always reach the computer. `nettle panic` turns all three off and keeps their settings.
+
+### Countries
+
+```bash
+nettle countries block CN RU
+nettle countries except firefox         # this app may; --remove ends that
+nettle countries                        # the list, and what was blocked today
+nettle countries off                    # keeps the list; on brings it back
+```
+
+Both directions are blocked, also for containers. Open connections stop. An address whose country is unknown is never blocked, and neither are your DNS servers. The countries come from the free list of DB-IP, so this needs `geoip_auto_download`. The list is not exact, and a VPN or a content network can hide where a server really is.
+
+### Ask before connecting
+
+```bash
+sudo nettle ask on
+nettle ask                              # who waits, and your answers
+nettle ask allow curl                   # or block; --until-restart
+nettle ask forget curl                  # ask again
+nettle alerts --follow                  # shows new questions too
+```
+
+Turning it on allows every program that Nettle has seen before, and a few parts of the system: name lookup, network managers, the clock, SSH and package managers. A program that comes later is refused at once and listed. If it does not connect by itself after you allow it, try again in the program.
+
+- **On a server, nobody may be there to answer.** A backup, a cron job or a deployment with a new program fails until you allow it. Let Nettle run for some days first, so that it knows your programs, or allow them in advance by path.
+- Only outgoing connections are asked about. Who may come in is the business of your firewall.
+- Scripts count as the program that runs them: allowing `python3` allows every Python script.
+- A program that an update replaced stays allowed. Its first try right after the update can fail. Nettle does not check what is in a file, so another program at an allowed path is allowed too.
+- Containers with a network of their own are not asked about. Programs in containers that share the network of the host are.
+- A new program may ask your DNS servers for names, so that Nettle can tell where it wants to go.
+
+### VPN guard
+
+```bash
+nettle vpn-guard                        # network interfaces, likely VPNs first
+nettle vpn-guard on --adapter wg0
+nettle vpn-guard on --adapter tun0 --program /usr/sbin/openvpn
+nettle vpn-guard off
+```
+
+Programs reach the internet only through this interface. While it is down or missing, the internet is blocked. When the VPN makes it again, everything works again. The interface is remembered by its name.
+
+- `--program` is the program of the VPN, such as `openvpn` or `tailscaled`. It may use every interface, because it has to reach its server. Nettle finds it by itself while the VPN runs. WireGuard in the kernel needs none.
+- **DNS**: while the VPN is down, all programs may ask your DNS servers, because the VPN has to find its server. While it is up, DNS outside of it is blocked, also through your router. If names stop working, the VPN does not set a DNS server of its own.
+- `--no-lan` blocks the local network too.
+- It covers programs in the network of the host. Containers with a network of their own, virtual machines and traffic that is only forwarded are not covered. The same is true for the short time while the service restarts.
+- SSH from the internet still works past the VPN.
+
+## Websites, ads and trackers
+
+```bash
+nettle sites block youtube.com          # with everything below it, such as m.youtube.com
+nettle sites allow example.com          # also when a block list has it
+nettle sites remove youtube.com         # take it off your lists
+nettle sites list on ads                # or ads-strict, malware, adguard
+nettle sites check example.com          # is it blocked, and why?
+nettle sites                            # lists, and what was blocked just now
+nettle sites off                        # keeps everything; on brings it back
+nettle auto add block --site youtube.com --days mon-fri --from 09:00 --to 17:00
+```
+
+Programs on this computer then get no address for these names. For that, Nettle passes their DNS questions on to the same DNS server as before, and answers those about blocked websites itself. Your own entries win over the block lists, and the more exact one wins. A page that is already open can go on working for a while.
+
+- **Block lists** come from HaGeZi and AdGuard. A list is downloaded when you turn it on, and then once a day. Its host sees the address of this computer, as with any website. `ads-strict` may break some pages.
+- **Automatic rules** block their websites also after `nettle sites off`, and when you allowed the same website. A website below it that you allowed works while `nettle sites` is on.
+- **Encrypted DNS**: `nettle sites encrypted-dns on` keeps browsers from switching to it by themselves. If you turned it on by hand in a browser, that browser is not covered: turn it off there.
+- Containers and virtual machines with a network of their own are not covered.
+- Blocked names are kept only in memory, the last 100 of them. They are never in the log.
+- When the service stops, crashes or hangs, names are looked up as before. `nettle panic` turns it off and keeps your lists.
+- Blocks, asking and the VPN guard apply to DNS questions as before.
+- On Fedora, Arch and others where `hosts` in `/etc/nsswitch.conf` has `resolve`, programs ask systemd-resolved without DNS, and Nettle does not see most of that. `nettle sites` tells you.
+
 ## Lock
 
-With the lock on, members of the `nettle` group can still look at everything, but blocks, limits and settings can only be changed with permission. This is useful for a child's computer, or one that several people share.
+With the lock on, members of the `nettle` group can still look at everything, but blocks, limits, automatic rules, answers about new programs, blocked websites and settings can only be changed with permission. Automatic rules keep working. This is useful for a child's computer, or one that several people share.
 
 ```bash
 sudo nettle lock on --passcode          # asks for a passcode that opens the lock
@@ -194,7 +301,7 @@ nettle alerts --disable spike           # --enable
 | `new-app` | a program used the network for the first time |
 | `new-hosts` | an app contacted hosts it never contacted before |
 | `spike` | an app moved much more than it usually does |
-| `data-plan` | 75, 90 or 100 percent of the data plan is used |
+| `data-plan` | 75, 90 or 100 percent of the data plan is used, or all data of an automatic rule |
 | `new-device` | an unknown device joined the network |
 
 Nettle learns first: apps from the first hour are not reported, and `new-hosts` needs a week of history. It looks for alerts every 30 seconds.
@@ -240,7 +347,7 @@ nettle usage --by day --days 30 --csv > month.csv
 
 ## Prometheus
 
-`nettle metrics` prints counters per app and per service, uncounted packets, blocks, limits and unread alerts.
+`nettle metrics` prints counters per app and per service, uncounted packets, blocks, limits, active automatic rules and unread alerts.
 
 **Let Prometheus fetch them.** Set `"metrics_listen": "127.0.0.1:9477"` in the settings below, restart the service, and add:
 
@@ -276,7 +383,7 @@ Optional, in `/etc/nettle/config.json`. Restart the service after a change: `sud
 { "reverse_dns": false, "metrics_listen": "127.0.0.1:9477" }
 ```
 
-The DNS questions and the monthly download are all that the service sends out by itself.
+The DNS questions, the monthly download, and block lists that you turned on are all that the service sends out by itself.
 
 ## Desktop app
 
@@ -306,18 +413,25 @@ command="nettle bridge --read-only",restrict ssh-ed25519 AAAA...
 
 `nettled` runs as root, but with only the rights it needs: loading its kernel programs (`CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`), seeing which program owns a connection (`CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`), and sharing its socket (`CAP_CHOWN`). It can write only to `/var/lib/nettle` and `/run/nettle`. The comments in `nettled.service` explain each restriction.
 
-Nettle never reads what is inside connections, except DNS answers, which it needs for host names. Command lines and environment variables are never shown or stored.
+Nettle never reads what is inside connections, except DNS answers, which it needs for host names, and DNS questions while websites are blocked. Command lines and environment variables are never shown or stored.
 
 ## Known gaps
 
 - Only TCP and UDP of programs on this computer are counted. Ping, and traffic that is only forwarded, such as that of virtual machines or a router, is not.
 - Sizes include packet headers, so they are a few percent above the size of a file.
 - Scripts appear as `python3`, `node` or `java`. `--by service` or `--by process` often says more.
-- A program inside a container is merged with a program at the same path on the host. `--by service` keeps them apart. Programs on Btrfs or overlay filesystems may not match a block that is given by path.
+- A program inside a container is merged with a program at the same path on the host. `--by service` keeps them apart. Programs on overlay filesystems may not match a block that is given by path.
 - When systemd opens a port for a service, what arrives before the service accepts its first connection is counted for systemd. Later connections are counted for the service from the first byte.
 - Some kernels cannot tell who accepts a connection, or cannot show Multipath TCP. The service then says so in `journalctl -u nettled`.
 - Programs that use encrypted DNS hide host names. Nettle then uses reverse DNS, which is less exact.
 - Download limits drop packets that already arrived, so they are less exact than upload limits.
+- Limits hold on average. A short burst can be faster, and not every packet is slowed.
+- With rootless containers, traffic can count twice towards the limit of the whole computer, because a program of the host passes it on. The encrypted packets of IPsec are not counted.
+- What the kernel sends by itself, and traffic that is only forwarded, is not stopped by blocked countries, asking or the VPN guard.
+- With a VPN over IPsec, the VPN guard may not see packets that go outside the tunnel, because IPsec often has no interface of its own.
+- A program that ends within a moment of being refused can be missing in the list of questions. It stays blocked.
+- Blocking websites does not cover DNS over TLS in systemd-resolved, DNS servers that systemd-resolved got for one interface when a program does not ask through `/etc/resolv.conf`, link-local DNS servers (`fe80::`), and sockets that are tied to an interface or an address. The first question to a DNS server that is not in the settings of this computer passes.
+- While websites are blocked, a program that asks its DNS socket for the address of the other side sees `127.0.0.1`.
 - The Windows app has a map, firewall presets with the DISA STIG check, and app icons. These commands do not.
 
 ## Problems
@@ -354,6 +468,8 @@ This folder is a Cargo workspace of its own, with its own copy of the shared cod
 | --- | --- |
 | `crates/nettle-core` | Storage, alerts, data plan, DNS and GeoIP, app identity |
 | `crates/nettle-lock` | What a locked computer and the PC that manages it agree on |
+| `crates/nettle-rules` | When an automatic rule applies, and which limit wins |
+| `crates/nettle-sites` | Names of websites, block lists, and what is blocked |
 | `crates/nettled` | The service and its kernel programs |
 | `crates/nettle-cli` | The `nettle` command |
 | `gui` | The desktop app, a separate package |

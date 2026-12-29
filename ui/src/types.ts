@@ -125,6 +125,8 @@ export interface UiSettings {
   geoip_auto_download: boolean;
   autostart_prompted: boolean;
   desktop_notifications_enabled: boolean;
+  mode_notifications?: boolean;
+  mode_effects?: "off" | "subtle" | "enhanced";
   notification_duration_secs?: number;
   auto_check_updates?: boolean;
   binary_units?: boolean;

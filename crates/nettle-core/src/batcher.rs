@@ -2,10 +2,12 @@
 
 //! In-memory event batcher that aggregates capture events before flushing to SQLite.
 
+use std::collections::HashSet;
+
 use crate::app_id::AppIdentifier;
 use crate::capture::{CaptureEvent, Direction};
 use crate::storage::{
-    local_midnight_utc, normalize_ip, AppBatchEntry, AppDomainKey, AppDomainTotals,
+    is_local_or_lan_ip, local_midnight_utc, normalize_ip, AppBatchEntry, AppDomainKey, AppDomainTotals,
     ConnectionKey, ConnectionTotals, FlushBatch,
 };
 
@@ -128,6 +130,34 @@ impl EventBatcher {
         (app.exe_path, app.name)
     }
 
+    /// Path and name of the apps that may not be in the database yet.
+    pub fn pending_apps(&self) -> Vec<(String, String)> {
+        self.pending.apps.iter().map(|(path, app)| (path.clone(), app.name.clone())).collect()
+    }
+
+    /// Traffic that is not in the database yet, counted as `Database::read_internet_bytes` does.
+    /// `apps` are lower-case paths.
+    pub fn pending_internet_bytes(&self, apps: Option<&HashSet<String>>, from_ts: i64) -> u64 {
+        let wanted = |path: &str| apps.is_none_or(|apps| apps.contains(&path.to_lowercase()));
+        let total: u64 = self
+            .pending
+            .usage_1m
+            .iter()
+            .filter(|((path, minute), _)| *minute >= from_ts && wanted(path))
+            .map(|(_, (down, up))| down + up)
+            .sum();
+        let local: u64 = self
+            .pending
+            .connections
+            .iter()
+            .filter(|(key, c)| {
+                c.last_seen >= from_ts && is_local_or_lan_ip(&key.remote_addr) && wanted(&key.exe_path)
+            })
+            .map(|(_, c)| c.bytes_down + c.bytes_up)
+            .sum();
+        total.saturating_sub(local)
+    }
+
     pub fn take_batch(&mut self) -> FlushBatch {
         let mut batch = std::mem::take(&mut self.pending);
         for (exe_path, app) in &mut batch.apps {
@@ -180,6 +210,16 @@ mod tests {
             timestamp: 1_796_900_001,
         };
 
+        batcher.record(&recv_event, 0);
+        batcher.record(&send_event, 0);
+
+        let own = HashSet::from([batcher.pending.apps.keys().next().unwrap().to_lowercase()]);
+        batcher.record(&CaptureEvent { remote_addr: lan, ..recv_event }, 0);
+        assert_eq!(batcher.pending_internet_bytes(None, 0), 1_002_500);
+        assert_eq!(batcher.pending_internet_bytes(Some(&own), 1_796_899_800), 1_002_500);
+        assert_eq!(batcher.pending_internet_bytes(Some(&HashSet::new()), 0), 0);
+        assert_eq!(batcher.pending_internet_bytes(None, 1_796_900_100), 0);
+        batcher.take_batch();
         batcher.record(&recv_event, 0);
         batcher.record(&send_event, 0);
 

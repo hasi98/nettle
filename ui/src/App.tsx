@@ -24,12 +24,17 @@ import { reportOpening } from "./utils/openingTiming";
 import { initialTheme, resolveIsDark, useAppearance } from "./appearance";
 import { setUseBinaryUnits } from "./utils/format";
 import { preview } from "./utils/ask";
+import { askPopup, localProtection } from "./remoteApi";
 import { sampleApps } from "./sampleTraffic";
+import type { PartId } from "./components/protection/logic";
 import { TopBar, type NavTab } from "./components/TopBar";
+import { NetworkModes } from "./networkMode";
+import { GamingProvider } from "./components/protection/GamingSetup";
 import { InstalledServiceNotice } from "./components/InstalledServiceNotice";
 import { WorkspaceBoundary, WorkspaceError, WorkspaceLoading } from "./components/WorkspaceLoading";
 const TrafficView = lazy(() => import("./components/TrafficView").then(m => ({ default: m.TrafficView })));
 const FirewallAppsView = lazy(() => import("./components/FirewallAppsView").then(m => ({ default: m.FirewallAppsView })));
+const ProtectionPage = lazy(() => import("./components/protection/ProtectionPage").then(m => ({ default: m.ProtectionPage })));
 const AppDetailView = lazy(() => import("./components/AppDetailView").then(m => ({ default: m.AppDetailView })));
 const ConnectionsView = lazy(() => import("./components/ConnectionsView").then(m => ({ default: m.ConnectionsView })));
 const AlertsView = lazy(() => import("./components/AlertsView").then(m => ({ default: m.AlertsView })));
@@ -41,6 +46,7 @@ const LockRequest = lazy(() => import("./components/lock/LockRequest").then(m =>
 const UnlockPrompt = lazy(() => import("./components/lock/LockDialog").then(m => ({ default: m.UnlockPrompt })));
 import type { SettingsSection } from "./components/SettingsModal";
 const SettingsModal = lazy(() => import("./components/SettingsModal").then(m => ({ default: m.SettingsModal })));
+const AskPopup = lazy(() => import("./components/protection/AskPopup").then(m => ({ default: m.AskPopup })));
 const ToastPopupView = lazy(() => import("./components/ToastPopupView").then(m => ({ default: m.ToastPopupView })));
 
 
@@ -52,6 +58,9 @@ function AppContent() {
   const viewParam = new URLSearchParams(window.location.search).get("view");
   if (viewParam === "toast") {
     return <Suspense fallback={null}><ToastPopupView /></Suspense>;
+  }
+  if (viewParam === "ask") {
+    return <Suspense fallback={null}><AskPopup /></Suspense>;
   }
 
   return <MainApp />;
@@ -119,12 +128,43 @@ function MainApp() {
   const [alertsResp, setAlertsResp] = useState<AlertsResponse | null>(null);
   const [awaySummary, setAwaySummary] = useState<AwaySummary | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<number | null>(null);
+  /** What the Protection page shows. A new object opens it again. */
+  const [shownPart, setShownPart] = useState<{ part: PartId | null }>({ part: null });
+  const [waitingPrograms, setWaitingPrograms] = useState(0);
+  const showProtection = useCallback((part: PartId | null) => {
+    setActiveTab("protection");
+    setSelectedApp(null);
+    setShownPart({ part });
+  }, []);
+  /** Counts how often the unlock window was asked for. */
+  const [unlockTurn, setUnlockTurn] = useState(0);
   const [showAutostartPrompt, setShowAutostartPrompt] = useState(false);
   const [fwStatus, setFwStatus] = useState<FirewallStatus | null>(null);
   const [fwRules, setFwRules] = useState<FwRuleRow[]>([]);
   const [fwLogs, setFwLogs] = useState<FwLogRow[]>([]);
 
   const themeKey = useAppearance(settings, osReduceTransparency);
+  const [updatesReady, setUpdatesReady] = useState(false);
+  const checkedUpdates = useRef(false);
+
+  useEffect(() => {
+    if (!updatesReady || settings.auto_check_updates === false || checkedUpdates.current) return;
+    let disposed = false;
+    let timer: number | undefined;
+    async function checkWhenUnmetered() {
+      const state = await invoke<{ active: { id: string } | null }>("get_modes").catch(() => null);
+      if (disposed) return;
+      if (state?.active?.id === "hotspot") {
+        timer = window.setTimeout(checkWhenUnmetered, 60000);
+        return;
+      }
+      checkedUpdates.current = true;
+      const result = await invoke<UpdateCheckResult>("check_for_updates").catch(() => null);
+      if (!disposed && result?.update_available) setAvailableUpdate(result);
+    }
+    void checkWhenUnmetered();
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [updatesReady, settings.auto_check_updates]);
 
   useEffect(() => {
     invoke<UiSettings>("get_ui_settings")
@@ -133,13 +173,7 @@ function MainApp() {
         if (!s.autostart_prompted) {
           setShowAutostartPrompt(true);
         }
-        if (s.auto_check_updates ?? true) {
-          invoke<UpdateCheckResult>("check_for_updates")
-            .then((res) => {
-              if (res.update_available) setAvailableUpdate(res);
-            })
-            .catch(() => {});
-        }
+        setUpdatesReady(true);
       })
       .catch(() => {});
     invoke<boolean>("get_os_reduce_transparency")
@@ -163,6 +197,17 @@ function MainApp() {
     ];
     return () => { for (const pending of listeners) void pending.then(fn => fn()); };
   }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    // The window that asks about a new program can open this one, which then finds here what to show.
+    const take = () => void askPopup.takePending().then(pending => {
+      if (!pending) return;
+      showProtection("ask");
+      if (pending.unlock) setUnlockTurn(n => n + 1);
+    }, () => {});
+    return askPopup.onOpen(take, take);
+  }, [showProtection]);
 
   const refreshFirewall = useCallback(async () => {
     try {
@@ -196,6 +241,8 @@ function MainApp() {
         setAlertsLoad("ready");
       }).catch(() => setAlertsLoad(previous => previous === "ready" ? previous : "error")),
       invoke<FirewallStatus>("get_firewall_status").then(setFwStatus).catch(() => {}),
+      // An older service has no Protection.
+      localProtection.ask().then(a => setWaitingPrograms(a.on ? a.waiting.length : 0), () => setWaitingPrograms(0)),
     ]);
   }, []);
 
@@ -204,6 +251,7 @@ function MainApp() {
   }, [activeTab, paused, refreshFirewall]);
 
   useEffect(() => {
+    if (!isTauri()) return;
     if (!paused) void refreshSnapshots();
 
     const unlistenConn = listen<ConnectionStateEvent>(
@@ -343,12 +391,15 @@ function MainApp() {
         />
       </div>
 
+      <GamingProvider apps={apps}>
+      <NetworkModes effects={settings.mode_effects ?? "subtle"} manage={() => showProtection("modes")}>
       <div className="studio relative z-10 h-full flex flex-col">
         <TopBar
           activeTab={activeTab}
           onSelectTab={(tab) => {
             setActiveTab(tab);
             setSelectedApp(null);
+            setShownPart({ part: null });
           }}
           onOpenSettings={() => {
             openSettings("general");
@@ -362,6 +413,7 @@ function MainApp() {
           fwStatus={fwStatus}
           demoMode={demoMode || preview}
           unreadAlerts={alertsResp?.unread_count ?? 0}
+          waitingPrograms={waitingPrograms}
           updateVersion={availableUpdate?.update_available ? availableUpdate.latest_version : null}
         />
 
@@ -472,18 +524,19 @@ function MainApp() {
           </div>
         )}
 
-        {(isTauri() || preview) && (activeTab === "protect" || activeTab === "remote") && <Suspense fallback={null}><LockStrip /></Suspense>}
+        {(isTauri() || preview) && (activeTab === "protect" || activeTab === "protection" || activeTab === "remote") && <Suspense fallback={null}><LockStrip /></Suspense>}
 
         {/* Active Workspace */}
         <main data-view={activeTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {activeTab !== "traffic" && !selectedApp && (
             <div className="section-heading">
-                <h1>{{protect: "Firewall", connections: "Connections", devices: "Devices", remote: "Remote", alerts: "Alerts"}[activeTab]}</h1>
-                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : activeTab === "remote" ? "Other computers running Nettle" : "Review changes in network activity"}</span>
+                <h1>{{protect: "Firewall", protection: "Protection", connections: "Connections", devices: "Devices", remote: "Remote", alerts: "Alerts"}[activeTab]}</h1>
+                <span>{activeTab === "protect" ? "Manage network access by application" : activeTab === "protection" ? "Decide what may connect" : activeTab === "connections" ? "Explore destinations and services" : activeTab === "devices" ? "Local network inventory" : activeTab === "remote" ? "Other computers running Nettle" : "Review changes in network activity"}</span>
             </div>
           )}
           <WorkspaceBoundary key={activeTab}><Suspense fallback={<WorkspaceLoading tab={activeTab} />}>
           {activeTab === "devices" && <DevicesView paused={paused} />}
+          {activeTab === "protection" && <ProtectionPage apps={apps} show={shownPart} notifications={settings.desktop_notifications_enabled} onWaiting={setWaitingPrograms} />}
           {activeTab === "remote" && <RemoteView paused={paused} themeKey={themeKey} />}
           {activeTab === "traffic" &&
             (selectedApp ? (
@@ -530,6 +583,7 @@ function MainApp() {
                 logs={fwLogs}
                 onSelectApp={setSelectedApp}
                 onRefresh={refreshFirewall}
+                onShowProtection={() => showProtection("ask")}
               />
             ))}
 
@@ -561,8 +615,10 @@ function MainApp() {
           </Suspense></WorkspaceBoundary>
         </main>
       </div>
+      </NetworkModes>
+      </GamingProvider>
 
-      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /><LockRequest /><UnlockPrompt window="main" /></Suspense>}
+      {(isTauri() || preview) && <Suspense fallback={null}><PairRequest /><LockRequest /><UnlockPrompt window="main" turn={unlockTurn} /></Suspense>}
       {settingsOpen && <Suspense fallback={null}><SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}

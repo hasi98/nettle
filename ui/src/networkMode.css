@@ -1,0 +1,67 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.network-shell {
+  height: 100%;
+  --mode-accent: var(--accent);
+  --mode-text: var(--accent-text);
+  --mode-tint: color-mix(in srgb, var(--mode-accent) 14%, transparent);
+  --mode-edge: color-mix(in srgb, var(--mode-accent) 32%, transparent);
+  --halo: 0 0 0 transparent;
+}
+.network-shell[data-mode=gaming] { --mode-accent:#9b67ff; --mode-text:#c7a8ff; }
+.network-shell[data-mode=work] { --mode-accent:#469bff; --mode-text:#82beff; }
+.network-shell[data-mode=hotspot] { --mode-accent:#f8aa29; --mode-text:#ffc562; }
+:root[data-theme=light] .network-shell[data-mode=gaming] { --mode-text:#6637ba; }
+:root[data-theme=light] .network-shell[data-mode=work] { --mode-text:#165eac; }
+:root[data-theme=light] .network-shell[data-mode=hotspot] { --mode-text:#8b5100; }
+.network-shell:not([data-mode=normal],[data-effects=off]) { --halo:0 0 10px var(--mode-tint); }
+.network-shell::after {
+  content:""; position:absolute; inset:0; z-index:40; pointer-events:none;
+  transition:box-shadow .3s ease;
+}
+.network-shell:not([data-mode=normal])[data-effects=subtle]::after {
+  box-shadow:inset 0 0 0 1px var(--mode-edge),inset 0 0 17px var(--mode-tint);
+}
+.network-shell:not([data-mode=normal])[data-effects=enhanced]::after {
+  box-shadow:inset 0 0 0 2px var(--mode-edge), inset 0 0 32px var(--mode-edge), inset 0 10px 64px var(--mode-tint);
+}
+.network-shell:not([data-mode=normal],[data-effects=off]) .mast-brand > div:first-child { filter:drop-shadow(0 0 5px var(--mode-accent)); }
+.network-shell:not([data-mode=normal],[data-effects=off]) .mast nav [aria-current=page] {
+  color:var(--mode-text) !important; background:var(--mode-tint) !important;
+}
+.nm-menu { position:relative; }
+.nm-trigger,.nm-options button,.nm-manage { display:inline-flex; align-items:center; justify-content:center; gap:6px; border-radius:7px; cursor:pointer; white-space:nowrap; font-weight:500; transition:background .18s,box-shadow .18s,color .18s; }
+.nm-trigger,.nm-options button[aria-pressed=true] {
+  background:var(--mode-tint); color:var(--mode-text); box-shadow:inset 0 0 0 1px var(--mode-edge),var(--halo);
+}
+.nm-trigger { height:27px; padding:0 7px; gap:4px; }
+.mast .nm-trigger svg:last-child { width:11px; height:11px; }
+.nm-options { display:flex; gap:4px; }
+.nm-options button { padding:6px 11px; color:var(--text-secondary); }
+.nm-options button:disabled { cursor:wait; }
+.nm-manage { color:var(--mode-text); font-size:12px; padding:5px 6px; }
+.nm-trigger:hover,.nm-options button:hover,.nm-manage:hover { background-color:var(--glass-hover); color:var(--text-primary); }
+.nm-panel { position:absolute; left:0; top:calc(100% + 8px); width:238px; padding:12px; background:var(--chart-surface); color:var(--text-primary); border:1px solid var(--glass-border); border-radius:12px; box-shadow:0 12px 34px #0003; }
+.nm-panel strong { display:block; margin:0 6px 9px; font-size:13px; }
+.nm-panel .nm-options { flex-direction:column; border-bottom:1px solid var(--glass-border); padding-bottom:8px; margin-bottom:9px; }
+.nm-panel .nm-options button { justify-content:flex-start; padding:8px; gap:10px; }
+.nm-panel .nm-options button span { margin-left:auto; }
+.nm-panel p { color:var(--text-secondary); margin:4px 6px; line-height:1.45; overflow-wrap:anywhere; }
+.nm-error { position:absolute; bottom:20px; left:50%; transform:translateX(-50%); padding:10px 16px; z-index:60; background:var(--chart-surface); color:var(--status-err); border:1px solid currentColor; border-radius:9px; font-size:13px; }
+@media(max-width:1230px) {
+  .mast:has(.nm-menu) .mast-name { flex-direction:column; align-items:flex-start; gap:1px; }
+  .mast:has(.nm-menu) .mast-name .tracking-tight { font-size:14px; }
+  .mast:has(.nm-menu) .update-pill span { display:none; }
+}
+@media(max-width:1130px) {
+  .mast:has(.nm-menu):has(.update-pill) nav svg { display:none; }
+  .mast:has(.nm-menu) nav { gap:3px; }
+  .mast:has(.nm-menu) nav button { padding-inline:7px; }
+}
+@media(max-width:1000px) {
+  .mast:has(.nm-menu) nav button { padding-inline:7px; }
+  .mast:has(.nm-menu) .mast-brand { gap:6px; }
+  .nm-trigger span { display:none; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .network-shell::after,.nm-options button,.nm-trigger,.nm-manage { transition:none; }
+}

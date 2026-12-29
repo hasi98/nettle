@@ -25,7 +25,7 @@ use nettle_core::usage_labels::LabelUsage;
 use serde::Deserialize;
 
 use crate::api;
-use crate::capture::{self, Apps, Flow, Message};
+use crate::capture::{self, Apps, Flow, Message, Parts};
 use crate::devices::Devices;
 use crate::enforce::Enforcer;
 use crate::history::Unsaved;
@@ -33,8 +33,11 @@ use crate::live::Live;
 use crate::lock::Lock;
 use crate::lock_file::LockFile;
 use crate::now_utc_secs;
+use crate::protection::Protection;
 use crate::recent::Recent;
 use crate::rules::Rules;
+use crate::shield::{self, Shield};
+use crate::sites::{Sites, ThisComputer};
 use crate::who::Who;
 use crate::{alerts, metrics};
 
@@ -42,6 +45,7 @@ use crate::{alerts, metrics};
 const PENDING_NAME_TTL_SECS: i64 = 10;
 /// How often to end timed blocks and notice programs that were replaced on disk.
 const RULE_INTERVAL: Duration = Duration::from_secs(2);
+const AUTOMATIC_INTERVAL: Duration = Duration::from_secs(5);
 const ALERT_INTERVAL: Duration = Duration::from_secs(30);
 /// How soon to try again when the country data could not be downloaded.
 const DOWNLOAD_RETRY: Duration = Duration::from_secs(6 * 3600);
@@ -98,12 +102,16 @@ impl Recorder {
     fn record(&mut self, flows: &[Flow], now: i64, seconds: f64, lost: u64) -> LiveTick {
         let tz = local_tz_offset_secs();
         let mut rates: HashMap<String, AppRate> = HashMap::new();
+        let mut internet: HashMap<String, u64> = HashMap::new();
         for event in flows.iter().flat_map(|flow| flow.events(now)) {
             let domain = event
                 .remote_addr
                 .and_then(|ip| self.dns.lookup(ip, event.timestamp))
                 .map(|entry| (entry.domain.as_str(), "dns-query"));
             let (exe_path, name) = self.batcher.record_with_dns(&event, tz, domain);
+            if event.remote_addr.is_some_and(|ip| !is_non_routable_ip(ip.to_canonical())) {
+                *internet.entry(exe_path.clone()).or_default() += event.bytes;
+            }
             let rate = rates.entry(exe_path.clone()).or_insert(AppRate { exe_path, name, down_bps: 0, up_bps: 0 });
             match event.direction {
                 Direction::Download => rate.down_bps += event.bytes,
@@ -114,6 +122,9 @@ impl Recorder {
             let mut unsaved = self.unsaved_usage.lock().unwrap_or_else(|e| e.into_inner());
             for app in rates.values() {
                 unsaved.add(&app.exe_path, &app.name, now, app.down_bps, app.up_bps);
+            }
+            for (exe_path, bytes) in &internet {
+                unsaved.internet.add(exe_path, *bytes);
             }
         }
         let (dns, rdns, geoip) = (&self.dns, &self.rdns, &self.geoip);
@@ -138,6 +149,11 @@ impl Recorder {
             dropped_events: lost,
             apps,
         }
+    }
+
+    /// The name that the program asked for, and the country, of an address.
+    fn describe(&self, ip: IpAddr, now: i64) -> (Option<String>, Option<String>) {
+        (self.dns.peek(ip, now).map(|entry| entry.domain.clone()), self.geoip.lookup(ip).country_code)
     }
 
     fn flush(&mut self) -> Result<(), String> {
@@ -279,7 +295,16 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     // Rules are ready before monitoring starts, so a blocked app gets no head start.
     let enforcer = Arc::new(Enforcer::default());
     let limits_path = nettle_core::paths::data_dir().join("speed-limits.json");
-    let rules = Rules::load(&db_path, limits_path, Arc::clone(&enforcer))?;
+    let automatic_path = nettle_core::paths::data_dir().join("auto-rules.json");
+    let shield = Arc::new(Shield::default());
+    let protection = Protection::load(
+        &nettle_core::paths::data_dir(), default_geo_dir(), settings.geoip_auto_download, Arc::clone(&shield),
+    );
+    let sites = Arc::new(Sites::load(&nettle_core::paths::data_dir(), Arc::new(ThisComputer), shield::dns_servers));
+    let rules = Rules::load(
+        &db_path, limits_path, automatic_path, Arc::clone(&enforcer), Arc::clone(&unsaved_usage), protection,
+        Arc::clone(&sites),
+    )?;
 
     let metrics_listener = match settings.metrics_listen {
         Some(address) => Some(TcpListener::bind(address).map_err(|e| format!("Cannot answer metrics on {address}: {e}"))?),
@@ -296,7 +321,15 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let shared_db = Database::open(&db_path).map_err(|e| format!("Cannot open {}: {e}", db_path.display()))?;
     let shared_db = Arc::new(Mutex::new(shared_db));
 
-    let capture = capture::start(Arc::clone(&stop), apps, Arc::clone(&enforcer), settings.include_loopback)?;
+    let parts = Parts { apps, enforcer, shield, sites: Arc::clone(&sites) };
+    let capture = capture::start(Arc::clone(&stop), parts, settings.include_loopback)?;
+    for (name, work) in [
+        ("nettle-sites", (|sites, stop| sites.forwarder.watch(stop)) as fn(&Sites, &AtomicBool)),
+        ("nettle-lists", |sites, stop| sites.keep_lists(stop)),
+    ] {
+        let (sites, stop) = (Arc::clone(&sites), Arc::clone(&stop));
+        std::thread::Builder::new().name(name.into()).spawn(move || work(&sites, &stop)).map_err(|e| e.to_string())?;
+    }
     tracing::info!(existing_sockets = capture.existing_sockets, "Monitoring started");
 
     let state = Arc::new(api::State {
@@ -329,7 +362,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let flush_every = Duration::from_secs(recorder.config.flush_interval_secs);
     let maintain_every = Duration::from_secs(recorder.config.maintenance_interval_secs);
     let started = Instant::now();
-    let (mut last_flush, mut last_maintenance, mut last_rules, mut last_alerts) = (started, started, started, started);
+    let (mut last_flush, mut last_maintenance, mut last_alerts) = (started, started, started);
+    let (mut last_rules, mut last_automatic) = (started, started);
     loop {
         match capture.messages.recv_timeout(Duration::from_secs(1)) {
             Ok(Message::Dns(answer)) => {
@@ -339,6 +373,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
                 let tick = recorder.record(&flows, now, seconds, lost);
                 state.recent.lock().unwrap().push(tick);
             }
+            Ok(Message::Refused(refused)) => {
+                let (host, country) = recorder.describe(refused.address, now_utc_secs());
+                state.rules.protection.refused(refused, host, country);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -347,7 +385,12 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
             if let Err(error) = state.rules.expire() {
                 tracing::error!(%error, "Could not update rules");
             }
+            state.rules.protection.tick();
             state.devices.tick();
+        }
+        if last_automatic.elapsed() >= AUTOMATIC_INTERVAL {
+            last_automatic = Instant::now();
+            state.rules.evaluate();
         }
         if last_flush.elapsed() >= flush_every {
             last_flush = Instant::now();
@@ -358,6 +401,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
         if geoip_ready.swap(false, Ordering::SeqCst) {
             recorder.reload_geoip();
             *state.geoip_date.lock().unwrap() = recorder.geoip.status().country_db_date;
+            // Traffic is recorded meanwhile.
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.rules.protection.reload_countries());
         }
         if last_alerts.elapsed() >= ALERT_INTERVAL {
             last_alerts = Instant::now();

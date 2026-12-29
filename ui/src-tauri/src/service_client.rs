@@ -289,6 +289,8 @@ pub struct DataPlanStatus {
     pub used_pct: f64,
 }
 
+const NOT_IN_DEMO: &str = "Limits and schedules are unavailable in preview mode.";
+
 pub struct NettleClient {
     http: reqwest::Client,
     port: u16,
@@ -345,6 +347,70 @@ impl NettleClient {
         let body = serde_json::json!({ "root_id": root_id, "helper_paths": helper_paths, "upload_bps": upload_bps, "download_bps": download_bps });
         self.send_json(reqwest::Method::PUT, "/v1/speed-limit-groups", Some(&body)).await
     }
+
+    /// The limit of the whole computer. The window reads this and the automatic rules itself, so that they are described in one place.
+    pub async fn get_computer_limit(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(serde_json::json!({ "available": false, "error": NOT_IN_DEMO })); }
+        self.get_json("/v1/computer-limit").await
+    }
+
+    pub async fn set_computer_limit(&self, download_bps: Option<u64>, upload_bps: Option<u64>) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err(NOT_IN_DEMO.into()); }
+        let body = serde_json::json!({ "download_bps": download_bps, "upload_bps": upload_bps });
+        self.send_json(reqwest::Method::PUT, "/v1/computer-limit", Some(&body)).await
+    }
+
+    pub async fn get_auto_rules(&self) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(serde_json::json!({ "rules": [], "error": null })); }
+        self.get_json("/v1/auto-rules").await
+    }
+
+    /// Adds the rule when it has no id yet.
+    pub async fn save_auto_rule(&self, rule: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err(NOT_IN_DEMO.into()); }
+        match rule["id"].as_i64() {
+            None | Some(0) => self.send_json(reqwest::Method::POST, "/v1/auto-rules", Some(rule)).await,
+            Some(id) => self.send_json(reqwest::Method::PUT, &format!("/v1/auto-rules/{id}"), Some(rule)).await,
+        }
+    }
+
+    pub async fn delete_auto_rule(&self, id: i64) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Err(NOT_IN_DEMO.into()); }
+        self.send_json::<(), _>(reqwest::Method::DELETE, &format!("/v1/auto-rules/{id}"), None).await
+    }
+
+    /// A part of Protection: `countries`, `ask`, `vpn-guard` or `sites`. The window reads the answer itself.
+    pub async fn get_protection(&self, part: &str) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_protection(part)); }
+        self.get_json(&format!("/v1/{part}")).await
+    }
+
+    /// Changes a part of Protection. Answers with its new state.
+    pub async fn set_protection(&self, part: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_set_protection(part, body)); }
+        self.send_json(reqwest::Method::PUT, &format!("/v1/{part}"), Some(&body)).await
+    }
+
+    /// Whether a website is blocked, and by what. The name can come from another PC.
+    pub async fn check_site(&self, name: &str) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_check_site(name)); }
+        self.send_json::<(), _>(reqwest::Method::GET, &check_site_path(name), None).await
+    }
+
+    pub async fn mode_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.send_json(reqwest::Method::POST, &format!("/v1/modes/{action}"), Some(&body)).await
+    }
+
+    async fn quiet_mode(&self) -> bool {
+        self.get_protection("modes").await.is_ok_and(|state| mode_is_quiet(&state))
+    }
+
+    /// `action`: answer or forget.
+    pub async fn ask_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        if demo::is_demo_mode() { return Ok(demo::demo_ask_action(action, body)); }
+        self.send_json(reqwest::Method::POST, &format!("/v1/ask/{action}"), Some(&body)).await
+    }
+
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -504,9 +570,12 @@ impl NettleClient {
         if let Some(b) = body {
             req = req.json(b);
         }
-        // A preset can add many firewall rules, which takes longer than other requests.
-        if path.starts_with("/v1/firewall/presets/") {
+        // A preset can add many firewall rules, and countries many addresses, which takes longer than other requests.
+        if path.starts_with("/v1/firewall/presets/") || path == "/v1/countries" {
             req = req.timeout(Duration::from_secs(60));
+        } else if path == "/v1/commands" {
+            // The other PC waits 15 seconds.
+            req = req.timeout(Duration::from_secs(14));
         }
         let resp = req
             .send()
@@ -1226,6 +1295,23 @@ impl ToastRateLimiter {
     }
 }
 
+fn mode_is_quiet(state: &serde_json::Value) -> bool {
+    let Some(active) = state["active"]["id"].as_str() else { return false };
+    state["modes"].as_array().is_some_and(|modes| {
+        modes.iter().any(|mode| mode["id"] == active && mode["quiet"] == true)
+    })
+}
+
+#[test]
+fn only_the_active_mode_can_silence_alerts() {
+    let mut state = serde_json::json!({"active":null,"modes":[{"id":"gaming","quiet":true},{"id":"work","quiet":false}]});
+    assert!(!mode_is_quiet(&state));
+    state["active"] = serde_json::json!({"id":"work"});
+    assert!(!mode_is_quiet(&state));
+    state["active"]["id"] = "gaming".into();
+    assert!(mode_is_quiet(&state));
+}
+
 fn should_toast(kind: &str, settings: &AlertSettings) -> bool {
     match kind {
         "first-app" => settings.toast_first_app,
@@ -1249,12 +1335,20 @@ pub struct ToastPayload {
     pub data_json: String,
 }
 
-fn position_toast_window(win: &tauri::WebviewWindow) {
+fn check_site_path(name: &str) -> String {
+    let url = reqwest::Url::parse_with_params("http://localhost", [("name", name)]).expect("a fixed address is valid");
+    format!("/v1/sites/check?{}", url.query().unwrap_or_default())
+}
+
+pub const TOAST_SIZE: (f64, f64) = (360.0, 96.0);
+
+/// Puts a popup into the corner next to the clock, `above` other popups.
+pub fn place_popup(win: &tauri::WebviewWindow, size: (f64, f64), above: f64) {
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
-        let toast_w = (360.0 * scale).round() as i32;
-        let toast_h = (96.0 * scale).round() as i32;
+        let toast_w = (size.0 * scale).round() as i32;
+        let toast_h = ((size.1 + above) * scale).round() as i32;
         let margin = (16.0 * scale).round() as i32;
         let x = area.position.x + area.size.width as i32 - toast_w - margin;
         let y = area.position.y + area.size.height as i32 - toast_h - margin;
@@ -1262,9 +1356,9 @@ fn position_toast_window(win: &tauri::WebviewWindow) {
     }
 }
 
-fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
+pub(crate) fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
     if let Some(win) = app.get_webview_window("alert-toast") {
-        position_toast_window(&win);
+        place_popup(&win, TOAST_SIZE, crate::ask_popup::height(app));
         let _ = win.show();
         let _ = app.emit("nettle:show-toast", payload);
         return;
@@ -1276,7 +1370,7 @@ fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
         tauri::WebviewUrl::App("index.html?view=toast".into()),
     )
     .title("Nettle Alert")
-    .inner_size(360.0, 96.0)
+    .inner_size(TOAST_SIZE.0, TOAST_SIZE.1)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -1286,7 +1380,7 @@ fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
     .shadow(false)
     .build()
     {
-        position_toast_window(&win);
+        place_popup(&win, TOAST_SIZE, crate::ask_popup::height(app));
         let handle = app.clone();
         let p = payload.clone();
         tauri::async_runtime::spawn(async move {
@@ -1329,13 +1423,20 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
 
             if let Ok((mut ws_stream, _)) = tokio_tungstenite::connect_async(req).await {
                 backoff_secs = 1;
+                crate::ask_popup::check(&app).await;
                 let mut flush_tick = tokio::time::interval(Duration::from_secs(15));
                 loop {
                     tokio::select! {
                         msg = ws_stream.next() => {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
-                                    if let Ok(alert) = serde_json::from_str::<AlertRow>(&text) {
+                                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+                                    // A question about a new program. It has a window of its own and is not an alert in the list.
+                                    if let Some(path) = crate::ask_popup::asked_path(&message) {
+                                        crate::ask_popup::asked(&app, path);
+                                        continue;
+                                    }
+                                    if let Ok(alert) = serde_json::from_value::<AlertRow>(message) {
                                         let _ = app.emit("nettle:alert-created", &alert);
                                         let ui_settings = crate::settings::load_settings();
                                         if !ui_settings.desktop_notifications_enabled {
@@ -1343,6 +1444,7 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                                         }
                                         let settings = client.get_alert_settings().await.unwrap_or_default();
                                         if should_toast(&alert.kind, &settings)
+                                            && !client.quiet_mode().await
                                             && limiter.record_or_fold(Instant::now())
                                         {
                                             show_desktop_toast(
@@ -1369,6 +1471,7 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                             let ui_settings = crate::settings::load_settings();
                             if ui_settings.desktop_notifications_enabled
                                 && let Some(n) = limiter.take_folded(Instant::now())
+                                && !client.quiet_mode().await
                             {
                                 show_desktop_toast(
                                     &app,
@@ -1393,4 +1496,15 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
             backoff_secs = (backoff_secs * 2).min(15);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_site_path;
+
+    #[test]
+    fn a_checked_name_stays_one_value() {
+        assert_eq!(check_site_path("example.com"), "/v1/sites/check?name=example.com");
+        assert_eq!(check_site_path("a&name=b#c/../\r\n%20"), "/v1/sites/check?name=a%26name%3Db%23c%2F..%2F%0D%0A%2520");
+    }
 }

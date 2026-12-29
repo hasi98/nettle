@@ -18,6 +18,10 @@ export interface Actions {
   onChange: (app: Target) => void;
   onLimit: (app: Target) => void;
   onUnlimit: (app: Target) => void;
+  /** Shows an automatic rule. */
+  onRule: (id: number) => void;
+  /** Shows the questions and answers about new programs. */
+  onAsk: () => void;
 }
 
 export function AppCell({ name, path, hint, children }: { name: string; path: string | null; hint?: string; children?: ReactNode }) {
@@ -44,6 +48,11 @@ function Pill({ app, way, actions }: { app: FirewallApp; way: Direction; actions
   const side = way === "in" ? "inbound" : "outbound";
   if (isUnidentified(app.exe_path)) return <span className="mg-pill" title="Nettle does not know the program file, so it cannot be blocked.">Unknown</span>;
   const blocked = app.blocked.includes(way);
+  const { mark, ask } = app;
+  if (!blocked && ask && way === "out") return <button type="button" className="mg-pill" data-blocked="true" title={`${ask.text}. Click to see it.`}
+    aria-label={`${app.name} ${side}: ${ask.text}. Show in Protection`} onClick={(e) => { e.stopPropagation(); actions.onAsk(); }}>Blocked</button>;
+  if (!blocked && mark?.blocked) return <button type="button" className="mg-pill" data-blocked="true" title={`${mark.text}. Click to see the rule.`}
+    aria-label={`${app.name} ${side}: ${mark.text}. Show the rule`} onClick={(e) => { e.stopPropagation(); actions.onRule(mark.rule); }}>Blocked</button>;
   return <button type="button" className="mg-pill" data-blocked={blocked} disabled={blocked && actions.busy !== null}
     title={blocked ? `Blocked ${side}. Click to allow` : `Allowed ${side}. Click to block`} aria-label={`${app.name} ${side}: ${blocked ? "blocked. Allow" : "allowed. Block"}`}
     onClick={(e) => { e.stopPropagation(); if (blocked) actions.onAllow(app, way); else actions.onBlock(app, way); }}>
@@ -63,8 +72,13 @@ export function AppsTable({ apps, sort, onSort, orderKey, actions, selected, onO
   const toggle = (id: string) => setClosed((old) => { const next = new Set(old); if (!next.delete(id)) next.add(id); return next; });
   const row = (app: FirewallApp) => <tr key={app.exe_path} data-open data-selected={selected === app.exe_path || undefined} onClick={() => onOpen(app)}>
     <td><div className="mg-appline">
-      <button type="button" className="mg-open" aria-label={`Details of ${app.name}`}><AppCell name={app.name} path={app.exe_path} hint={hints.get(app.exe_path)}>
-        {app.limit && <small>{limitText(app.limit)}</small>}</AppCell></button>
+      <div className="mg-names">
+        <button type="button" className="mg-open" aria-label={`Details of ${app.name}`}><AppCell name={app.name} path={app.exe_path} hint={hints.get(app.exe_path)}>
+          {app.limit && <small>{limitText(app.limit)}</small>}</AppCell></button>
+        {app.ask ? <button type="button" className="ar-mark" data-blocked title="Show in Protection"
+          onClick={(e) => { e.stopPropagation(); actions.onAsk(); }}>{app.ask.text}</button> : app.mark && <button type="button" className="ar-mark" data-blocked={app.mark.blocked || undefined} title="Show the rule"
+          onClick={(e) => { e.stopPropagation(); actions.onRule(app.mark!.rule); }}>{app.mark.text}</button>}
+      </div>
       {!isUnidentified(app.exe_path) && <button type="button" className="mg-button mg-small" title="Limit the speed of this app" aria-label={`${app.limit ? "Edit" : "Set"} limit of ${app.name}`}
         onClick={(e) => { e.stopPropagation(); actions.onLimit(app); }}>{app.limit ? "Edit limit" : "Set limit"}</button>}
     </div></td>

@@ -4,6 +4,9 @@
 #   monitor   counting, names, history, permissions, restarts
 #   insight   who is behind traffic: service, user, container, port; metrics and CSV
 #   control   blocking and speed limits
+#   auto      the limit of the whole computer, and rules by time and by amount of data
+#   protect   blocked countries, asking before a new program connects, the VPN guard
+#   sites     blocked websites, with a DNS server of its own
 #   alerts    alerts, data plan, devices, countries, report
 #   lock      who may change things, the passcode, and the PC that manages the lock
 #   remote    the Windows app over SSH
@@ -16,16 +19,29 @@ cd "$(dirname "$0")/.." || exit 2
 
 part=${1:-}
 case $part in
-    monitor | insight | control | alerts | lock | remote | package) ;;
-    *) echo "Usage: e2e.sh monitor|insight|control|alerts|lock|remote|package"; exit 2 ;;
+    monitor | insight | control | auto | protect | sites | alerts | lock | remote | package) ;;
+    *) echo "Usage: e2e.sh monitor|insight|control|auto|protect|sites|alerts|lock|remote|package"; exit 2 ;;
 esac
 
-failed=0 summary=""
-check() { # name, exit status, detail
-    if [ "$2" = 0 ]; then echo "[ ok ] $1: $3"; summary+="$1: $3%0A"
-    else echo "[FAIL] $1: $3"; failed=1; fi
+failed=0 failures=0 notices=0 summary=""
+# Annotations of GitHub, which everybody can read. There are 10 of each kind in a step, each about
+# 4000 characters long, and the workflow needs some for itself.
+annotate() { # kind, text
+    local text=${2//'%'/%25}; text=${text//$'\r'/}; echo "::$1::${text//$'\n'/%0A}"
 }
-skip() { echo "[skip] $1: $2"; echo "::warning::$1: skipped, $2"; summary+="$1: skipped, $2%0A"; }
+short() { local text=${1//$'\n'/ | }; [ ${#text} -le "$2" ] || text="${text:0:$2}..."; echo "$text"; }
+# Results that are fine wait here until they fill an annotation.
+note() { # text
+    if [ $((${#summary} + ${#1})) -gt 3000 ] && [ $notices -lt 8 ]; then annotate notice "$summary"; notices=$((notices + 1)) summary=""; fi
+    summary+="$1"$'\n'
+}
+check() { # name, exit status, detail
+    if [ "$2" = 0 ]; then echo "[ ok ] $1: $3"; note "$1: $(short "$3" 200)"; return; fi
+    echo "[FAIL] $1: $3"; failed=1 failures=$((failures + 1))
+    # At once, because the time can run out before the end.
+    if [ $failures -le 7 ]; then annotate error "Failed: $1: $(short "$3" 1000)"; fi
+}
+skip() { echo "[skip] $1: $2"; annotate warning "$1: skipped, $2"; note "$1: skipped, $2"; }
 # Prints 0 if the number is in the range, otherwise 1.
 within() { [ "$1" -ge "$2" ] 2> /dev/null && [ "$1" -le "$3" ]; echo $?; } # number, least, most
 # Evaluates a Python expression on the JSON answer `v` of a nettle command.
@@ -47,8 +63,9 @@ print($expr)"
 # A server that sends as many megabytes as the path says, and accepts uploads.
 write_server() { # file
 cat > "$1" <<'PY'
-import sys
+import socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+if ":" in sys.argv[1]: ThreadingHTTPServer.address_family = socket.AF_INET6
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
@@ -71,8 +88,9 @@ make_network() {
 }
 finish() {
     memory=$(systemctl show -P MemoryCurrent nettled 2> /dev/null)
-    [[ ! $memory =~ ^[0-9]+$ ]] || summary+="Memory: $((memory / 1024)) KiB"
-    echo "::notice::$summary"
+    [[ ! $memory =~ ^[0-9]+$ ]] || note "Memory: $((memory / 1024)) KiB"
+    [ $failures -le 7 ] || annotate error "$failures checks failed. The first 7 have their own message."
+    annotate notice "$summary"
     [ $failed = 0 ] || journalctl -u nettled -n 30 --no-pager
     exit $failed
 }
@@ -277,6 +295,9 @@ check "Changes are logged" "$([[ $actions == *"'create'"* && $actions == *"'dele
 fi
 
 if [ "$part" = insight ]; then . scripts/e2e-insight.sh; fi
+if [ "$part" = auto ]; then . scripts/e2e-auto.sh; fi
+if [ "$part" = protect ]; then . scripts/e2e-protect.sh; fi
+if [ "$part" = sites ]; then . scripts/e2e-sites.sh; fi
 if [ "$part" = alerts ]; then . scripts/e2e-alerts.sh; fi
 if [ "$part" = lock ]; then . scripts/e2e-lock.sh; fi
 

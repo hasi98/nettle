@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   workflow_call: # From release-linux.yml.
   push:
-    branches: [master, "linux-**"]
+    branches: [master, "linux-**", "nettle-**"]
     paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
   pull_request:
     paths: ["linux/**", "!linux/gui/**", ".github/workflows/linux.yml"]
@@ -28,7 +28,7 @@ jobs:
           - name: Core tests
             run: cargo test -p nettle-core
           - name: Service and CLI tests
-            run: cargo test -p nettle-lock -p nettled -p nettle-cli
+            run: cargo test -p nettle-lock -p nettle-rules -p nettle-sites -p nettled -p nettle-cli
           - name: Clippy
             run: cargo clippy --workspace --all-targets --keep-going --message-format short -- -D warnings
           - name: Kernel feature check
@@ -43,6 +43,21 @@ jobs:
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 360 bash scripts/e2e.sh alerts
           - name: Blocking and limits (Intel and AMD)
             run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 180 ./scripts/e2e.sh control
+          - name: Automatic rules (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 480 bash scripts/e2e.sh auto
+          - name: Automatic rules (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 480 bash scripts/e2e.sh auto
+          - name: Protection (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 480 bash scripts/e2e.sh protect
+          - name: Protection (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 480 bash scripts/e2e.sh protect
+          - name: Websites (Intel and AMD)
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 480 bash scripts/e2e.sh sites
+          - name: Websites (ARM)
+            os: ubuntu-22.04-arm
+            run: cargo build --release -p nettled -p nettle-cli && sudo CI=true timeout 480 bash scripts/e2e.sh sites
           - name: Lock
             run: cargo build --release -p nettled -p nettle-cli && cargo build --release -p nettle-lock --example manager && sudo CI=true timeout 360 bash scripts/e2e.sh lock
           - name: Remote control over SSH
@@ -90,8 +105,13 @@ jobs:
         run: |
           set -o pipefail
           { ${{ matrix.run }}; } 2>&1 | tee "$RUNNER_TEMP/out.txt" || {
-            grep -E "error|FAIL|panicked" "$RUNNER_TEMP/out.txt" | grep -vE "^::|could not compile" | sort -u | head -9 | sed "s/^/::error::/"
-            tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/"
+            code=$?
+            [ $code != 124 ] || echo "::error::Stopped, because the time was up"
+            # The scripts already announce their failed checks. GitHub shows 10 errors.
+            announced=$(grep -c "^::error" "$RUNNER_TEMP/out.txt" || true)
+            [ "$announced" = 0 ] || seen='|^\[FAIL\]'
+            grep -E "error|FAIL|panicked|unbound variable" "$RUNNER_TEMP/out.txt" | grep -vE "^::|^\[ ok \]|^\[skip\]|could not compile${seen:-}" | sort -u | head -$((9 - announced)) | sed "s/^/::error::/" || true
+            tail -5 "$RUNNER_TEMP/out.txt" | grep -v "^::" | sed "s/^/::warning::/" || true
             exit 1
           }
 

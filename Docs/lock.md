@@ -1,6 +1,6 @@
 # Lock Nettle on a PC
 
-With the lock on, everyone who uses the PC can still look at everything in Nettle. Blocks, speed limits and settings of the monitoring service can only be changed with permission. This is useful for a child's PC, or a PC that several people share. It works on Windows PCs and on Linux desktops, and each can manage the lock of the other.
+With the lock on, everyone who uses the PC can still look at everything in Nettle. Blocks, speed limits, [Protection](protection.md) and settings of the monitoring service can only be changed with permission. This is useful for a child's PC, or a PC that several people share. It works on Windows PCs and on Linux desktops, and each can manage the lock of the other.
 
 ## Before you start
 
@@ -39,6 +39,8 @@ sudo nettle lock on --passcode
 Choose **Unlock** above the Firewall page, or just make a change: Nettle then asks for permission. The lock stays open for 10 minutes and closes by itself. **Lock now** closes it sooner. In a Linux terminal, use `nettle lock open` and `nettle lock close`.
 
 After 5 wrong passcodes you have to wait, and longer after each further wrong one. An administrator can open the lock at any time.
+
+If Nettle asks about a new program while it is locked, the program stays blocked. **Unlock to answer** opens Nettle and asks for permission. You can also answer from the PC that manages the lock.
 
 ## If you forgot the passcode
 

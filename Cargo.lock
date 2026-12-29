@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "nettle-core"
-version = "1.2.0"
+version = "1.6.0"
 dependencies = [
  "dns-lookup",
  "ferrisetw",
@@ -874,20 +874,35 @@ dependencies = [
 
 [[package]]
 name = "nettle-lock"
-version = "1.2.0"
+version = "1.6.0"
 dependencies = [
  "ring",
  "serde",
 ]
 
 [[package]]
+name = "nettle-priority"
+version = "1.6.0"
+
+[[package]]
+name = "nettle-rules"
+version = "1.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nettle-service"
-version = "1.2.0"
+version = "1.6.0"
 dependencies = [
  "axum",
  "ctrlc",
  "nettle-core",
  "nettle-lock",
+ "nettle-priority",
+ "nettle-rules",
+ "nettle-sites",
  "rand 0.8.8",
  "ring",
  "serde",
@@ -903,8 +918,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nettle-sites"
+version = "1.6.0"
+dependencies = [
+ "ring",
+]
+
+[[package]]
 name = "nettle-spike"
-version = "1.2.0"
+version = "1.6.0"
 dependencies = [
  "ctrlc",
  "nettle-core",
