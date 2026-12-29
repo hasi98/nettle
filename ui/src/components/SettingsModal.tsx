@@ -260,7 +260,7 @@ export function SettingsModal({
         {/* Left Sidebar + Content */}
         <div className="flex-1 flex min-h-0">
           <aside
-            className="w-[168px] border-r py-2 flex flex-col gap-0.5 shrink-0"
+            className="w-[168px] max-w-[36%] border-r py-2 flex flex-col gap-0.5 shrink-0 overflow-y-auto [&>*]:shrink-0"
             style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-subtle-bg)" }}
           >
             {SECTIONS.map((s) => {
@@ -287,7 +287,7 @@ export function SettingsModal({
             })}
           </aside>
 
-          <div className="flex-1 p-5 overflow-y-auto text-[12px] flex flex-col gap-4">
+          <div className="flex-1 min-w-0 p-5 overflow-auto text-[12px] flex flex-col gap-4 [&>*]:shrink-0 [overflow-wrap:anywhere]">
             {section === "general" && (
               <>
                 <h2 className="text-[14px] font-semibold">General</h2>
@@ -364,6 +364,24 @@ export function SettingsModal({
             {section === "appearance" && (
               <>
                 <h2 className="text-[14px] font-semibold">Appearance</h2>
+
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <strong className="font-semibold">Mode visual effects</strong>
+                    <div role="group" aria-label="Mode visual effects" className="inline-flex glass-subtle rounded-md p-0.5">
+                      {(["off", "subtle", "enhanced"] as const).map(level => {
+                        const active = (settings.mode_effects ?? "subtle") === level;
+                        return <button type="button" key={level} aria-pressed={active}
+                          className="px-3 py-1 rounded text-[11px] font-medium capitalize cursor-pointer"
+                          style={active ? { backgroundColor: "var(--accent)", color: "var(--accent-on, #101816)" } : undefined}
+                          onClick={() => onUpdateSettings({ ...settings, mode_effects: level })}>{level}</button>;
+                      })}
+                    </div>
+                  </div>
+                  <p className="text-[11px] mt-1" style={{ color: "var(--text-secondary)" }}>
+                    Highlight the active mode around the window and on the tray icon.
+                  </p>
+                </div>
 
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
@@ -851,7 +869,7 @@ export function SettingsModal({
                         desktop_notifications_enabled: !settings.desktop_notifications_enabled,
                       })
                     }
-                    className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors"
+                    className="relative inline-flex items-center h-[18px] w-[30px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors"
                     style={{
                       backgroundColor: settings.desktop_notifications_enabled
                         ? "var(--accent)"
@@ -860,14 +878,20 @@ export function SettingsModal({
                     }}
                   >
                     <span
-                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                        settings.desktop_notifications_enabled ? "translate-x-4" : "translate-x-0"
+                      className={`inline-block h-[12px] w-[12px] rounded-full bg-white shadow transition-transform ${
+                        settings.desktop_notifications_enabled ? "translate-x-[12px]" : "translate-x-0"
                       }`}
                     />
                   </button>
                 </div>
 
                 {/* Notification duration timer */}
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" disabled={!settings.desktop_notifications_enabled}
+                    checked={settings.mode_notifications ?? true}
+                    onChange={event => onUpdateSettings({ ...settings, mode_notifications: event.target.checked })} />
+                  Notify me when a network mode starts automatically
+                </label>
                 <div
                   className={`flex items-center justify-between gap-3 py-2 border-b transition-opacity ${
                     settings.desktop_notifications_enabled

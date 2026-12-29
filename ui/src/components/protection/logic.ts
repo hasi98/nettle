@@ -229,6 +229,9 @@ export function outdatedHelp(computer: string | null, os: Os, what = "Protection
 
 export interface Status { text: string; tone: "on" | "bad" | "off" }
 
+/** The parts of the page. Each has a tile. */
+export type PartId = "sites" | "countries" | "ask" | "guard" | "modes" | "priorities";
+
 const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
@@ -284,6 +287,9 @@ export function countriesWarning(selection: Selection): string | null {
   }
   return codes.includes("US") ? "Many websites and apps from all over the world use servers in the United States. They will stop working." : null;
 }
+
+/** Whether the switch works without asking for anything first. */
+export const countriesReady = (c: Countries) => c.codes.length > 0 && countriesWarning(toSelection(c.codes)) === null;
 
 export function countriesProblem({ only, codes }: Selection): string | null {
   if (!codes.length) return only ? "Choose at least one country to allow." : "Choose at least one country to block.";
@@ -437,6 +443,17 @@ export const refusedText = (r: { text: string; why: string }) => `“${shownHost
 export const sitesChange = ({ enabled, blocked, allowed, lists, block_encrypted_dns }: Sites): SitesChange =>
   ({ enabled, blocked, allowed, lists: lists.filter(l => l.on).map(l => l.id), block_encrypted_dns });
 
+/** Turning blocking on has an effect. */
+export const sitesReady = (s: SitesChange) => s.blocked.length + s.lists.length > 0 || s.block_encrypted_dns;
+
+/** The list behind the switch for ads, and others that block the same. */
+export const ADS = "ads";
+const AD_LISTS = [ADS, "ads-strict", "adguard"];
+export const adLists = (s: Sites) => s.lists.filter(l => l.on && AD_LISTS.includes(l.id));
+export const setAds = (now: SitesChange, on: boolean): SitesChange => (on
+  ? { ...now, enabled: true, lists: [...new Set([...now.lists, ADS])] }
+  : { ...now, lists: now.lists.filter(id => !AD_LISTS.includes(id)) });
+
 export type SiteSide = "blocked" | "allowed";
 
 /** A website is only on one side. The last choice counts. Throws a message for the user. */
@@ -454,6 +471,43 @@ export function ownChoice(name: string, { blocked, allowed }: Pick<Sites, "block
     if (blocked.includes(at)) return "blocked";
   }
   return null;
+}
+
+const LOCAL = /\.(arpa|home|internal|lan|local|localdomain)$/;
+/** Behind these names are many websites that have nothing to do with each other. */
+const SHARED = new Set(("1e100.net akadns.net akamai.net akamaiedge.net akamaihd.net akamaized.net amazonaws.com appspot.com azureedge.net azurefd.net azurewebsites.net "
+  + "b-cdn.net blogspot.com cdn77.org cloudapp.net cloudflare.net cloudfront.net edgekey.net edgesuite.net fastly.net fastlylb.net firebaseapp.com github.io gitlab.io "
+  + "googleusercontent.com gvt1.com herokuapp.com jsdelivr.net llnwd.net netlify.app onrender.com pages.dev trafficmanager.net vercel.app web.app windows.net workers.dev").split(" "));
+
+/** What can be blocked for the name of a connection: the name itself, and then the whole website. */
+export function siteChoices(host: string): string[] {
+  const found = siteName(host);
+  if (!("name" in found) || LOCAL.test(found.name)) return [];
+  const parts = found.name.split(".");
+  // Like co.uk, or.jp and gob.mx. A few names get one part more than they need, which only blocks less.
+  const short = parts[parts.length - 1].length === 2 && parts[parts.length - 2].length <= 3;
+  const whole = parts.slice(short ? -3 : -2).join(".");
+  return whole === found.name || SHARED.has(whole) || !("name" in siteName(whole)) ? [found.name] : [found.name, whole];
+}
+
+/** Not for a name that was only looked up from the address: the website can have another one. */
+export const canBlockSite = (host: string | null, likely: boolean) => host !== null && !likely && siteChoices(host).length > 0;
+
+/** Blocks one website, also when blocking was off. */
+export const blockSite = (now: SitesChange, name: string): SitesChange => ({ ...addSites(now, "blocked", [name]), enabled: true });
+
+/** Takes `blockSite` back and keeps what was changed since. */
+export function undoBlock(now: SitesChange, before: SitesChange, name: string): SitesChange {
+  const back = { ...now, enabled: now.enabled && before.enabled };
+  if (before.blocked.includes(name)) return back;
+  return { ...back, blocked: now.blocked.filter(n => n !== name), allowed: before.allowed.includes(name) ? [...new Set([...now.allowed, name])] : now.allowed };
+}
+
+/** What else starts to work when blocking is turned on for one website. Null when it is on, or nothing else is chosen. */
+export function alsoTurnsOn(s: Sites): string | null {
+  const lists = s.lists.filter(l => l.on).length;
+  const parts = [s.blocked.length && many(s.blocked.length, "website"), lists && many(lists, "block list"), s.block_encrypted_dns && "encrypted DNS in browsers"].filter(p => typeof p === "string");
+  return s.enabled || !parts.length ? null : list(parts);
 }
 
 /** Firefox asks for this name to find out whether to use its own DNS. */
@@ -492,7 +546,7 @@ export function sitesStatus(s: Sites): Status {
   const ready = on.filter(l => l.domains > 0);
   const works = [s.blocked.length && many(s.blocked.length, "website"), ready.length && many(ready.length, "block list"), s.scheduled.length && "websites on a schedule",
     s.block_encrypted_dns && "encrypted DNS"].filter(p => typeof p === "string");
-  if (!works.length) return on.length ? { text: "On, but no block list is loaded yet.", tone: "bad" } : { text: "On, but nothing is chosen.", tone: "bad" };
+  if (!works.length) return on.length ? { text: "On, but no block list is loaded yet.", tone: "bad" } : { text: "On, but nothing is chosen.", tone: "off" };
   return { text: `On. Blocks ${list(works)}. ${s.blocked_today ? `${s.blocked_today.toLocaleString()} ${s.blocked_today === 1 ? "try" : "tries"} blocked today.` : "Nothing blocked today."}`, tone: "on" };
 }
 
@@ -501,7 +555,7 @@ export function listStatus(l: BlockList, date: (at: number) => string): Status {
   const has = l.domains ? `${l.domains.toLocaleString()} names${l.updated ? ` from ${date(l.updated)}` : ""}` : "";
   if (!l.on) return { text: "Off", tone: "off" };
   if (l.state === "loading") return { text: has ? `Updating… Uses ${has}.` : "Downloading…", tone: "off" };
-  if (l.state === "off") return { text: "Works when Websites is on.", tone: "off" };
+  if (l.state === "off") return { text: "Works when Websites & ads is on.", tone: "off" };
   // The last copy stays in use after an update that failed.
   if (l.error || l.state === "failed") {
     const why = l.error ? `The download failed: ${l.error.replace(/\.$/, "")}.` : "The download failed.";

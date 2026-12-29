@@ -1,19 +1,18 @@
 // Apply the last selected appearance before the application bundle loads.
+const params = new URLSearchParams(location.search);
+if (["toast", "ask"].includes(params.get("view"))) {
+  document.documentElement.dataset.popup = "";
+}
+let theme = params.get("openingTheme");
 try {
-  if (new URLSearchParams(location.search).get("view") === "toast") {
-    document.documentElement.dataset.popup = "";
-  }
-  const openingTheme = new URLSearchParams(location.search).get("openingTheme");
-  const theme = openingTheme || localStorage.getItem("nettle:theme");
-  const light = theme === "light" ||
-    (theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
-  if (light) document.documentElement.dataset.theme = "light";
-} catch {
-  // Storage can be unavailable in restricted webviews.
+  theme ||= localStorage.getItem("nettle:theme");
+} catch { /* Storage unavailable */ }
+if (theme !== "dark" && (theme === "light" || !window.matchMedia?.("(prefers-color-scheme: dark)").matches)) {
+  document.documentElement.dataset.theme = "light";
 }
 
 // The HTML shell can become visible before the application modules load.
-if (new URLSearchParams(location.search).has("openingTheme") && window.__TAURI_INTERNALS__) {
+if (params.has("openingTheme") && window.__TAURI_INTERNALS__) {
   const observer = new MutationObserver(() => {
     if (!document.getElementById("opening-ready")) return;
     observer.disconnect();

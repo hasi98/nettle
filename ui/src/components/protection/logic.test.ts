@@ -2,9 +2,9 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  adapterChoices, addSites, askMarks, askStatus, canAllow, checkText, COUNTRY_CODES, countriesProblem, countriesStatus, countriesWarning, countryName, findAnswers, guardEffects,
+  adapterChoices, addSites, adLists, alsoTurnsOn, askMarks, askStatus, blockSite, canAllow, checkText, COUNTRY_CODES, countriesProblem, countriesReady, countriesStatus, countriesWarning, countryName, findAnswers, guardEffects,
   guardStatus, isFullPath, isOutdated, listStatus, MAX_COUNTRIES, ownChoice, pickAdapter, readAsk, readCountries, readSiteCheck, readSites, readTyped, readVpnGuard, refusedText, shownHost,
-  shownPath, sitesChange, sitesStatus, targetText, toCodes, toSelection,
+  setAds, shownPath, siteChoices, sitesChange, sitesReady, sitesStatus, targetText, toCodes, toSelection, undoBlock,
 } from "./logic";
 
 const VPN = "C:\\VPN\\vpn.exe";
@@ -118,6 +118,10 @@ describe("VPN guard", () => {
   });
 });
 
+it("turns countries on without a question only when they are chosen and break little", () => {
+  expect([[], ["KP"], ["KP", "US"]].map(codes => countriesReady(readCountries({ codes })))).toEqual([false, true, false]);
+});
+
 it("knows an older Nettle", () => {
   expect(["Unknown request. Is Nettle up to date on both PCs?", "Service returned 404 Not Found: ", "Service not running"].map(isOutdated)).toEqual([true, true, false]);
 });
@@ -162,6 +166,31 @@ describe("websites", () => {
     expect(say({ name: "use-application-dns.net", reason: "encrypted_dns" })[1]).toBe(false);
     expect(say({ name: "news.example", blocked: false })[0]).toBe("news.example is allowed by you.");
   });
+  it("block ads with one switch, and leave everything else alone", () => {
+    const now = sitesChange(sites({ enabled: false, lists: [{ id: "malware", on: true }] }));
+    const on = setAds(now, true);
+    expect(on).toEqual({ ...now, enabled: true, lists: ["malware", "ads"] });
+    expect(setAds({ ...on, lists: ["malware", "ads", "ads-strict", "adguard"] }, false)).toEqual({ ...on, lists: ["malware"] });
+    expect(adLists(sites({ lists: [{ id: "ads" }, { id: "adguard", on: true }, { id: "malware", on: true }] })).map(l => l.id)).toEqual(["adguard"]);
+    expect([sitesReady(now), sitesReady({ ...now, lists: [] }), sitesReady({ ...now, blocked: [], lists: [] })]).toEqual([true, true, false]);
+  });
+  it("can be chosen from a connection: the exact name, then the whole website", () => {
+    expect(siteChoices("cdn.ads.example.co.uk")).toEqual(["cdn.ads.example.co.uk", "example.co.uk"]);
+    expect(siteChoices("www.shop.example.com")).toEqual(["shop.example.com", "example.com"]);
+    expect(["www.example.com", "example.co.uk", "news.example.or.jp"].map(h => siteChoices(h).join())).toEqual(["example.com", "example.co.uk", "news.example.or.jp,example.or.jp"]);
+    // Never everything at a company that hosts for others, and no names from the local network.
+    expect(["d1.cloudfront.net", "sam.github.io", "printer.local", "co.uk", "nas", "192.168.1.1"].map(h => siteChoices(h))).toEqual([["d1.cloudfront.net"], ["sam.github.io"], [], [], [], []]);
+  });
+  it("can be blocked from a connection and undone", () => {
+    const before = sitesChange(sites({ enabled: false }));
+    const after = blockSite(before, "news.example");
+    expect(after).toMatchObject({ enabled: true, blocked: ["youtube.com", "news.example"], allowed: [] });
+    expect(undoBlock(after, before, "news.example")).toEqual(before);
+    // Changed elsewhere in between, or blocked before.
+    expect(undoBlock({ ...after, blocked: [...after.blocked, "new.example"], enabled: false }, { ...before, enabled: true }, "news.example")).toMatchObject({ enabled: false, blocked: ["youtube.com", "new.example"] });
+    expect(undoBlock(blockSite(before, "youtube.com"), before, "youtube.com")).toEqual(before);
+    expect([alsoTurnsOn(sites()), alsoTurnsOn(sites({ enabled: false })), alsoTurnsOn(sites({ enabled: false, blocked: [], lists: [] }))]).toEqual([null, "1 website and 1 block list", null]);
+  });
   it("promise blocking only when something works", () => {
     const text = (change: object) => sitesStatus(sites(change)).text;
     expect(text({ blocked_today: 1 })).toBe("On. Blocks 1 website and 1 block list. 1 try blocked today.");
@@ -175,7 +204,7 @@ describe("websites", () => {
     const status = (l: object) => listStatus(sites({ lists: [{ id: "x", on: true, ...l }] }).lists[0], () => "1 May").text;
     expect(status({ state: "ready", domains: 5, updated: 9, skipped: 1 })).toBe("5 names from 1 May. 1 line not used.");
     expect(status({ state: "ready", error: "no answer", domains: 5, updated: 9 })).toBe("The download failed: no answer. Uses the last copy, 5 names from 1 May.");
-    expect(status({ state: "off" })).toBe("Works when Websites is on.");
+    expect(status({ state: "off" })).toBe("Works when Websites & ads is on.");
     expect(status({ state: "failed" })).toContain("tries again");
   });
   it("read odd answers without failing, and open only plain links", () => {

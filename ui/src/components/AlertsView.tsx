@@ -351,7 +351,7 @@ export function AlertsView({
       </div>
 
       {/* Scrollable Timeline */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-3">
+      <div className="flex-1 min-h-32 overflow-y-auto px-4 py-3 flex flex-col gap-3 [&>*]:shrink-0">
         {learningActive && alertsResp && (
           <div
             className="rounded-md px-3 py-1.5 border text-[11px] flex items-center justify-between gap-3"
@@ -470,7 +470,7 @@ export function AlertsView({
                       {/* Inline expanded details drawer */}
                       {isExpanded && (
                         <div
-                          className="px-4 py-3 border-t flex flex-col gap-2.5 text-[11px]"
+                          className="px-4 py-3 border-t flex flex-col gap-2.5 text-[11px] [overflow-wrap:anywhere]"
                           style={{
                             borderColor: "var(--glass-border)",
                             backgroundColor: "var(--glass-subtle-bg)",

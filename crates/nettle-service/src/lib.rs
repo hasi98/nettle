@@ -2,6 +2,8 @@
 
 pub mod api;
 mod auto_rules;
+mod modes;
+mod priorities;
 mod computer_engine;
 mod computer_limit;
 mod divert;

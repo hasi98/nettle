@@ -10,11 +10,12 @@ use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 use windows::core::w;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     Dark,
     Light,
+    #[default]
     System,
 }
 
@@ -35,7 +36,7 @@ pub fn light_window_theme(theme: &ThemeMode) -> bool {
                     Some(&mut value as *mut u32 as *mut _),
                     Some(&mut size),
                 )
-            }.is_ok() && value != 0
+            }.is_err() || value != 0
         }
     }
 }
@@ -56,12 +57,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_mode_effects() -> String {
+    "subtle".into()
+}
+
 fn default_toast_secs() -> u32 {
     7
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSettings {
+    #[serde(default)]
     pub theme: ThemeMode,
     #[serde(default)]
     pub accent_color: AccentColor,
@@ -76,6 +82,10 @@ pub struct UiSettings {
     pub autostart_prompted: bool,
     #[serde(default = "default_true")]
     pub desktop_notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub mode_notifications: bool,
+    #[serde(default = "default_mode_effects")]
+    pub mode_effects: String,
     #[serde(default = "default_toast_secs")]
     pub notification_duration_secs: u32,
     #[serde(default = "default_true")]
@@ -87,7 +97,7 @@ pub struct UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::default(),
             accent_color: AccentColor::Emerald,
             reduce_transparency: false,
             window_vibrancy: false,
@@ -95,6 +105,8 @@ impl Default for UiSettings {
             geoip_auto_download: true,
             autostart_prompted: false,
             desktop_notifications_enabled: true,
+            mode_notifications: true,
+            mode_effects: default_mode_effects(),
             notification_duration_secs: 7,
             auto_check_updates: true,
             binary_units: false,
@@ -209,6 +221,20 @@ pub fn apply_window_vibrancy(window: &WebviewWindow, enabled: bool, dark: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_windows_unless_a_theme_was_saved() {
+        let defaults = UiSettings::default();
+        assert_eq!(defaults.theme, ThemeMode::System);
+        let mut saved = serde_json::to_value(defaults).unwrap();
+        saved.as_object_mut().unwrap().remove("theme");
+        assert_eq!(serde_json::from_value::<UiSettings>(saved.clone()).unwrap().theme, ThemeMode::System);
+        for (mode, light) in [("light", true), ("dark", false)] {
+            saved["theme"] = mode.into();
+            let settings: UiSettings = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(light_window_theme(&settings.theme), light);
+        }
+    }
 
     #[test]
     fn asks_the_service_only_for_a_change_of_the_privacy_choices() {

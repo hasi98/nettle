@@ -911,7 +911,7 @@ export function TrafficView({
     totalRangeBytes > 0 ? Math.round((totals.totalDown / totalRangeBytes) * 100) : 0;
 
   return (
-    <div className="traffic flex-1 flex flex-col min-h-0">
+    <div className="traffic flex-1 flex flex-col min-h-0 overflow-auto">
       <div className="readings">
         {(["down", "up"] as const).map(dir => {
           const down = dir === "down";
@@ -1147,7 +1147,7 @@ export function TrafficView({
       </div>
 
       {/* Main Canvas */}
-      <div className="traffic-canvas flex-1 min-h-0 flex flex-col overflow-hidden relative">
+      <div className="traffic-canvas flex-1 min-h-40 flex flex-col overflow-hidden relative">
         {subMode === "graph" && (
           <div className="flex-1 min-h-0 px-1 pt-0.5" style={{ backgroundColor: "var(--chart-surface)" }}>
             {!totalRangeBytes && !loading && (
@@ -1222,7 +1222,7 @@ export function TrafficView({
           <div className="flex-1 min-h-0 relative" style={{ backgroundColor: "var(--chart-surface)" }}>
             <div ref={mapChartEl} className="w-full h-full" />
             {countryGroups.length > 0 && (
-              <div className="absolute left-3 bottom-3 glass-card rounded-md px-3 py-2 text-[11px] flex flex-col gap-1 min-w-[190px] max-w-[230px]">
+              <div className="absolute left-3 bottom-3 glass-card rounded-md px-3 py-2 text-[11px] flex flex-col gap-1 min-w-[190px] max-w-[230px] max-h-[calc(100%-1.5rem)] overflow-y-auto">
                 <span className="text-[10px] font-semibold" style={{ color: "var(--text-secondary)" }}>
                   {range === "5m" || range === "1h"
                     ? `Top Regions (Today · active in ${RANGES.find((r) => r.key === range)?.label})`
@@ -1254,7 +1254,7 @@ export function TrafficView({
             </div>
             <div
               ref={usageListsEl}
-              className="flex-1 min-h-0 grid grid-cols-3 divide-x divide-[var(--glass-border)]"
+              className="flex-1 min-h-40 grid grid-cols-3 divide-x divide-[var(--glass-border)]"
               style={{ borderColor: "var(--glass-border)" }}
             >
               <div className="p-3 overflow-y-auto">

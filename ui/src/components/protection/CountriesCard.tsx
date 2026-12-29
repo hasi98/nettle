@@ -38,7 +38,7 @@ export function CountriesCard({ part, place }: { part: Part<Countries>; place: P
   };
 
   return (
-    <Card title="Blocked countries" about="Blocks all connections to and from the countries you choose." part={part} on={data?.enabled ?? false}
+    <Card title="Countries" about="Blocks all connections to and from the countries you choose." part={part} on={data?.enabled ?? false}
       status={data && countriesStatus(data)} busy={busy} failed={failed} canChange={canChange} onToggle={toggle}>
       {data && <>
         {data.codes.length > 0 && (

@@ -397,6 +397,14 @@ impl NettleClient {
         self.send_json::<(), _>(reqwest::Method::GET, &check_site_path(name), None).await
     }
 
+    pub async fn mode_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.send_json(reqwest::Method::POST, &format!("/v1/modes/{action}"), Some(&body)).await
+    }
+
+    async fn quiet_mode(&self) -> bool {
+        self.get_protection("modes").await.is_ok_and(|state| mode_is_quiet(&state))
+    }
+
     /// `action`: answer or forget.
     pub async fn ask_action(&self, action: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
         if demo::is_demo_mode() { return Ok(demo::demo_ask_action(action, body)); }
@@ -1287,6 +1295,23 @@ impl ToastRateLimiter {
     }
 }
 
+fn mode_is_quiet(state: &serde_json::Value) -> bool {
+    let Some(active) = state["active"]["id"].as_str() else { return false };
+    state["modes"].as_array().is_some_and(|modes| {
+        modes.iter().any(|mode| mode["id"] == active && mode["quiet"] == true)
+    })
+}
+
+#[test]
+fn only_the_active_mode_can_silence_alerts() {
+    let mut state = serde_json::json!({"active":null,"modes":[{"id":"gaming","quiet":true},{"id":"work","quiet":false}]});
+    assert!(!mode_is_quiet(&state));
+    state["active"] = serde_json::json!({"id":"work"});
+    assert!(!mode_is_quiet(&state));
+    state["active"]["id"] = "gaming".into();
+    assert!(mode_is_quiet(&state));
+}
+
 fn should_toast(kind: &str, settings: &AlertSettings) -> bool {
     match kind {
         "first-app" => settings.toast_first_app,
@@ -1331,7 +1356,7 @@ pub fn place_popup(win: &tauri::WebviewWindow, size: (f64, f64), above: f64) {
     }
 }
 
-fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
+pub(crate) fn show_desktop_toast(app: &AppHandle, payload: &ToastPayload) {
     if let Some(win) = app.get_webview_window("alert-toast") {
         place_popup(&win, TOAST_SIZE, crate::ask_popup::height(app));
         let _ = win.show();
@@ -1419,6 +1444,7 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                                         }
                                         let settings = client.get_alert_settings().await.unwrap_or_default();
                                         if should_toast(&alert.kind, &settings)
+                                            && !client.quiet_mode().await
                                             && limiter.record_or_fold(Instant::now())
                                         {
                                             show_desktop_toast(
@@ -1445,6 +1471,7 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
                             let ui_settings = crate::settings::load_settings();
                             if ui_settings.desktop_notifications_enabled
                                 && let Some(n) = limiter.take_folded(Instant::now())
+                                && !client.quiet_mode().await
                             {
                                 show_desktop_toast(
                                     &app,

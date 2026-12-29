@@ -796,6 +796,17 @@ impl Protection {
         Ok(self.guard())
     }
 
+    /// Exclude the outer connection of a known VPN from per-program measurements.
+    pub(crate) fn tunnel_programs(&self) -> Vec<String> {
+        let state = hold(&self.state);
+        let guard = &state.guard.value;
+        if guard.find(&state.adapters).is_some_and(|adapter| adapter.up) {
+            guard.programs.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn guard(&self) -> GuardStatus {
         let adapters = self.pc.adapters();
         let known = adapters

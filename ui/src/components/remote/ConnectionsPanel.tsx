@@ -6,6 +6,7 @@ import { hostLabel } from "../../utils/hostLabel";
 import { portLabel } from "../../utils/portLabel";
 import { LikelyBadge } from "../ConnectionDetails";
 import { CountryFlag, countryDisplayName } from "../CountryFlag";
+import { canBlockSite } from "../protection/logic";
 import { MAX_ROWS } from "./AppsPanel";
 import { countryCode, plain, seenText } from "./logic";
 
@@ -14,7 +15,8 @@ const words = (c: RemoteConnection) => ({
   port: portLabel(c.remote_port, plain(c.proto), c.service && plain(c.service)),
 });
 
-export function ConnectionsPanel({ rows, search }: { rows: RemoteConnection[] | null; search: string }) {
+/** `onBlockSite` is null while nothing can be changed there. */
+export function ConnectionsPanel({ rows, search, onBlockSite }: { rows: RemoteConnection[] | null; search: string; onBlockSite: ((host: string) => void) | null }) {
   const query = search.trim().toLowerCase();
   // The search finds the real values and the words on screen.
   const found = (rows ?? []).map(c => ({ c, ...words(c) })).filter(({ c, host, port }) =>
@@ -31,9 +33,12 @@ export function ConnectionsPanel({ rows, search }: { rows: RemoteConnection[] | 
               <tr key={i}>
                 <td title={plain(c.app)}>{plain(c.app)}</td>
                 <td title={[host.text, plain(c.remote_addr), c.organization && plain(c.organization), host.note].filter(Boolean).join("\n")}>
-                  <span className="rm-names">
-                    <span>{host.text}</span>
-                    <span className="rm-host"><small>{plain(c.remote_addr)}</small><LikelyBadge label={host} /></span>
+                  <span className="rm-site">
+                    <span className="rm-names">
+                      <span>{host.text}</span>
+                      <span className="rm-host"><small>{plain(c.remote_addr)}</small><LikelyBadge label={host} /></span>
+                    </span>
+                    {onBlockSite && canBlockSite(c.domain && plain(c.domain), host.likely) && <button type="button" className="rm-link" aria-label={`Block the website ${host.text}`} title="Block this website" onClick={() => onBlockSite(host.text)}>Block…</button>}
                   </span>
                 </td>
                 <td title={country ? countryDisplayName(country) : undefined}>{country ? <CountryFlag code={country} /> : <span className="rm-muted">—</span>}</td>

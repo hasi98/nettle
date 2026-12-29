@@ -40,19 +40,19 @@ export function useChange(reload: () => void) {
   return { busy, failed, setFailed, change };
 }
 
-interface Feature { available: boolean; error: string | null }
+export interface Feature { available: boolean; error: string | null }
 
 /** The frame of a feature: what it does, its switch and its state. */
-export function Card<T extends Feature>({ title, about, part, on, status, busy, failed, canChange, onToggle, children }: {
+export function Card<T extends Feature>({ title, about, part, on, status, busy, failed, canChange, onToggle, hasSwitch = true, children }: {
   title: string; about: string; part: Part<T>; on: boolean; status: Status | null; busy: boolean; failed: string; canChange: boolean;
-  onToggle: () => void; children?: ReactNode;
+  onToggle: () => void; hasSwitch?: boolean; children?: ReactNode;
 }) {
   const { data, problem, reload } = part;
   return (
     <section className="ar-card" aria-label={title}>
       <header className="ar-head">
         <div><h2>{title}</h2><p>{about}</p></div>
-        {data && (canChange ? <Toggle label={title} on={on} busy={busy || (!data.available && !on)} onChange={onToggle} />
+        {data && (hasSwitch || !canChange) && (canChange ? <Toggle label={title} on={on} busy={busy || (!data.available && !on)} onChange={onToggle} />
           : <span className="ar-fixed">{on ? "On" : "Off"}</span>)}
       </header>
       {!data && (problem

@@ -4,6 +4,7 @@
 #[allow(dead_code)]
 mod divert;
 #[path = "../src/speed_engine.rs"]
+#[allow(dead_code)]
 mod speed_engine;
 #[path = "../src/speed_primitives.rs"]
 mod speed_primitives;
@@ -11,7 +12,7 @@ mod speed_primitives;
 mod speed_snapshot;
 
 use nettle_rules::{Owner, Rate};
-use speed_engine::{Engine, EngineRule};
+use speed_engine::{Engine, EngineRule, LowRates};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,7 @@ fn main() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let upload_arg = format!("@{}", upload.display());
     let rule = EngineRule {
+        low: None,
         exe_path: exe
             .display()
             .to_string()
@@ -69,7 +71,7 @@ fn main() -> Result<(), String> {
         upload: Some(rate(256 * 1024)),
         download: Some(rate(512 * 1024)),
     };
-    let engine = Engine::start(vec![rule])?;
+    let engine = Engine::start(&[rule])?;
     let start = Instant::now();
     let children = vec![
         curl(&exe, &["https://speed.cloudflare.com/__down?bytes=2097152"])?,
@@ -116,7 +118,8 @@ fn main() -> Result<(), String> {
         "after release: {}",
         String::from_utf8_lossy(&recovery.stdout)
     );
-    let engine = Engine::start(vec![EngineRule {
+    let engine = Engine::start(&[EngineRule {
+        low: None,
         exe_path: exe
             .display()
             .to_string()
@@ -160,15 +163,18 @@ fn main() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let engine = Engine::start(vec![EngineRule {
-        exe_path: exe
-            .display()
-            .to_string()
-            .trim_start_matches(r"\\?\")
-            .to_string(),
+    // Exercise dynamic Low rates on an existing flow, inside a looser per-app cap.
+    let low = |download| EngineRule {
+        low: Some(LowRates { download: Some(download), upload: Some(1024 * 1024) }),
+        exe_path: exe.display().to_string().trim_start_matches(r"\\?\").to_string(),
         upload: None,
-        download: Some(rate(512 * 1024)),
-    }])?;
+        download: Some(rate(2 * 1024 * 1024)),
+    };
+    let engine = Engine::start(&[low(512 * 1024)])?;
+    for n in 0..8 {
+        std::thread::sleep(Duration::from_millis(250));
+        engine.set_rates(&[low((384 + n * 16) * 1024)])?;
+    }
     let output = existing.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() || !engine.is_running() {
         return Err(format!(

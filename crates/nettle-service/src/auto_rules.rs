@@ -109,6 +109,9 @@ struct State {
     checked: Option<Instant>,
     firewall_off: bool,
     stopped: bool,
+    mode_blocks: Vec<String>,
+    mode_sites: Vec<String>,
+    mode_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -250,8 +253,9 @@ impl AutoRules {
     }
 
     /// Keeps everything up to date until `stop`.
-    pub fn run(&self) {
+    pub fn run(&self, tick_modes: impl Fn()) {
         while !*hold(&self.stop.0) {
+            tick_modes();
             self.update(&mut hold(&self.state));
             self.deps.computer.tick();
             let stopping = hold(&self.stop.0);
@@ -382,10 +386,27 @@ impl AutoRules {
         Ok(count)
     }
 
+    pub fn overlay(&self, apps: Vec<String>, sites: Vec<String>, hotspot: bool) -> Option<String> {
+        self.deps.sites.pause_downloads(hotspot);
+        let mut state = hold(&self.state);
+        if state.mode_blocks != apps || state.mode_sites != sites {
+            state.mode_blocks = apps;
+            state.mode_sites = sites;
+            self.update(&mut state);
+        }
+        if state.mode_blocks.is_empty() && state.mode_sites.is_empty() {
+            return None;
+        }
+        state.config_error.clone().or_else(|| state.mode_error.clone())
+    }
+
     /// The active rule that blocks this app, as a text for people.
     pub fn blocked_by(&self, path: &str) -> Option<String> {
         let state = hold(&self.state);
         let path = path.to_lowercase();
+        if state.mode_blocks.iter().any(|a| a.to_lowercase() == path) {
+            return Some("Active mode".into());
+        }
         let rule = state.rules.iter().find(|r| {
             r.then == Then::Block
                 && state.live.get(&r.id).is_some_and(|l| l.active)
@@ -454,7 +475,9 @@ impl AutoRules {
         let mut limits = Vec::new();
         let mut computer = Rates::default();
         let mut blocks = BTreeMap::new();
-        let mut websites = Vec::new();
+        let mut websites = state.mode_sites.clone();
+        blocks.extend(state.mode_blocks.iter().flat_map(|a| block_specs(a))
+            .map(|spec| (spec.win_rule_name.clone(), spec)));
         for rule in &state.rules {
             let mut new = Live::default();
             match &rule.when {
@@ -516,6 +539,9 @@ impl AutoRules {
         let limit_error = self.deps.speed.set_auto(limits);
         let sites_error = self.deps.sites.set_scheduled(websites);
         let block_errors = self.apply_blocks(state, &blocks);
+        state.mode_error = state.mode_blocks.iter().find_map(|p| block_errors.get(&p.to_lowercase()).cloned())
+            .or_else(|| (state.firewall_off && !state.mode_blocks.is_empty()).then(|| FIREWALL_OFF.into()))
+            .or_else(|| sites_error.clone().filter(|_| !state.mode_sites.is_empty()));
         for rule in &state.rules {
             let Some(new) = live
                 .get_mut(&rule.id)
@@ -1323,7 +1349,7 @@ mod tests {
         pc.at(MONDAY + HOUR);
         assert!(pc.blocks().is_empty(), "stays stopped");
         // It ends at once when it is stopped already.
-        pc.rules.run();
+        pc.rules.run(|| panic!("stopped rules must not poll modes"));
         pc.remove();
     }
 

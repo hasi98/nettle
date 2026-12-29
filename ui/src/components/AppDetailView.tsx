@@ -207,9 +207,9 @@ export function AppDetailView({
       </div>
 
       {/* Scrollable Table */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="flex-1 min-h-32 overflow-auto">
         {subTab === "connections" ? (
-          <table className="w-full table-fixed text-left border-collapse">
+          <table className="w-full min-w-[700px] table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
               <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
                 <th className="w-[30%] max-[961px]:w-[29%] xl:w-auto px-3.5 py-2">Connected to</th>

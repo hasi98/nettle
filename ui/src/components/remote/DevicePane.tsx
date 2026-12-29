@@ -12,7 +12,8 @@ import { HistoryPanel, type HistoryRange } from "./HistoryPanel";
 import { appMarks, pathKey, stillBlocked, type RuleRow } from "../rules/logic";
 import { RulesView } from "../rules/RulesView";
 import { useRules } from "../rules/useRules";
-import { askMarks } from "../protection/logic";
+import { BlockSiteDialog } from "../protection/BlockSiteDialog";
+import { askMarks, type PartId } from "../protection/logic";
 import { ProtectionView } from "../protection/ProtectionView";
 import { useProtection } from "../protection/useProtection";
 import { asksForLock, changeRefusal, plain, problemHelp, toRemoteError, viewOnlyReason, type AppRow, type TrailPoint } from "./logic";
@@ -75,7 +76,7 @@ export function Waiting({ text, busy = false, children }: { text: string; busy?:
 
 type Tab = "apps" | "connections" | "history" | "limits" | "protection";
 const NO_RULES: RuleRow[] = [];
-type Open = { kind: "block" | "limit"; app: AppRow } | { kind: "panic" | "lock" } | null;
+type Open = { kind: "block" | "limit"; app: AppRow } | { kind: "panic" | "lock" } | { kind: "site"; host: string } | null;
 const CONNECTIONS = 200;
 
 function Connected({ device, hello, live, trail, paused }: {
@@ -127,6 +128,7 @@ function Connected({ device, hello, live, trail, paused }: {
   const protection = useProtection(id, protectionApi, { ask: !paused && tab === "apps", all: !paused && tab === "protection" }, changes);
   const asking = useMemo(() => askMarks(protection.ask.data, hello.os), [protection.ask.data, hello.os]);
   const known = useMemo(() => (apps?.apps ?? []).filter(a => /[\\/]/.test(a.exe_path)).map(a => ({ path: a.exe_path, name: plain(a.name) || plain(a.exe_path) })), [apps]);
+  const [shownPart, setShownPart] = useState<{ part: PartId | null }>({ part: null });
   const [shownRule, setShownRule] = useState<{ id: number; turn: number } | null>(null);
 
   useEffect(() => {
@@ -165,7 +167,7 @@ function Connected({ device, hello, live, trail, paused }: {
       <div className="rm-live"><Legend lines /><LiveChart trail={trail} /></div>
     </div>
     <div className="rm-tools">
-      <Choice<Tab> tabs label="What to show" value={tab} onChange={next => { setTab(next); setSearch(""); setLoadError(""); setShownRule(null); }} options={[
+      <Choice<Tab> tabs label="What to show" value={tab} onChange={next => { setTab(next); setSearch(""); setLoadError(""); setShownRule(null); setShownPart({ part: null }); }} options={[
         { id: "apps", label: "Apps" }, { id: "connections", label: "Connections" }, { id: "history", label: "History" },
         { id: "limits", label: "Limits & schedules" }, { id: "protection", label: "Protection" },
       ]} />
@@ -184,14 +186,14 @@ function Connected({ device, hello, live, trail, paused }: {
         <button type="button" aria-label="Close message" onClick={() => setNotice(null)}>✕</button></p>}
     </div>
     <div role="tabpanel" aria-label={tab} className="rm-panel">
-      {tab === "apps" && <AppsPanel iconsFrom={iconsFrom} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy} marks={marks} asking={asking} onAsk={() => { setTab("protection"); setSearch(""); }}
+      {tab === "apps" && <AppsPanel iconsFrom={iconsFrom} data={apps} live={live} os={hello.os} canChange={canChange} search={search} busy={busy} marks={marks} asking={asking} onAsk={() => { setShownPart({ part: "ask" }); setTab("protection"); setSearch(""); }}
         onRule={rule => { setShownRule(old => ({ id: rule, turn: (old?.turn ?? 0) + 1 })); setTab("limits"); setSearch(""); }}
         onBlock={app => setOpen({ kind: "block", app })} onLimit={app => setOpen({ kind: "limit", app })} onUnblock={app => void unblock(app)} />}
-      {tab === "connections" && <ConnectionsPanel rows={connections} search={search} />}
+      {tab === "connections" && <ConnectionsPanel rows={connections} search={search} onBlockSite={canChange ? host => setOpen({ kind: "site", host }) : null} />}
       {tab === "history" && <HistoryPanel usage={usage?.range === range ? usage.data : null} range={range} iconsFrom={iconsFrom} />}
       {tab === "protection" && (
         <div className="rm-scroll">
-          <ProtectionView protection={protection} place={{
+          <ProtectionView protection={protection} show={shownPart} place={{
             api: protectionApi, computer, os: hello.os, canChange, apps: known, icon: (name, path) => <AppMark name={name} path={path} from={iconsFrom} />,
           }} />
         </div>
@@ -211,6 +213,7 @@ function Connected({ device, hello, live, trail, paused }: {
       </footer>
     )}
     {open?.kind === "lock" && <RemoteLock id={id} computer={computer} os={hello.os} onClose={() => { setOpen(null); setChanges(n => n + 1); }} onDone={changed} />}
+    {open?.kind === "site" && <BlockSiteDialog host={open.host} place={{ api: protectionApi, computer, os: hello.os }} onClose={() => setOpen(null)} />}
     {open?.kind === "block" && <BlockDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "limit" && <LimitDialog id={id} computer={computer} app={open.app} onClose={() => setOpen(null)} onDone={changed} />}
     {open?.kind === "panic" && (

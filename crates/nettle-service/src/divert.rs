@@ -216,6 +216,29 @@ impl Divert {
             Ok(eval(filter.as_ptr(), packet.as_ptr(), packet.len() as u32, addr) != 0)
         }
     }
+
+    /// The mean time of one test of a packet, with a filter that is compiled as for the driver.
+    pub fn time_filter(&self, filter: &str, packet: &[u8], addr: &Address, count: u32) -> std::time::Duration {
+        type Compile = unsafe extern "C" fn(
+            *const c_char, i32, *mut c_char, u32, *mut *const c_char, *mut u32,
+        ) -> i32;
+        type Eval = unsafe extern "C" fn(*const c_char, *const u8, u32, *const Address) -> i32;
+        let filter = CString::new(filter).unwrap();
+        let mut object = vec![0u8; 8192];
+        // SAFETY: as in `matches`.
+        unsafe {
+            let find = |name: &[u8]| GetProcAddress(self.module, name.as_ptr().cast());
+            let compile = std::mem::transmute::<*mut c_void, Compile>(find(b"WinDivertHelperCompileFilter\0"));
+            let eval = std::mem::transmute::<*mut c_void, Eval>(find(b"WinDivertHelperEvalFilter\0"));
+            let done = compile(filter.as_ptr(), 0, object.as_mut_ptr().cast(), 8192, std::ptr::null_mut(), std::ptr::null_mut());
+            assert_ne!(done, 0);
+            let start = std::time::Instant::now();
+            for _ in 0..count {
+                std::hint::black_box(eval(object.as_ptr().cast(), packet.as_ptr(), packet.len() as u32, addr));
+            }
+            start.elapsed() / count
+        }
+    }
 }
 impl Drop for Divert {
     fn drop(&mut self) {

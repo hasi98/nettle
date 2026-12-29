@@ -40,6 +40,20 @@
 | 📡 **Find devices** | What is on your local network, and who made it |
 | 🔔 **Get alerts** | New apps, unusual peaks, new devices, and your data plan |
 
+### Modes and speed priorities in Windows 1.6
+
+Use the menu next to the Nettle logo or the system tray to switch modes. Choose **Normal** to return to your usual settings. You can edit each mode under **Protection → Modes**.
+
+| Mode | What you can do |
+| --- | --- |
+| **Gaming** | Review detected games the first time you switch to Gaming, or add games yourself. You can start Gaming automatically when a selected game opens. Discord and TeamSpeak can also get High priority without starting Gaming on their own. |
+| **Work** | Pick workdays and hours, block distracting apps and websites, and quiet notifications. Nettle still shows questions that need an answer. |
+| **Hotspot** | Block data-heavy apps while tethering. Nettle waits until the mode ends to download block lists and check for updates. |
+
+For bandwidth priorities, first enter your plan’s download and upload speeds under **Protection → Speed priorities**. Put games and calls in **High** and background downloads in **Low**. Low-priority apps share the bandwidth left over when other apps are busy. Apps you leave unassigned start at **Normal** priority.
+
+Gaming priorities use a packet driver. Compatibility with individual anti-cheat systems is unverified.
+
 ### Your computers in one window
 
 See and control Linux servers over SSH, and pair the desktop PCs on your network with an 8-digit code. Remote control of your own PC is off until you turn it on. [How it works](Docs/remote.md)
@@ -124,6 +138,7 @@ It also shows traffic by service, container and user.
 | Block websites, ads and trackers | ✅ | ✅ |
 | Alerts, data plan and devices | ✅ | ✅ |
 | Remote and lock | ✅ | ✅ |
+| Modes and speed priorities | 1.6 | – |
 | Firewall presets and Windows Firewall check | ✅ | – |
 | Terminal command, also for servers | – | ✅ |
 | Traffic by service, container and user | – | ✅ |

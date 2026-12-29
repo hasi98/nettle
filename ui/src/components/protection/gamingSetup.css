@@ -1,0 +1,12 @@
+.game-setup { display:grid; gap:8px; min-width:0; }
+.game-setup > strong:not(:first-child) { margin-top:6px; }
+.game-setup label { display:flex; align-items:center; gap:9px; cursor:pointer; }
+.game-setup input { accent-color:var(--accent); }
+.game-list { max-height:min(24vh,180px); overflow:auto; border:1px solid var(--line); border-radius:8px; }
+.game-list label { padding:9px 10px; }
+.game-list label + label { border-top:1px solid var(--line); }
+.game-list label:hover { background:var(--glass-hover); }
+.game-list small { display:block; overflow-wrap:anywhere; }
+.game-list span { min-width:0; overflow-wrap:anywhere; }
+.game-tip { padding:8px; background:var(--glass-subtle-bg); border-radius:7px; }
+.game-setup select { margin-left:auto; }

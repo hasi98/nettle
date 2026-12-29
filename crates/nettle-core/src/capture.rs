@@ -30,7 +30,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Console::GetConsoleProcessList;
 use windows::Win32::System::Diagnostics::Etw::{
-    ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_PROPERTIES,
+    ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL, EVENT_TRACE_CONTROL_FLUSH,
+    EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_PROPERTIES,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -349,31 +350,43 @@ fn parse_dns_record(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     })
 }
 
+/// Asks Windows to hand over what it has recorded now. Otherwise it does that once a second. An
+/// error means that nothing is recorded.
+pub fn flush(session_name: &str) -> Result<(), String> {
+    control(session_name, EVENT_TRACE_CONTROL_FLUSH, |_| ())
+}
+
 fn query_etw_lost_events(session_name: &str) -> u64 {
-    let mut wide_name: Vec<u16> = session_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let lost = control(session_name, EVENT_TRACE_CONTROL_QUERY, |props| {
+        (props.EventsLost as u64).saturating_add(props.RealTimeBuffersLost as u64)
+    });
+    lost.unwrap_or(0)
+}
+
+fn control<T>(
+    session_name: &str,
+    code: EVENT_TRACE_CONTROL,
+    read: impl Fn(&EVENT_TRACE_PROPERTIES) -> T,
+) -> Result<T, String> {
+    let wide_name: Vec<u16> = session_name.encode_utf16().chain(std::iter::once(0)).collect();
     // Allocate EVENT_TRACE_PROPERTIES plus room for session name (up to 1024 wchars).
     let name_bytes = wide_name.len() * std::mem::size_of::<u16>();
     let struct_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
     let total_size = struct_size + name_bytes + 1024;
-    let mut buffer = vec![0u8; total_size];
+    // Words, as the structure needs an aligned buffer.
+    let mut buffer = vec![0u64; total_size.div_ceil(8)];
 
     let props = unsafe { &mut *(buffer.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES) };
     props.Wnode.BufferSize = total_size as u32;
     props.LoggerNameOffset = struct_size as u32;
 
     let status = unsafe {
-        ControlTraceW(
-            CONTROLTRACE_HANDLE::default(),
-            PCWSTR(wide_name.as_mut_ptr()),
-            props,
-            EVENT_TRACE_CONTROL_QUERY,
-        )
+        ControlTraceW(CONTROLTRACE_HANDLE::default(), PCWSTR(wide_name.as_ptr()), props, code)
     };
-
     if status.is_ok() {
-        (props.EventsLost as u64).saturating_add(props.RealTimeBuffersLost as u64)
+        Ok(read(props))
     } else {
-        0
+        Err(windows::core::Error::from(status.to_hresult()).message())
     }
 }
 

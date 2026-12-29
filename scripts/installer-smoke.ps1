@@ -6,7 +6,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$InstallerPath,
-    [string]$UpgradeInstallerPath
+    [string]$UpgradeInstallerPath,
+    [switch]$TestLockedReinstall
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,7 +24,7 @@ Write-Host "1. Silent install: $InstallerPath"
 $proc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru
 if ($proc.ExitCode -ne 0) { throw "Installer exited with $($proc.ExitCode)" }
 
-foreach ($f in @("Nettle.exe", "nettle-service.exe", "LICENSE", "THIRD-PARTY-NOTICES.txt")) {
+foreach ($f in @("ui.exe", "nettle-service.exe", "LICENSE", "THIRD-PARTY-NOTICES.txt", "windivert\WinDivert.dll", "windivert\WinDivert64.sys")) {
     $p = Join-Path $InstallDir $f
     if (-not (Test-Path $p)) { throw "Missing installed file: $p" }
 }
@@ -36,6 +37,26 @@ if (-not (Test-Path $tokPath)) { throw "Missing api.token at $tokPath" }
 $tok = (Get-Content $tokPath -Raw).Trim()
 $status = Invoke-RestMethod -Uri "http://127.0.0.1:47821/v1/status" -Headers @{ Authorization = "Bearer $tok" }
 Write-Host "   /v1/status OK: version=$($status.version) capture_running=$($status.capture_running)"
+
+if ($TestLockedReinstall) {
+    Write-Host "Reinstall with WinDivert files open for shared reads only"
+    $locks = @()
+    try {
+        foreach ($name in @('WinDivert.dll', 'WinDivert64.sys')) {
+            $path = Join-Path $InstallDir "windivert\$name"
+            $locks += [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        }
+        $reinstall = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -WindowStyle Hidden -Wait -PassThru
+        if ($reinstall.ExitCode -ne 0) { throw "Locked reinstall exited with $($reinstall.ExitCode)" }
+        foreach ($lock in $locks) {
+            if (!(Test-Path -LiteralPath $lock.Name)) { throw "Missing $($lock.Name)" }
+            if (Test-Path -LiteralPath "$($lock.Name).new") { throw "Staged copy still present for $($lock.Name)" }
+        }
+        if ((Get-Service Nettle).Status -ne 'Running') { throw 'Service stopped after locked reinstall' }
+    } finally {
+        foreach ($lock in $locks) { $lock.Dispose() }
+    }
+}
 
 if ($UpgradeInstallerPath) {
     Write-Host "2. Silent upgrade: $UpgradeInstallerPath"

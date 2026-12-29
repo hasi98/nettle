@@ -48,6 +48,12 @@ enum Command {
     Limit { app: String, down: Option<u64>, up: Option<u64>, #[serde(default)] off: bool },
     ComputerLimit,
     ComputerLimitSet { down: Option<u64>, up: Option<u64> },
+    Modes,
+    ModeSave { mode: crate::modes::Mode },
+    ModeStart(crate::modes::Start),
+    ModeStop,
+    Priorities,
+    PrioritiesSet(crate::priorities::Config),
     AutoRules,
     /// Without an id the rule is new.
     AutoRuleSave { rule: AutoRule },
@@ -100,7 +106,7 @@ async fn post_command(State(state): State<ApiState>, peer: Peer, Json(body): Jso
     let command = serde_json::from_str::<Value>(&body.command).and_then(serde_json::from_value::<Command>);
     // Looking is always allowed, as it is with a GET.
     if let Ok(
-        command @ (Command::ComputerLimit | Command::AutoRules | Command::Countries | Command::Ask | Command::VpnGuard | Command::Sites | Command::SitesCheck { .. }),
+        command @ (Command::Modes | Command::Priorities | Command::ComputerLimit | Command::AutoRules | Command::Countries | Command::Ask | Command::VpnGuard | Command::Sites | Command::SitesCheck { .. }),
     ) = command
     {
         return answer(away(move || run(&state, command, None)).await);
@@ -129,6 +135,12 @@ fn run(state: &ApiState, command: Command, signed: Option<Signed>) -> Result<Val
         (Command::Limit { app, down, up, off }, _) => limit(state, &app, down, up, off),
         (Command::ComputerLimit, _) => Ok(json!(state.computer_limit.status())),
         (Command::ComputerLimitSet { down, up }, _) => state.computer_limit.set(Rates { download_bps: down, upload_bps: up }).map(|s| json!(s)),
+        (Command::Modes, _) => Ok(json!(state.modes.status())),
+        (Command::ModeSave { mode }, _) => state.modes.save(mode).map(|s| json!(s)),
+        (Command::ModeStart(start), _) => state.modes.start(start).map(|s| json!(s)),
+        (Command::ModeStop, _) => state.modes.stop().map(|s| json!(s)),
+        (Command::Priorities, _) => Ok(json!(state.priorities.status())),
+        (Command::PrioritiesSet(config), _) => state.priorities.set(config).map(|s| json!(s)),
         (Command::AutoRules, _) => Ok(json!(state.auto_rules.list())),
         (Command::AutoRuleSave { rule }, _) => state.auto_rules.save(rule).map(|r| json!(r)),
         (Command::AutoRuleDelete { id }, _) => state.auto_rules.delete(id).map(|()| json!({})),

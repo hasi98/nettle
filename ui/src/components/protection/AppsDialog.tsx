@@ -8,7 +8,8 @@ import type { ProtectionPlace } from "./Card";
 
 const NOT_RELATED = { related: async () => [] };
 
-export function AppsDialog({ title, about, chosen, place, onSave, onClose }: {
+export function AppsDialog({ title, about, chosen, place, onSave, onClose, allowed, action = "Save" }: {
+  allowed?: (path: string) => boolean; action?: string;
   title: string; about: string; chosen: string[]; place: ProtectionPlace; onSave: (paths: string[]) => Promise<unknown>; onClose: () => void;
 }) {
   const [apps, setApps] = useState(chosen);
@@ -20,13 +21,13 @@ export function AppsDialog({ title, about, chosen, place, onSave, onClose }: {
       <form className="ar-form" onSubmit={e => { e.preventDefault(); save(); }}>
         <p>{about}</p>
         <fieldset className="ar-what pt-picker">
-          <AppPicker place={{ ...place, api: NOT_RELATED }} chosen={apps} nameOf={fileName} onNames={() => {}} onChange={change => { setApps(change); setError(""); }}
-            isTyped={typed => isFullPath(typed, place.os)} hint={` For another program, type its full path, like ${example}`} />
+          <AppPicker place={{ ...place, apps: allowed ? place.apps.filter(a => allowed(a.path)) : place.apps, api: NOT_RELATED }} chosen={apps} nameOf={fileName} onNames={() => {}} onChange={change => { setApps(change); setError(""); }}
+            isTyped={typed => isFullPath(typed, place.os) && (!allowed || allowed(typed))} hint={` For another program, type its full path, like ${example}`} />
         </fieldset>
         {error && <p role="alert" className="rm-error">{plain(error)}</p>}
         <div className="rm-actions">
           <button type="button" className="rm-btn" onClick={onClose}>Cancel</button>
-          <button className="rm-btn rm-primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+          <button className="rm-btn rm-primary" disabled={busy}>{busy ? "Saving…" : action}</button>
         </div>
       </form>
     </Dialog>

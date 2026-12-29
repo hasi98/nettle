@@ -310,16 +310,6 @@ pub fn run_with_ready(
 
     let geo_dir = default_geo_dir();
     let geoip = Arc::new(Mutex::new(GeoIpReader::open_dir(&geo_dir)));
-    let enrichment_cfg = load_enrichment_config();
-    if enrichment_cfg.geoip_auto_download {
-        let status = geoip.lock().unwrap().status();
-        let now = now_utc_secs();
-        let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64)
-            || status.asn_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
-        if needs_dl {
-            spawn_geoip_download(geo_dir.clone(), Arc::clone(&geoip), now);
-        }
-    }
 
     let dns_map = Arc::new(Mutex::new(DnsMap::new()));
     let rdns = Arc::new(ReverseDnsWorker::new());
@@ -361,6 +351,9 @@ pub fn run_with_ready(
     let write_db = Arc::new(Mutex::new(write_db));
     let rules_db = Database::open_read_only(&db_path)
         .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?;
+    let priorities = Arc::new(crate::priorities::Priorities::new(
+        db_path.with_file_name("priorities.json"), Arc::clone(&speed_limits), Arc::clone(&computer_limit),
+    ));
     let pending = Arc::clone(&batcher);
     let auto_rules = Arc::new(AutoRules::new(db_path.with_file_name("auto-rules.json"), crate::auto_rules::Deps {
         fw: Arc::clone(&fw),
@@ -389,7 +382,11 @@ pub fn run_with_ready(
         alert_tx.clone(),
     ));
     let devices = Arc::new(crate::devices::DeviceManager::new(write_db.clone(), alert_tx.clone()));
+    let modes = Arc::new(crate::modes::Modes::new(
+        db_path.with_file_name("modes.json"), auto_rules.clone(), priorities.clone(),
+    ));
     let api_state = ApiState {
+        modes: modes.clone(),
         devices,
         token: Arc::new(token),
         port: api_cfg.port,
@@ -409,6 +406,7 @@ pub fn run_with_ready(
         client_verifier: Arc::new(WindowsClientProcessVerifier(portable_parent)),
         fw_rate_limiter: Arc::new(Mutex::new(VecDeque::new())),
         speed_limits: Arc::clone(&speed_limits),
+        priorities: Arc::clone(&priorities),
         computer_limit: Arc::clone(&computer_limit),
         auto_rules: Arc::clone(&auto_rules),
         protection: Arc::clone(&protection),
@@ -429,21 +427,42 @@ pub fn run_with_ready(
         .name("nettle-sites".to_string())
         .spawn(move || watched.run())
         .map_err(|e| format!("Failed to spawn the websites thread: {e}"))?;
+    // Restore Hotspot before the first block list download.
+    modes.tick();
+    let enrichment_cfg = load_enrichment_config();
+    if enrichment_cfg.geoip_auto_download && !modes.hotspot() {
+        let status = geoip.lock().unwrap().status();
+        let now = now_utc_secs();
+        let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64)
+            || status.asn_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
+        if needs_dl {
+            spawn_geoip_download(geo_dir.clone(), Arc::clone(&geoip), now);
+        }
+    }
+
     // Nobody waits for the end of this one, as a server may take long to answer.
     let updated = Arc::clone(&sites);
     std::thread::Builder::new()
         .name("nettle-block-lists".to_string())
         .spawn(move || updated.run_lists())
-        .map_err(|e| format!("Failed to spawn the block list thread: {e}"))?;
+        .map_err(|e| {
+            modes.shutdown();
+            format!("Failed to spawn the block list thread: {e}")
+        })?;
     let api_shutdown = Arc::clone(&running);
     let api_thread = std::thread::Builder::new()
         .name("nettle-api".to_string())
         .spawn(move || rt.block_on(serve_api(listener, api_state, api_shutdown)))
-        .map_err(|e| format!("Failed to spawn API thread: {e}"))?;
+        .map_err(|e| {
+            modes.shutdown();
+            format!("Failed to spawn API thread: {e}")
+        })?;
 
     let timezone = Arc::new(AtomicI64::new(local_tz_offset_secs()));
     let capture_timezone = Arc::clone(&timezone);
     let batcher_cb = Arc::clone(&batcher);
+    let modes_cb = modes.clone();
+    let priority_cb = Arc::clone(&priorities);
     let ring_cb = Arc::clone(&ring_buffer);
     let dns_for_net = Arc::clone(&dns_map);
     let dns_for_dns = Arc::clone(&dns_map);
@@ -467,6 +486,8 @@ pub fn run_with_ready(
                 return;
             };
 
+            modes_cb.record(&ev);
+            priority_cb.record(&exe_path, &ev);
             let (down, up) = match ev.direction {
                 Direction::Download => (ev.bytes, 0),
                 Direction::Upload => (0, ev.bytes),
@@ -484,6 +505,7 @@ pub fn run_with_ready(
         Ok(capture) => capture,
         Err(err) => {
             running.store(true, Ordering::SeqCst);
+            modes.shutdown();
             protection.stop();
             sites.stop();
             let _ = protection_thread.join();
@@ -494,13 +516,23 @@ pub fn run_with_ready(
     };
     ready();
     let rules = Arc::clone(&auto_rules);
+    let mode_timer = modes.clone();
     let rules_thread = std::thread::Builder::new()
         .name("nettle-auto-rules".to_string())
-        .spawn(move || rules.run());
+        .spawn(move || rules.run(|| mode_timer.tick()));
     if let Err(err) = &rules_thread {
         tracing::error!(error = %err, "Automatic rules do not work");
     }
 
+    let controller = Arc::clone(&priorities);
+    let tunnels = Arc::clone(&protection);
+    let session = capture_cfg.session_name.clone();
+    let priority_thread = std::thread::Builder::new()
+        .name("nettle-priorities".to_owned())
+        .spawn(move || controller.run(session, &tunnels));
+    if let Err(err) = &priority_thread {
+        tracing::error!(error = %err, "Speed priorities could not start");
+    }
     capture_running.store(true, Ordering::Relaxed);
     tracing::info!(
         session = %capture_cfg.session_name,
@@ -614,7 +646,7 @@ pub fn run_with_ready(
             dns_map.lock().unwrap().prune_expired(now);
 
             let cfg = load_enrichment_config();
-            if cfg.geoip_auto_download {
+            if cfg.geoip_auto_download && !modes.hotspot() {
                 let status = geoip.lock().unwrap().status();
                 let needs_dl = status.city_db_date.is_none_or(|d| now.saturating_sub(d as i64) >= MONTHLY_SECONDS as i64);
                 if needs_dl {
@@ -626,7 +658,12 @@ pub fn run_with_ready(
 
     tracing::info!("Shutting down: stopping ETW session and flushing final batch...");
     // In portable mode no service stays that could end a block later.
+    modes.shutdown();
     auto_rules.stop(portable_parent.is_some());
+    priorities.stop();
+    if let Ok(thread) = priority_thread {
+        let _ = thread.join();
+    }
     computer_limit.stop();
     speed_limits.stop();
     protection.stop();

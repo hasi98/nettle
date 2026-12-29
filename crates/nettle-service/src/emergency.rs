@@ -200,7 +200,9 @@ pub fn clear_saved(
     };
     match step {
         Step::AutoRules => {
-            crate::auto_rules::turn_saved_off(&db_path.with_file_name("auto-rules.json"))
+            crate::modes::clear_saved(&db_path.with_file_name("modes.json"))
+                .and(crate::priorities::clear_saved(&db_path.with_file_name("priorities.json")))
+                .and(crate::auto_rules::turn_saved_off(&db_path.with_file_name("auto-rules.json")))
         }
         Step::Protection => {
             crate::protection::turn_saved_off(db_path.parent().unwrap_or(Path::new(".")))
@@ -217,7 +219,9 @@ pub fn clear_saved(
 
 pub fn clear_running(step: Step, state: &ApiState) -> Result<(), String> {
     match step {
-        Step::AutoRules => state.auto_rules.turn_all_off("cli").map(drop),
+        Step::AutoRules => state.modes.clear()
+            .and(state.priorities.clear())
+            .and(state.auto_rules.turn_all_off("cli").map(drop)),
         Step::Protection => state.protection.turn_all_off(),
         Step::Sites => state.sites.turn_off(),
         Step::Firewall => {

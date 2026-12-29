@@ -95,7 +95,7 @@ export function DevicesView({ paused }: { paused: boolean }) {
     {(error || s.scan.error) && <div role="alert" className="dv-message">{error || s.scan.error}</div>}
     {!!s.preview_alerts?.length && <div className="dv-message">{s.preview_alerts[0].body}</div>}
     <div className="dv-scroll">
-      {selected && <table><thead><tr><th>Device</th><th>IP address</th><th>MAC address</th><th title="Registered MAC prefix holder">Manufacturer</th><th>Status</th><th aria-label="Actions"/></tr></thead>
+      {selected && <table className="min-w-[740px]"><thead><tr><th>Device</th><th>IP address</th><th>MAC address</th><th title="Registered MAC prefix holder">Manufacturer</th><th>Status</th><th aria-label="Actions"/></tr></thead>
       <tbody>{filtered.map(r=>{
         const local=!!r.mac && r.mac===network?.local_mac;
         const ips=[...r.addresses].sort((a,b)=>Number(a.includes(":"))-Number(b.includes(":")) || a.localeCompare(b,undefined,{numeric:true}));

@@ -1,11 +1,29 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Protection, on the Firewall page and in Remote, and the window that asks. Cards, rows and buttons come from rules.css and remote.css. */
+/* Protection, on its own page and in Remote, and the window that asks. Cards, rows and buttons come from rules.css and remote.css. */
 .pt .ar-card {align-content:start}
 .pt .ar-card h3 {font-weight:600}
 .pt p b {color:var(--text-primary);font-weight:600}
 .pt .pt-good {color:var(--accent-text)}
-.pt-pair {display:grid;gap:14px}
+.pt-tiles {display:grid;gap:14px}
+.pt-tile {position:relative;grid-template-columns:36px minmax(0,1fr) auto;align-items:start;min-height:104px;padding:14px}
+.pt-tile:hover {border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--glass-hover)}
+.pt-tile:focus-within:has([data-part]:focus-visible) {outline:2px solid var(--accent-text);outline-offset:1px}
+.pt-tile > i {display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:var(--glass-hover);color:var(--muted)}
+.pt-tile[data-tone=on] > i {background:var(--wash);color:var(--accent-text)}
+.pt-tile[data-tone=bad] > i {background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err)}
+.pt-tile > div {display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.pt-tile .ar-now {margin-top:4px}
+.pt-tile [data-part] {display:flex;align-items:center;gap:5px;width:fit-content;font-size:14px;font-weight:600;text-align:left;cursor:pointer}
+.pt .pt-tile [data-part]:focus-visible {outline:none}
+.pt-tile [data-part]:after {content:"";position:absolute;inset:0;border-radius:10px}
+.pt-tile [data-part] svg {flex:none;color:var(--muted)}
+.pt-tile > .rm-switch {position:relative;margin:-10px -10px 0 0;padding:10px}
+.pt-back {justify-self:start;align-self:flex-start}
+.pt-ads {display:grid;gap:4px;padding:11px 12px;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:9px;background:var(--wash)}
+.pt-ads > small {padding-left:40px}
+.pt-ads > strong {font-weight:600}
+.pt-ads > strong ~ small {padding-left:0}
 .pt-row {display:flex;align-items:center;justify-content:space-between;gap:8px 14px}
 .pt-row > p {min-width:0;overflow-wrap:anywhere}
 .pt-names {color:var(--text-primary)}
@@ -61,14 +79,40 @@
 .pt-facts > div {display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px}
 .pt-facts dt {color:var(--muted)}
 
+@container (min-width:600px) {
+  .pt-tiles {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @container (min-width:760px) {
   .pt-halves {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 }
-@container (min-width:1180px) {
-  .pt-pair {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@container (min-width:960px) {
+  .pt-tiles[data-local] {grid-template-columns:repeat(3,minmax(0,1fr))}
 }
+@container (min-width:1500px) {
+  .pt-tiles:not([data-local]) {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+.pt-level {border-top:1px solid var(--line);padding-top:10px}
+.pt-level .ar-text p {margin:2px 0 5px}
+.pt-mode {display:grid;gap:12px;min-width:0;padding:14px}
+.pt-mode[data-active] {border-color:var(--accent);background:var(--wash)}
+.pt-mode .ar-actions {flex-wrap:wrap}
+.pt-mode .ar-days {max-width:380px}
+.pt-mode .pt-check {font-size:12px;color:var(--text-primary)}
+.pt-preview {display:grid;gap:7px;overflow-wrap:anywhere}
+.pt-preview li {display:grid;grid-template-columns:88px minmax(0,1fr);gap:10px}
+.pt-preview li > span:first-child {color:var(--muted)}
+.pt-preview li > div {max-height:104px;overflow:auto}
+.pt-preview li > div > span {display:block}
 
 /* Dialogs */
+.pt-which {display:grid;gap:6px}
+.pt-which legend {margin-bottom:6px}
+.pt-which label {display:flex;align-items:flex-start;gap:9px;padding:8px 10px;border:1px solid var(--edge);border-radius:8px;cursor:pointer}
+.pt-which label:has(:checked) {border-color:var(--accent);background:var(--wash)}
+.pt-which input {flex:none;margin-top:2px;accent-color:var(--accent)}
+.pt-which span {min-width:0;overflow-wrap:anywhere}
+.pt-which :is(strong,small) {display:block}
+.rm-dialog p > b {font-weight:600;overflow-wrap:anywhere}
 .pt-picker {min-height:min(330px,50vh)}
 .pt-countries .rm-search {width:200px;height:30px}
 .pt-list {display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));align-content:start;height:min(330px,46vh);overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--glass-subtle-bg)}

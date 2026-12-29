@@ -129,15 +129,7 @@ impl AutoRule {
         }
         match &self.when {
             When::Schedule { days, from, to } => {
-                if days.is_empty() {
-                    return Err("Choose at least one day.".into());
-                }
-                if days.iter().any(|d| !(1..=7).contains(d)) {
-                    return Err("Days go from 1 (Monday) to 7 (Sunday).".into());
-                }
-                if seconds(from).is_none() || seconds(to).is_none() {
-                    return Err("Enter the times as hours and minutes, such as 22:00.".into());
-                }
+                validate_schedule(days, from, to)?;
             }
             When::Allowance {
                 bytes,
@@ -193,6 +185,20 @@ fn is_site(name: &str) -> bool {
             .rsplit('.')
             .next()
             .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Shared by automatic rules and Work mode.
+pub fn validate_schedule(days: &[u8], from: &str, to: &str) -> Result<(), String> {
+    if days.is_empty() {
+        return Err("Choose at least one day.".into());
+    }
+    if days.iter().any(|d| !(1..=7).contains(d)) {
+        return Err("Days go from 1 (Monday) to 7 (Sunday).".into());
+    }
+    if seconds(from).is_none() || seconds(to).is_none() {
+        return Err("Enter the times as hours and minutes, such as 22:00.".into());
+    }
+    Ok(())
 }
 
 /// "HH:MM" as seconds since midnight.

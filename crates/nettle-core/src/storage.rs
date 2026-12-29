@@ -222,9 +222,10 @@ pub fn normalize_ip(ip: IpAddr) -> String {
 }
 
 pub fn is_local_or_lan_ip(ip_str: &str) -> bool {
-    let Ok(ip) = ip_str.trim().parse::<IpAddr>() else {
-        return false;
-    };
+    ip_str.trim().parse().is_ok_and(is_local_ip)
+}
+
+pub fn is_local_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             v4.is_private()

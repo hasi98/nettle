@@ -6,6 +6,8 @@ import { formatBytes, formatDateTime } from "../utils/format";
 import { ConnectionDetails, HostText, LabelLine, Transferred } from "./ConnectionDetails";
 import { CountryFlag, countryDisplayName } from "./CountryFlag";
 import { ExportButton } from "./ExportButton";
+import { BlockSiteDialog } from "./protection/BlockSiteDialog";
+import { localProtection } from "../remoteApi";
 import { ask } from "../utils/ask";
 import { connectionTargetKey } from "../utils/connectionTargets";
 import { useLan } from "../utils/devices";
@@ -40,6 +42,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
   const [groupMode, setGroupMode] = useState<GroupMode>("app");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [openRow, setOpenRow] = useState<string | null>(null);
+  const [siteToBlock, setSiteToBlock] = useState<string | null>(null);
   const lan = useLan(visible);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -185,6 +188,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
+      {siteToBlock && <BlockSiteDialog host={siteToBlock} place={{ api: localProtection, computer: null, os: "windows" }} onClose={() => setSiteToBlock(null)} />}
       {/* Compact Header Ribbon */}
       <div
         className="h-11 px-4 border-b flex items-center justify-between gap-3 shrink-0"
@@ -278,7 +282,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
         </div>
       )}
       {/* Edge-to-edge Scrollable Table */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="flex-1 min-h-32 overflow-auto">
         {groupMode !== "app" ? (
           <table className="w-full table-fixed text-left border-collapse">
             <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
@@ -359,7 +363,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                                 {formatBytes(c.bytes_down + c.bytes_up)}
                               </td>
                             </tr>
-                            {open && <ConnectionDetails id={`conn-${key}`} connection={c} label={host} appPath={paths.get(c.app_id)} columns={4} />}
+                            {open && <ConnectionDetails id={`conn-${key}`} connection={c} label={host} appPath={paths.get(c.app_id)} columns={4} onBlockSite={setSiteToBlock} />}
                           </Fragment>
                         );
                       })}
@@ -371,16 +375,16 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
           </table>
         ) : (
           <>
-            <table className="w-full table-fixed text-left border-collapse">
+            <table className="w-full min-w-[770px] table-fixed text-left border-collapse">
               <thead className="sticky top-0 z-10 backdrop-blur-md" style={{ backgroundColor: "var(--glass-strip-bg)" }}>
                 <tr className="border-b text-[11px] font-medium" style={{ borderColor: "var(--glass-border)", color: "var(--text-secondary)" }}>
                   <th className="w-[13%] px-3 py-2">Application</th>
-                  <th className="w-[27%] xl:w-auto px-2.5 py-2">Connected to</th>
-                  <th className="w-[8%] xl:w-[90px] px-2 py-2">Country</th>
+                  <th className="px-2.5 py-2">Connected to</th>
+                  <th className="w-[max(70px,8%)] xl:w-[90px] px-2 py-2">Country</th>
                   <th className="w-[12%] xl:w-[19%] px-2.5 py-2">Network</th>
                   <th className="w-[20%] xl:w-[240px] px-2 py-2 whitespace-nowrap">Used for</th>
-                  <th className="w-[9%] xl:w-[110px] px-2 py-2 whitespace-nowrap">Time</th>
-                  <th className="w-[11%] xl:w-[120px] px-3 py-2 text-right whitespace-nowrap">Bytes</th>
+                  <th className="w-[max(84px,9%)] xl:w-[110px] px-2 py-2 whitespace-nowrap">Time</th>
+                  <th className="w-[max(104px,11%)] xl:w-[120px] px-3 py-2 text-right whitespace-nowrap">Bytes</th>
                 </tr>
               </thead>
               <tbody>
@@ -456,7 +460,7 @@ export function ConnectionsView({ apps }: { apps: AppSummary[] }) {
                           <Transferred connection={c} />
                         </td>
                       </tr>
-                      {open && <ConnectionDetails id={`conn-${key}`} connection={c} label={host} appPath={paths.get(c.app_id)} columns={7} />}
+                      {open && <ConnectionDetails id={`conn-${key}`} connection={c} label={host} appPath={paths.get(c.app_id)} columns={7} onBlockSite={setSiteToBlock} />}
                       </Fragment>
                     );
                   })

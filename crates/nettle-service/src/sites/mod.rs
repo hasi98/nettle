@@ -290,6 +290,7 @@ pub struct Sites {
 #[derive(Default)]
 struct Signal {
     stop: bool,
+    paused: bool,
     /// The settings changed since the lists were looked at.
     lists: bool,
 }
@@ -586,6 +587,15 @@ impl Sites {
     }
 
     /// Reads what was not read yet, and downloads what is too old.
+    pub fn pause_downloads(&self, paused: bool) {
+        if hold(&self.signal).paused != paused {
+            self.wake(|s| {
+                s.paused = paused;
+                s.lists = true;
+            });
+        }
+    }
+
     fn update_lists(&self) {
         for (at, source) in LISTS.iter().enumerate() {
             if !hold(&self.state).has_list(at) {
@@ -600,7 +610,9 @@ impl Sites {
                     }
                 });
             }
-            self.download(at, source);
+            if !hold(&self.signal).paused {
+                self.download(at, source);
+            }
         }
     }
 

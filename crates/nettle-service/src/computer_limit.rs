@@ -395,6 +395,20 @@ impl ComputerLimit {
         }
     }
 
+    /// Avoid loading the driver just to read the two caps on every priority tick.
+    pub(crate) fn active_rates(&self) -> Rates {
+        let state = self.state();
+        let rate = |out: bool| {
+            state.running[usize::from(out)]
+                .as_ref()
+                .and_then(|_| state.active(out).map(|r| r.0))
+        };
+        Rates {
+            download_bps: rate(false),
+            upload_bps: rate(true),
+        }
+    }
+
     pub fn status(&self) -> ComputerStatus {
         let available = self.system.check();
         let mut state = self.state();
