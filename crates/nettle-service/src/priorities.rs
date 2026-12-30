@@ -5,6 +5,7 @@ use crate::computer_limit::ComputerLimit;
 use crate::speed_engine::LowRates;
 use crate::speed_limits::{save_file, validate_low_path, validate_rate, SpeedManager};
 use nettle_core::capture::{self, CaptureEvent, Direction};
+use nettle_core::ring_buffer::LiveTick;
 use nettle_core::storage::is_local_ip;
 use nettle_priority::{room, Both, Controller, Output, Sample};
 use serde::{Deserialize, Serialize};
@@ -145,6 +146,10 @@ pub struct Priorities {
     measuring: AtomicBool,
 }
 
+fn priority_key(path: &str) -> String {
+    path.to_lowercase().replace('/', "\\")
+}
+
 impl Priorities {
     pub fn new(path: PathBuf, speed: Arc<SpeedManager>, computer: Arc<ComputerLimit>) -> Self {
         let mut state = State::default();
@@ -170,6 +175,41 @@ impl Priorities {
 
     pub fn speeds_set(&self) -> bool {
         self.state().config.speeds().is_some()
+    }
+
+    /// Sample the existing one-second totals, including LAN and tunnel traffic.
+    /// Skip a busy controller instead of waiting for driver operations.
+    pub fn log_gaming_sample(&self, tick: &LiveTick) {
+        let Ok(s) = self.state.try_lock() else {
+            return;
+        };
+        let mut background = Both::default();
+        for app in &tick.apps {
+            if s.levels.get(&priority_key(&app.exe_path)) != Some(&Level::High) {
+                background.down = background.down.saturating_add(app.down_bps);
+                background.up = background.up.saturating_add(app.up_bps);
+            }
+        }
+        let high_active = s.output.high_active;
+        let low = s.output.low;
+        let failed = s.error.is_some() || s.damaged.is_some();
+        let speeds_set = s.config.speeds().is_some();
+        let low_programs = s.low.len();
+        drop(s);
+        tracing::info!(
+            high_active,
+            shaping = low.is_some(),
+            low_programs,
+            low_down_bps = low.map(|b| b.down),
+            low_up_bps = low.map(|b| b.up),
+            speeds_set,
+            failed,
+            non_high_down_bps = background.down,
+            non_high_up_bps = background.up,
+            total_down_bps = tick.total_down_bps,
+            total_up_bps = tick.total_up_bps,
+            "Gaming priority and traffic sample"
+        );
     }
 
     pub fn status(&self) -> Status {
@@ -235,20 +275,23 @@ impl Priorities {
 
     fn refresh(&self, s: &mut State) {
         let mut levels = BTreeMap::new();
-        let key = |p: &str| p.to_lowercase().replace('/', "\\");
         if !s.stopped && s.config.speeds().is_some() {
             if s.config.enabled {
                 for app in &s.config.apps {
-                    levels.insert(key(&app.path), app.level);
+                    levels.insert(priority_key(&app.path), app.level);
                 }
             }
             for p in &s.overlay.1 {
                 if validate_low_path(p).is_ok() {
-                    levels.insert(key(p), Level::Low);
+                    levels.insert(priority_key(p), Level::Low);
                 }
             }
+        }
+        // Classify games even without saved speeds so the diagnostics can
+        // separate them from background traffic. Only Low turns on shaping.
+        if !s.stopped {
             for p in &s.overlay.0 {
-                levels.insert(key(p), Level::High);
+                levels.insert(priority_key(p), Level::High);
             }
         }
         if levels == s.levels {
@@ -311,7 +354,7 @@ impl Priorities {
                 if vpn.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
                     continue;
                 }
-                let level = s.levels.get(&path.to_lowercase());
+                let level = s.levels.get(&priority_key(&path));
                 if level == Some(&Level::Low) {
                     continue;
                 }
@@ -479,6 +522,36 @@ mod tests {
         p.tick(Duration::from_millis(3500), Err("no session".into()), &[]);
         assert!(p.state().output.low.is_none());
         p.stop();
+        std::fs::remove_file(&p.path).unwrap();
+    }
+
+    #[test]
+    fn games_are_identified_without_enabling_limits_before_speeds_are_set() {
+        let (p, _) = fixture(false);
+        p.overlay(vec![HIGH.into()], vec![LOW.into()]);
+        assert_eq!(p.state().levels[&priority_key(HIGH)], Level::High);
+        assert!(p.state().low.is_empty());
+        assert!(!p.measuring.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn game_overlay_releases_active_low_and_survives_global_edits() {
+        let (p, _) = fixture(false);
+        p.set(config()).unwrap();
+        p.tick(Duration::ZERO, Ok(()), &[]);
+        p.tick(Duration::from_millis(250), Ok(()), &[]);
+        assert!(p.status().active);
+
+        p.overlay(vec!["c:/SYNC.EXE".into()], vec![LOW.into()]);
+        assert!(!p.status().active);
+        assert!(p.state().low.is_empty());
+        let mut edited = config();
+        edited.apps[1].level = Level::Low;
+        p.set(edited).unwrap();
+        assert_eq!(p.state().low, vec![priority_key(HIGH)]);
+        assert_eq!(p.state().levels[&priority_key(LOW)], Level::High);
+        p.overlay(vec![], vec![]);
+        assert!(p.state().low.contains(&priority_key(LOW)));
         std::fs::remove_file(&p.path).unwrap();
     }
 

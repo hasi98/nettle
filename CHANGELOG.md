@@ -2,6 +2,19 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.6.1] - 2026-12-30
+
+### Gaming Mode
+- Nettle now tracks a running game directly when Windows permits it, avoiding repeated scans of every process during play.
+- Selected games stay at High priority while Gaming is active, even if older settings or global priorities put them in Low. Separate speed limits and firewall rules still apply.
+- Local diagnostics record firewall check durations, slow mode checks and traffic summaries during Gaming. The optional [latency script](https://github.com/hasi98/nettle/blob/v1.6.1/scripts/gaming-latency.ps1) checks your gateway and saves a local CSV. Add `-Internet` to also ping 1.1.1.1.
+
+### Recovery after sleep
+- The Windows app reconnects live traffic and alerts after wake and retries stalled live updates.
+- If the visible dashboard misses two responsiveness checks after wake, Nettle reloads it. Minimized and closed windows stay out of the way.
+
+Download the **Windows x64 setup.exe** below. The installer is unsigned. **SHA256SUMS.txt** includes checksums for the installer and source archive.
+
 ## [1.6.0] - 2026-12-29
 
 ### What's new since 1.2.0

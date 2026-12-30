@@ -7,7 +7,7 @@ import { DAY_NAMES, WEEKDAYS } from "../rules/logic";
 import { AppNames, AppsDialog } from "./AppsDialog";
 import type { ProtectionPlace } from "./Card";
 import { readTyped, refusedText } from "./logic";
-import { executable, gamingSuggestions, gamingWarning, hotspotEffect, modeNames, restricted } from "./modeLogic";
+import { effectiveLow, executable, gamingSuggestions, gamingWarning, hotspotEffect, modeNames, restricted } from "./modeLogic";
 import { LevelFields } from "./PrioritiesCard";
 
 const automatic = {
@@ -19,7 +19,7 @@ const automatic = {
 export function ModeEditor({ initial, place, disabled, onClose, onSave }: {
   initial: Mode; place: ProtectionPlace; disabled: boolean; onClose: () => void; onSave: (next: Mode) => Promise<void>;
 }) {
-  const [mode, update] = useState(initial);
+  const [mode, update] = useState(() => ({ ...initial, low: effectiveLow(initial) }));
   const [sites, setSites] = useState(initial.websites.join("\n"));
   const [picker, pick] = useState<"programs" | "blocked" | null>(null);
   const { busy, run, error, setError } = useAction();
@@ -48,7 +48,7 @@ export function ModeEditor({ initial, place, disabled, onClose, onSave }: {
         <button type="button" className="rm-btn" onClick={() => pick("programs")}>Choose games</button>
       </div>
       <p>{mode.programs.length
-        ? "Selected games get High priority unless you put them in Low."
+        ? "Selected games get High priority while Gaming is on. Separate speed limits and firewall rules still apply."
         : "Choose a game for automatic starts and game priority. Manual starts still apply your other settings."}</p>
       <p className="pt-unknown">{gamingWarning}</p>
     </>}
@@ -69,7 +69,7 @@ export function ModeEditor({ initial, place, disabled, onClose, onSave }: {
       </div>
     </>}
     {id === "hotspot" && <p>{hotspotEffect}</p>}
-    <LevelFields groups={mode} place={place} disabled={disabled || busy} action="Done" onChange={async groups => set(groups)} />
+    <LevelFields groups={mode} games={mode.programs} place={place} disabled={disabled || busy} action="Done" onChange={async groups => set(groups)} />
     {suggestions.length > 0 && <div className="pt-row">
       <p>Suggested for Low · <AppNames paths={suggestions} place={place} none="" /></p>
       <button type="button" className="rm-btn" disabled={mode.low.length + suggestions.length > 64}
@@ -93,6 +93,8 @@ export function ModeEditor({ initial, place, disabled, onClose, onSave }: {
     {picker && <AppsDialog title={picker === "programs" ? "Choose games" : "Block internet access"} place={place} chosen={mode[picker]}
       about={picker === "programs" ? "Choose games for Gaming mode." : "These programs cannot connect during this mode. Windows and Nettle are protected."}
       allowed={picker === "programs" ? executable : path => !restricted(path)}
-      action="Done" onClose={() => pick(null)} onSave={async paths => set({ [picker]: paths })} />}
+      action="Done" onClose={() => pick(null)} onSave={async paths => set(picker === "programs"
+        ? { programs: paths, low: effectiveLow({ ...mode, programs: paths }) }
+        : { blocked: paths })} />}
   </fieldset>;
 }

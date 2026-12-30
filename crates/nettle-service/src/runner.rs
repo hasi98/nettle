@@ -519,7 +519,14 @@ pub fn run_with_ready(
     let mode_timer = modes.clone();
     let rules_thread = std::thread::Builder::new()
         .name("nettle-auto-rules".to_string())
-        .spawn(move || rules.run(|| mode_timer.tick()));
+        .spawn(move || rules.run(|| {
+            let started = Instant::now();
+            mode_timer.tick();
+            let elapsed = started.elapsed();
+            if elapsed >= Duration::from_millis(50) && mode_timer.gaming() {
+                tracing::info!(elapsed_ms = elapsed.as_millis() as u64, "Gaming slow mode tick");
+            }
+        }));
     if let Err(err) = &rules_thread {
         tracing::error!(error = %err, "Automatic rules do not work");
     }
@@ -547,6 +554,7 @@ pub fn run_with_ready(
     let alert_interval = Duration::from_secs(60);
     let fw_reconcile_interval = Duration::from_secs(300);
     let mut last_tick = Instant::now();
+    let mut last_gaming_sample: Option<Instant> = None;
     let mut last_emergency = Instant::now();
     let mut last_flush = Instant::now();
     let mut last_maint = Instant::now();
@@ -567,6 +575,13 @@ pub fn run_with_ready(
             let dropped = dropped_events.load(Ordering::Relaxed);
             if let Ok(rb) = ring_buffer.lock() {
                 let tick = rb.snapshot_second(snap_ts, dropped);
+                drop(rb);
+                if !modes.gaming() {
+                    last_gaming_sample = None;
+                } else if last_gaming_sample.is_none_or(|at| at.elapsed() >= Duration::from_secs(15)) {
+                    priorities.log_gaming_sample(&tick);
+                    last_gaming_sample = Some(last_tick);
+                }
                 let _ = live_tx.send(tick);
             }
         }
@@ -629,9 +644,20 @@ pub fn run_with_ready(
         }
 
         if last_fw_reconcile.elapsed() >= fw_reconcile_interval {
+            let gaming = modes.gaming();
             last_fw_reconcile = Instant::now();
             let rep = fw.reconcile_and_expire(&mut db, now_utc_secs());
-            if rep.recreated > 0 || rep.expired > 0 || !rep.drift.is_empty() || rep.last_error.is_some() {
+            if gaming {
+                tracing::info!(
+                    elapsed_ms = last_fw_reconcile.elapsed().as_millis() as u64,
+                    interval_secs = fw_reconcile_interval.as_secs(),
+                    recreated = rep.recreated,
+                    expired = rep.expired,
+                    drift_count = rep.drift.len(),
+                    failed = rep.last_error.is_some(),
+                    "Gaming periodic firewall reconciliation"
+                );
+            } else if rep.recreated > 0 || rep.expired > 0 || !rep.drift.is_empty() || rep.last_error.is_some() {
                 tracing::info!(?rep, "Periodic firewall reconciliation");
             }
         }

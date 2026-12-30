@@ -7,6 +7,7 @@ use nettle_core::capture::CaptureEvent;
 use nettle_core::storage::is_local_ip;
 use nettle_rules::{schedule_active, When};
 use serde::{Deserialize, Serialize};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -15,11 +16,14 @@ use std::sync::{
 use windows::Win32::System::{
     ProcessStatus::EnumProcesses,
     Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     },
 };
-use windows::{core::PWSTR, Win32::Foundation::CloseHandle};
+use windows::{
+    core::PWSTR,
+    Win32::Foundation::{HANDLE, WAIT_TIMEOUT},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,12 +127,15 @@ impl Mode {
     }
     fn levels(&self) -> (Vec<String>, Vec<String>) {
         let mut high = self.high.clone();
+        let mut low = self.low.clone();
+        // Older settings may also list a selected game as Low.
+        low.retain(|path| !contains(&self.programs, path));
         for path in &self.programs {
-            if !contains(&high, path) && !contains(&self.low, path) {
+            if !contains(&high, path) {
                 high.push(path.clone())
             }
         }
-        (high, self.low.clone())
+        (high, low)
     }
 }
 fn contains(list: &[String], path: &str) -> bool {
@@ -297,9 +304,32 @@ fn metered() -> Option<bool> {
         None
     }
 }
-fn running_game(paths: &[String]) -> Option<String> {
-    if paths.is_empty() {
+struct GameProcess {
+    path: String,
+    handle: OwnedHandle,
+}
+
+impl GameProcess {
+    fn running(&self) -> bool {
+        // The handle identifies the original process even if its PID is reused.
+        // SAFETY: The handle remains owned throughout this nonblocking wait.
+        unsafe {
+            WaitForSingleObject(HANDLE(self.handle.as_raw_handle() as isize), 0) == WAIT_TIMEOUT
+        }
+    }
+}
+
+fn running_game(mode: &Mode, cached: &mut Option<GameProcess>) -> Option<String> {
+    let paths = &mode.programs;
+    if !mode.auto || paths.is_empty() {
+        *cached = None;
         return None;
+    }
+    if let Some(game) = cached {
+        if game.running() && contains(paths, &game.path) {
+            return Some(game.path.clone());
+        }
+        *cached = None;
     }
     let mut pids = vec![0u32; 16384];
     let mut bytes = 0;
@@ -308,10 +338,18 @@ fn running_game(paths: &[String]) -> Option<String> {
     let mut buffer = vec![0u16; 32768];
     let keys: std::collections::HashSet<_> = paths.iter().map(|p| p.to_lowercase()).collect();
     for &pid in pids.iter().take(bytes as usize / 4) {
-        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-        else {
-            continue;
-        };
+        // Preserve detection for processes that allow queries but deny waits.
+        let query = PROCESS_QUERY_LIMITED_INFORMATION;
+        let (handle, waitable) =
+            match unsafe { OpenProcess(query | PROCESS_SYNCHRONIZE, false, pid) } {
+                Ok(handle) => (handle, true),
+                Err(_) => match unsafe { OpenProcess(query, false, pid) } {
+                    Ok(handle) => (handle, false),
+                    Err(_) => continue,
+                },
+            };
+        // SAFETY: OpenProcess returned a new handle and ownership transfers once.
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle.0 as _) };
         let mut size = buffer.len() as u32;
         let result = unsafe {
             QueryFullProcessImageNameW(
@@ -321,12 +359,19 @@ fn running_game(paths: &[String]) -> Option<String> {
                 &mut size,
             )
         };
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
         if result.is_ok() {
             let path = String::from_utf16_lossy(&buffer[..size as usize]);
             if keys.contains(&path.to_lowercase()) {
+                if waitable {
+                    let game = GameProcess {
+                        path: path.clone(),
+                        handle: owned,
+                    };
+                    if !game.running() {
+                        continue;
+                    }
+                    *cached = Some(game);
+                }
                 return Some(path);
             }
         }
@@ -346,6 +391,7 @@ pub struct Status {
 #[derive(Default)]
 struct State {
     saved: Saved,
+    game: Option<GameProcess>,
     active: Option<Active>,
     metered: Option<bool>,
     load_error: Option<String>,
@@ -414,6 +460,10 @@ impl Modes {
         self.lock().active.as_ref().is_some_and(|a| a.id == Hotspot)
     }
 
+    pub fn gaming(&self) -> bool {
+        self.rules.gaming()
+    }
+
     pub fn tick(&self) {
         let mut s = self.lock();
         if s.stopped || s.load_error.is_some() {
@@ -424,11 +474,7 @@ impl Modes {
     fn refresh(&self, s: &mut State, restart: bool) {
         let now = SystemClock.now();
         let gaming = &s.saved.modes[Gaming as usize];
-        let game = if gaming.auto {
-            running_game(&gaming.programs)
-        } else {
-            None
-        };
+        let game = running_game(gaming, &mut s.game);
         s.metered = metered();
         let before = s.saved.suppressed;
         let had_hand = s.saved.hand.is_some();
@@ -451,6 +497,8 @@ impl Modes {
             }
         }
         s.active = next;
+        self.rules
+            .set_gaming(s.active.as_ref().is_some_and(|a| a.id == Gaming));
         let mode = s.active.as_ref().map(|a| &s.saved.modes[a.id as usize]);
         let (high, low) = mode.map(Mode::levels).unwrap_or_default();
         self.priorities.overlay(high, low);
@@ -522,7 +570,9 @@ impl Modes {
             return Err(error.clone());
         }
         s.saved.clear();
+        s.game = None;
         s.active = None;
+        self.rules.set_gaming(false);
         self.priorities.overlay(vec![], vec![]);
         self.rules.overlay(vec![], vec![], false);
         if self.path.try_exists().map_err(|e| e.to_string())? {
@@ -533,6 +583,8 @@ impl Modes {
     pub fn shutdown(&self) {
         let mut s = self.lock();
         s.stopped = true;
+        self.rules.set_gaming(false);
+        s.game = None;
         if let Some(session) = &mut s.saved.hand {
             session.used_bytes = self.bytes.load(Ordering::Relaxed);
             if let Err(error) = s.saved.write(&self.path) {
@@ -547,6 +599,49 @@ impl Modes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_game_respects_program_changes_and_auto_toggle() {
+        let exe = std::env::current_exe().unwrap();
+        let mut mode = Mode::new(Gaming);
+        mode.auto = true;
+        mode.programs.push(exe.to_string_lossy().into_owned());
+        let mut cached = None;
+        let path = running_game(&mode, &mut cached).unwrap();
+        let handle = cached.as_ref().unwrap().handle.as_raw_handle();
+        assert_eq!(running_game(&mode, &mut cached), Some(path));
+        assert_eq!(cached.as_ref().unwrap().handle.as_raw_handle(), handle);
+
+        mode.programs[0].push_str(".missing.exe");
+        assert!(running_game(&mode, &mut cached).is_none());
+        assert!(cached.is_none());
+        mode.programs[0] = exe.to_string_lossy().into_owned();
+        assert!(running_game(&mode, &mut cached).is_some());
+        mode.auto = false;
+        assert!(running_game(&mode, &mut cached).is_none());
+        assert!(cached.is_none());
+    }
+
+    #[test]
+    fn exited_game_is_discarded_and_another_match_is_found_immediately() {
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        let mut mode = Mode::new(Gaming);
+        mode.auto = true;
+        mode.programs.push(exe.to_string_lossy().into_owned());
+        let mut cached = Some(GameProcess {
+            path: mode.programs[0].clone(),
+            handle: child.into(),
+        });
+        assert!(!cached.as_ref().unwrap().running());
+        assert!(running_game(&mode, &mut cached).is_some());
+        assert!(cached.unwrap().running());
+    }
 
     #[test]
     fn trigger_order_suppression_and_hand_expiry() {
@@ -586,6 +681,15 @@ mod tests {
         assert!(saved.select(12, 12, Some(true), game()).is_none());
         assert!(saved.select(13, 13, Some(true), None).is_none());
         assert_eq!(saved.select(14, 14, Some(true), game()).unwrap().id, Gaming);
+    }
+
+    #[test]
+    fn selected_games_override_legacy_low_entries_only() {
+        let mut mode = Mode::new(Gaming);
+        mode.programs.push(r"C:\Games\Game.exe".into());
+        let other = String::from(r"C:\Apps\other.exe");
+        mode.low = vec![r"c:\games\game.exe".into(), other.clone()];
+        assert_eq!(mode.levels(), (mode.programs.clone(), vec![other]));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 import type { Level, Mode, Modes, Priorities, PrioritySettings } from "../../modesApi";
 import { getBlockRefusal } from "../../utils/firewall";
+import { key } from "./gameDetection";
 import { fileName, isFullPath, type Status } from "./logic";
 
 export const modeNames = { gaming: "Gaming", work: "Work", hotspot: "Hotspot" };
@@ -47,14 +48,17 @@ export const restricted = (path: string) => !executable(path) || !!getBlockRefus
   || /^[a-z]:\\windows\\/i.test(path) || /^nettle(?:-.+)?\.exe$/i.test(fileName(path));
 
 export function without(paths: string[], remove: string[]) {
-  const taken = new Set(remove.map(path => path.toLowerCase()));
-  return paths.filter(path => !taken.has(path.toLowerCase()));
+  const taken = new Set(remove.map(key));
+  return paths.filter(path => !taken.has(key(path)));
 }
 export function chooseLevel(groups: Groups, level: Level, paths: string[]): Groups {
   return level === "high" ? { high: paths, low: without(groups.low, paths) } : { high: without(groups.high, paths), low: paths };
 }
 export function effectiveHigh(mode: Mode) {
-  return [...mode.high, ...without(mode.programs, [...mode.high, ...mode.low])];
+  return [...mode.high, ...without(mode.programs, mode.high)];
+}
+export function effectiveLow(mode: Mode) {
+  return without(mode.low, mode.programs);
 }
 export function gamingSuggestions(paths: string[], mode: Mode) {
   return without(paths.filter(path => !restricted(path) &&

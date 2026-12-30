@@ -6,6 +6,7 @@
 //! Firewall, websites to `Sites`. The rules, blocks and limits that the user made by hand are never touched.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -137,6 +138,8 @@ pub struct AutoRules {
     path: PathBuf,
     deps: Deps,
     state: Mutex<State>,
+    // Diagnostics must not take the Modes lock while a rule update is in progress.
+    gaming: AtomicBool,
     stop: (Mutex<bool>, Condvar),
 }
 
@@ -248,8 +251,17 @@ impl AutoRules {
             path,
             deps,
             state: Mutex::new(state),
+            gaming: AtomicBool::new(false),
             stop: Default::default(),
         }
+    }
+
+    pub fn set_gaming(&self, active: bool) {
+        self.gaming.store(active, Ordering::Relaxed);
+    }
+
+    pub fn gaming(&self) -> bool {
+        self.gaming.load(Ordering::Relaxed)
     }
 
     /// Keeps everything up to date until `stop`.
@@ -639,7 +651,17 @@ impl AutoRules {
         // Somebody may have switched one off in Windows. It is then made again.
         let mut broken = HashSet::new();
         if check {
-            match backend.list_nettle_rules() {
+            let started = Instant::now();
+            let result = backend.list_nettle_rules();
+            if self.gaming() {
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    interval_secs = every.as_secs(),
+                    failed = result.is_err(),
+                    "Gaming automatic firewall rule scan"
+                );
+            }
+            match result {
                 Ok(rules) => {
                     let own = rules
                         .into_iter()

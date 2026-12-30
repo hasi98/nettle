@@ -17,6 +17,7 @@ mod device_preview;
 mod settings;
 mod tray;
 mod updater;
+mod wake;
 mod window_state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -951,6 +952,7 @@ pub fn run() {
                 let settings = handle.get_webview_window("settings").is_some_and(|w| w.is_focused().unwrap_or(false));
                 let _ = handle.emit("nettle:locked", if settings { "settings" } else { "main" });
             }));
+            wake::start(app.handle().clone(), Arc::clone(&active_setup));
             spawn_live_ws_loop(app.handle().clone(), paused_setup, active_setup);
             spawn_alerts_ws_loop(app.handle().clone());
             let handle = app.handle().clone();
@@ -995,6 +997,7 @@ pub fn run() {
                         });
                     }
                     WindowEvent::Focused(true) => {
+                        wake::focused(window.app_handle(), &active_events);
                         let handle = window.app_handle().clone();
                         tauri::async_runtime::spawn(async move {
                             let client = handle.state::<NettleClient>();
@@ -1025,6 +1028,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            wake::wake_ack,
             opening::opening_shell_ready,
             opening::opening_milestone,
             export::export_csv,

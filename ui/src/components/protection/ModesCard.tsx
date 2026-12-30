@@ -7,7 +7,7 @@ import { Dialog, useAction } from "../remote/ui";
 import { daysText } from "../rules/logic";
 import { Card, useChange, type ProtectionPlace } from "./Card";
 import { fileName } from "./logic";
-import { effectiveHigh, gamingWarning, hasSpeeds, hotspotEffect, modeNames, modesStatus } from "./modeLogic";
+import { effectiveHigh, effectiveLow, gamingWarning, hasSpeeds, hotspotEffect, modeNames, modesStatus } from "./modeLogic";
 import { ModeEditor } from "./ModeEditor";
 import { useGamingSetup } from "./GamingSetup";
 import type { Part } from "./useProtection";
@@ -45,6 +45,8 @@ export function ModesCard({ part, place, priorities, onSpeeds }: {
         const id = mode.id;
         const current = active?.id === id ? active : null;
         const name = modeNames[id];
+        const high = effectiveHigh(mode).length;
+        const low = effectiveLow(mode).length;
         return <section key={id} className="ar-list pt-mode" data-active={!!current || undefined} aria-label={name}>
           <header className="ar-head">
             <div className="ar-text">
@@ -66,7 +68,7 @@ export function ModesCard({ part, place, priorities, onSpeeds }: {
           {id === "hotspot" && <p>{data.metered == null ? "Windows has no metering information. Start by hand." : data.metered ? "This connection is metered." : "This connection is unmetered."}</p>}
           {editing?.id === id ? <ModeEditor initial={editing} place={place} disabled={disabled} onClose={() => edit(null)}
             onSave={async next => { await saveMode(next); reload(); }} />
-            : <p>{[effectiveHigh(mode).length && effectiveHigh(mode).length + " High", mode.low.length && mode.low.length + " Low",
+            : <p>{[high && high + " High", low && low + " Low",
               mode.blocked.length && "Programs blocked · " + mode.blocked.length, mode.websites.length && "Websites blocked · " + mode.websites.length,
               mode.quiet && "Hide notifications", id === "hotspot" && "Pause updates and list downloads"].filter(Boolean).join(" · ")
               || "Choose priority programs and websites to block."}</p>}
@@ -85,7 +87,8 @@ function StartDialog({ mode, ready, replacing, onClose, onStart }: {
   const [minutes, duration] = useState(0);
   const { busy, error, run } = useAction();
   const high = effectiveHigh(mode);
-  const groups: [string, string[]][] = [["High", high], ["Low", mode.low], ["Blocked", mode.blocked], ["Websites", mode.websites]];
+  const low = effectiveLow(mode);
+  const groups: [string, string[]][] = [["High", high], ["Low", low], ["Blocked", mode.blocked], ["Websites", mode.websites]];
   const name = modeNames[mode.id];
   return <Dialog title={"Start " + name + "?"} onClose={onClose}>
     {replacing && <p className="pt-warning">This will stop {replacing}.</p>}
@@ -96,7 +99,7 @@ function StartDialog({ mode, ready, replacing, onClose, onStart }: {
     {mode.quiet && <p>Hide notifications. Questions about new programs still appear when an answer is required.</p>}
     {mode.id === "hotspot" && <p>{hotspotEffect}</p>}
     {mode.id === "gaming" && <p className="pt-warning">{gamingWarning}</p>}
-    {!ready && (high.length > 0 || mode.low.length > 0) && <p className="pt-warning">Priorities will wait until both connection speeds are saved.</p>}
+    {!ready && (high.length > 0 || low.length > 0) && <p className="pt-warning">Priorities will wait until both connection speeds are saved.</p>}
     <label className="rm-field"><span>Duration</span>
       <select value={minutes} onChange={e => duration(Number(e.target.value))}>
         <option value="0">Until I stop it</option>

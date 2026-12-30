@@ -9,6 +9,15 @@ import "@fontsource/inter/700.css";
 import "flag-icons/css/flag-icons.min.css";
 import "./App.css";
 import App from "./App";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+if (isTauri()) {
+  // Answer independently of network requests and the user's live-update pause.
+  void listen<number>("nettle:wake-probe", ({ payload }) => {
+    void invoke("wake_ack", { generation: payload });
+  });
+}
 
 interface ErrorBoundaryState {
   error: Error | null;

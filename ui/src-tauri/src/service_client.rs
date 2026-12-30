@@ -1145,6 +1145,50 @@ fn should_emit_live(paused_live: &AtomicBool, window_active: &AtomicBool) -> boo
     window_active.load(Ordering::Relaxed)
 }
 
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+// The service broadcasts a tick every second even when traffic is zero.
+// Alerts, on the other hand, can legitimately stay silent indefinitely.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Cancel the entire connection loop on resume, including a pending handshake
+// or retry delay. Each new run rereads the token and starts with fresh backoff.
+async fn reconnect_on_wake<F: Future<Output = ()>>(
+    mut wake: tokio::sync::watch::Receiver<u64>,
+    mut run: impl FnMut() -> F,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            Ok(()) = wake.changed() => continue,
+            () = run() => return,
+        }
+    }
+}
+
+type ServiceSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_ws(path: &str, token: &str) -> Option<ServiceSocket> {
+    let mut req = format!("ws://127.0.0.1:{DEFAULT_PORT}{path}")
+        .into_client_request()
+        .ok()?;
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().ok()?);
+    let (stream, _) =
+        tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
+            .await
+            .ok()?
+            .ok()?;
+    Some(stream)
+}
+
+async fn next_live_message<S: futures_util::Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    tokio::time::timeout(LIVE_TIMEOUT, stream.next())
+        .await
+        .ok()
+        .flatten()
+}
+
 pub fn spawn_live_ws_loop(
     app: AppHandle,
     paused_live: Arc<AtomicBool>,
@@ -1163,54 +1207,37 @@ pub fn spawn_live_ws_loop(
             }
         }
 
-        let mut backoff_secs = 1u64;
-        loop {
-            let token = match read_api_token() {
-                Ok(t) => t,
-                Err(TokenError::PermissionDenied(msg)) => {
-                    let _ = app.emit(
-                        "nettle:connection-state",
-                        ConnectionStateEvent::TokenPermissionError { message: msg },
-                    );
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    continue;
-                }
-                Err(err) => {
-                    let _ = app.emit(
-                        "nettle:connection-state",
-                        ConnectionStateEvent::ServiceNotRunning {
-                            message: err.into_user_message(),
-                        },
-                    );
-                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                    backoff_secs = (backoff_secs * 2).min(15);
-                    continue;
-                }
-            };
+        reconnect_on_wake(crate::wake::subscribe(), || async {
+            let mut backoff_secs = 1u64;
+            loop {
+                let token = match read_api_token() {
+                    Ok(t) => t,
+                    Err(TokenError::PermissionDenied(msg)) => {
+                        let _ = app.emit(
+                            "nettle:connection-state",
+                            ConnectionStateEvent::TokenPermissionError { message: msg },
+                        );
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                    Err(err) => {
+                        let _ = app.emit(
+                            "nettle:connection-state",
+                            ConnectionStateEvent::ServiceNotRunning {
+                                message: err.into_user_message(),
+                            },
+                        );
+                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        backoff_secs = (backoff_secs * 2).min(15);
+                        continue;
+                    }
+                };
 
-            let ws_url = format!("ws://127.0.0.1:{DEFAULT_PORT}/v1/live");
-            let mut req = match ws_url.into_client_request() {
-                Ok(r) => r,
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    continue;
-                }
-            };
-            req.headers_mut().insert(
-                "Host",
-                format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
-            );
-            req.headers_mut().insert(
-                "Authorization",
-                format!("Bearer {token}").parse().unwrap(),
-            );
-
-            match tokio_tungstenite::connect_async(req).await {
-                Ok((mut ws_stream, _)) => {
+                if let Some(mut ws_stream) = connect_ws("/v1/live", &token).await {
                     backoff_secs = 1;
                     let _ = app.emit("nettle:connection-state", ConnectionStateEvent::Connected);
 
-                    while let Some(msg) = ws_stream.next().await {
+                    while let Some(msg) = next_live_message(&mut ws_stream).await {
                         match msg {
                             Ok(Message::Text(text)) => {
                                 if should_emit_live(&paused_live, &window_active)
@@ -1223,27 +1250,19 @@ pub fn spawn_live_ws_loop(
                             _ => {}
                         }
                     }
+                }
+                let _ = app.emit(
+                    "nettle:connection-state",
+                    ConnectionStateEvent::ServiceNotRunning {
+                        message: "Service not running".to_string(),
+                    },
+                );
 
-                    let _ = app.emit(
-                        "nettle:connection-state",
-                        ConnectionStateEvent::ServiceNotRunning {
-                            message: "Service not running".to_string(),
-                        },
-                    );
-                }
-                Err(_) => {
-                    let _ = app.emit(
-                        "nettle:connection-state",
-                        ConnectionStateEvent::ServiceNotRunning {
-                            message: "Service not running".to_string(),
-                        },
-                    );
-                }
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(15);
             }
-
-            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-            backoff_secs = (backoff_secs * 2).min(15);
-        }
+        })
+        .await;
     });
 }
 
@@ -1397,110 +1416,128 @@ pub fn spawn_alerts_ws_loop(app: AppHandle) {
         }
 
         let client = NettleClient::new();
-        let mut limiter = ToastRateLimiter::new();
-        let mut backoff_secs = 1u64;
+        reconnect_on_wake(crate::wake::subscribe(), || async {
+            let mut limiter = ToastRateLimiter::new();
+            let mut backoff_secs = 1u64;
 
-        loop {
-            let Ok(token) = read_api_token() else {
-                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(15);
-                continue;
-            };
+            loop {
+                let Ok(token) = read_api_token() else {
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    backoff_secs = (backoff_secs * 2).min(15);
+                    continue;
+                };
 
-            let ws_url = format!("ws://127.0.0.1:{DEFAULT_PORT}/v1/alerts/live");
-            let Ok(mut req) = ws_url.into_client_request() else {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                continue;
-            };
-            req.headers_mut().insert(
-                "Host",
-                format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
-            );
-            req.headers_mut().insert(
-                "Authorization",
-                format!("Bearer {token}").parse().unwrap(),
-            );
-
-            if let Ok((mut ws_stream, _)) = tokio_tungstenite::connect_async(req).await {
-                backoff_secs = 1;
-                crate::ask_popup::check(&app).await;
-                let mut flush_tick = tokio::time::interval(Duration::from_secs(15));
-                loop {
-                    tokio::select! {
-                        msg = ws_stream.next() => {
-                            match msg {
-                                Some(Ok(Message::Text(text))) => {
-                                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
-                                    // A question about a new program. It has a window of its own and is not an alert in the list.
-                                    if let Some(path) = crate::ask_popup::asked_path(&message) {
-                                        crate::ask_popup::asked(&app, path);
-                                        continue;
-                                    }
-                                    if let Ok(alert) = serde_json::from_value::<AlertRow>(message) {
-                                        let _ = app.emit("nettle:alert-created", &alert);
-                                        let ui_settings = crate::settings::load_settings();
-                                        if !ui_settings.desktop_notifications_enabled {
+                if let Some(mut ws_stream) = connect_ws("/v1/alerts/live", &token).await {
+                    backoff_secs = 1;
+                    crate::ask_popup::check(&app).await;
+                    let mut flush_tick = tokio::time::interval(Duration::from_secs(15));
+                    loop {
+                        tokio::select! {
+                            msg = ws_stream.next() => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+                                        // A question about a new program. It has a window of its own and is not an alert in the list.
+                                        if let Some(path) = crate::ask_popup::asked_path(&message) {
+                                            crate::ask_popup::asked(&app, path);
                                             continue;
                                         }
-                                        let settings = client.get_alert_settings().await.unwrap_or_default();
-                                        if should_toast(&alert.kind, &settings)
-                                            && !client.quiet_mode().await
-                                            && limiter.record_or_fold(Instant::now())
-                                        {
-                                            show_desktop_toast(
-                                                &app,
-                                                &ToastPayload {
-                                                    alert_id: Some(alert.id),
-                                                    kind: alert.kind.clone(),
-                                                    severity: alert.severity.clone(),
-                                                    app_name: alert.app_name.clone(),
-                                                    exe_path: alert.exe_path.clone(),
-                                                    title: alert.title.clone(),
-                                                    body: alert.body.clone(),
-                                                    data_json: alert.data_json.clone(),
-                                                },
-                                            );
+                                        if let Ok(alert) = serde_json::from_value::<AlertRow>(message) {
+                                            let _ = app.emit("nettle:alert-created", &alert);
+                                            let ui_settings = crate::settings::load_settings();
+                                            if !ui_settings.desktop_notifications_enabled {
+                                                continue;
+                                            }
+                                            let settings = client.get_alert_settings().await.unwrap_or_default();
+                                            if should_toast(&alert.kind, &settings)
+                                                && !client.quiet_mode().await
+                                                && limiter.record_or_fold(Instant::now())
+                                            {
+                                                show_desktop_toast(
+                                                    &app,
+                                                    &ToastPayload {
+                                                        alert_id: Some(alert.id),
+                                                        kind: alert.kind.clone(),
+                                                        severity: alert.severity.clone(),
+                                                        app_name: alert.app_name.clone(),
+                                                        exe_path: alert.exe_path.clone(),
+                                                        title: alert.title.clone(),
+                                                        body: alert.body.clone(),
+                                                        data_json: alert.data_json.clone(),
+                                                    },
+                                                );
+                                            }
                                         }
                                     }
+                                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                    _ => {}
                                 }
-                                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                                _ => {}
                             }
-                        }
-                        _ = flush_tick.tick() => {
-                            let ui_settings = crate::settings::load_settings();
-                            if ui_settings.desktop_notifications_enabled
-                                && let Some(n) = limiter.take_folded(Instant::now())
-                                && !client.quiet_mode().await
-                            {
-                                show_desktop_toast(
-                                    &app,
-                                    &ToastPayload {
-                                        alert_id: None,
-                                        kind: "digest".to_string(),
-                                        severity: "info".to_string(),
-                                        app_name: Some("Nettle".to_string()),
-                                        exe_path: None,
-                                        title: format!("{n} more network alerts"),
-                                        body: "Click to open Nettle and review recent alerts.".to_string(),
-                                        data_json: "{}".to_string(),
-                                    },
-                                );
+                            _ = flush_tick.tick() => {
+                                let ui_settings = crate::settings::load_settings();
+                                if ui_settings.desktop_notifications_enabled
+                                    && let Some(n) = limiter.take_folded(Instant::now())
+                                    && !client.quiet_mode().await
+                                {
+                                    show_desktop_toast(
+                                        &app,
+                                        &ToastPayload {
+                                            alert_id: None,
+                                            kind: "digest".to_string(),
+                                            severity: "info".to_string(),
+                                            app_name: Some("Nettle".to_string()),
+                                            exe_path: None,
+                                            title: format!("{n} more network alerts"),
+                                            body: "Click to open Nettle and review recent alerts.".to_string(),
+                                            data_json: "{}".to_string(),
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-            backoff_secs = (backoff_secs * 2).min(15);
-        }
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(15);
+            }
+        })
+        .await;
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::check_site_path;
+    use super::{LIVE_TIMEOUT, check_site_path, next_live_message, reconnect_on_wake};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_live_stream_expires_after_the_last_message() {
+        use futures_util::{StreamExt, stream};
+        let mut live = stream::iter([1]).chain(stream::pending());
+        assert_eq!(next_live_message(&mut live).await, Some(1));
+        let start = tokio::time::Instant::now();
+        assert_eq!(next_live_message(&mut live).await, None);
+        assert_eq!(start.elapsed(), LIVE_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_alerts_stay_connected_until_resume() {
+        let (tx, wake) = tokio::sync::watch::channel(0);
+        let starts = std::cell::Cell::new(0);
+        let mut worker = Box::pin(reconnect_on_wake(wake, || async {
+            starts.set(starts.get() + 1);
+            if starts.get() == 1 {
+                std::future::pending::<()>().await;
+            }
+        }));
+        assert!(futures_util::poll!(&mut worker).is_pending());
+        tokio::time::advance(LIVE_TIMEOUT * 360).await;
+        assert!(futures_util::poll!(&mut worker).is_pending());
+        tx.send(1).unwrap();
+        assert!(futures_util::poll!(&mut worker).is_ready());
+        drop(worker);
+        assert_eq!(starts.get(), 2);
+    }
 
     #[test]
     fn a_checked_name_stays_one_value() {

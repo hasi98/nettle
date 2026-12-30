@@ -21,6 +21,10 @@ pub fn is_current(generation: u64) -> bool {
     GENERATION.load(Ordering::SeqCst) == generation
 }
 
+pub fn current_generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
 pub fn closed() {
     PENDING_SHOW.store(false, Ordering::SeqCst);
     *START.lock().unwrap_or_else(|e| e.into_inner()) = None;

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Mode, Priorities } from "../../modesApi";
-import { appsOf, chooseLevel, effectiveHigh, gamingSuggestions, groupsOf, hasSpeeds, mbps, priorityStatus, restricted, settingsOf, speed } from "./modeLogic";
+import { appsOf, chooseLevel, effectiveHigh, effectiveLow, gamingSuggestions, groupsOf, hasSpeeds, mbps, priorityStatus, restricted, settingsOf, speed } from "./modeLogic";
 
 const game = "C:\\Games\\Arena.exe";
 const sync = "D:\\Apps\\OneDrive.exe";
@@ -38,10 +38,13 @@ describe("Windows program choices", () => {
     expect(groupsOf([{ path: game, level: "normal" }])).toEqual({ high: [], low: [] });
     expect(appsOf(chooseLevel(groups, "low", [sync]))).toEqual([{ path: sync, level: "low" }]);
   });
-  it("previews the implicit game priority unless Low was chosen", () => {
+  it("keeps selected games High even with an old Low setting", () => {
     expect(effectiveHigh(mode)).toEqual([game]);
     expect(effectiveHigh({ ...mode, high: [game] })).toEqual([game]);
-    expect(effectiveHigh({ ...mode, low: [game.toLowerCase()] })).toEqual([]);
+    const legacy = { ...mode, low: ["c:/games/arena.exe", sync], blocked: [game] };
+    expect(effectiveHigh(legacy)).toEqual([game]);
+    expect(effectiveLow(legacy)).toEqual([sync]);
+    expect(legacy.blocked).toEqual([game]);
   });
   it("excludes protected programs and only suggests unassigned launchers and storage", () => {
     for (const path of ["C:\\WINDOWS\\shell.exe", "D:\\apps\\nettle-ui.exe", "C:\\Games\\..\\test.exe", "unknown:1"]) expect(restricted(path)).toBe(true);

@@ -6,6 +6,7 @@ import { formatRate } from "../../utils/format";
 import { AppNames, AppsDialog } from "./AppsDialog";
 import { Card, useChange, type ProtectionPlace } from "./Card";
 import { MAX_APPS } from "./logic";
+import { key } from "./gameDetection";
 import { appsOf, chooseLevel, executable, groupsOf, hasSpeeds, mbps, priorityStatus, restricted, settingsOf, speed, type Groups } from "./modeLogic";
 import type { Part } from "./useProtection";
 
@@ -14,10 +15,12 @@ const levels = {
   low: { title: "Low", text: "Share the speed left over after other programs have their turn." },
 };
 
-export function LevelFields({ groups, place, onChange, disabled, action }: {
+export function LevelFields({ groups, games = [], place, onChange, disabled, action }: {
+  games?: string[];
   groups: Groups; place: ProtectionPlace; disabled: boolean; action: string; onChange: (next: Groups) => Promise<unknown>;
 }) {
   const [editing, edit] = useState<Level | null>(null);
+  const selectedGames = new Set(games.map(key));
   return <>
     {(["high", "low"] as const).map(level => (
       <div key={level} className="pt-row pt-level">
@@ -31,7 +34,7 @@ export function LevelFields({ groups, place, onChange, disabled, action }: {
     ))}
     {editing && <AppsDialog title={levels[editing].title + " priority"} place={place} chosen={groups[editing]} action={action}
       about={"Choosing a program moves it here. Remove it to return it to Normal." + (editing === "low" ? " Windows and Nettle are protected." : "")}
-      allowed={editing === "low" ? path => !restricted(path) : executable}
+      allowed={editing === "low" ? path => !restricted(path) && !selectedGames.has(key(path)) : executable}
       onClose={() => edit(null)} onSave={paths => onChange(chooseLevel(groups, editing, paths))} />}
   </>;
 }

@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getModes, normalMode, startMode, type ModeId, type Modes } from "./modesApi";
-import { effectiveHigh, modeNames } from "./components/protection/modeLogic";
+import { effectiveHigh, effectiveLow, modeNames } from "./components/protection/modeLogic";
 import { formatBytes } from "./utils/format";
 import "./networkMode.css";
 import { useGamingSetup } from "./components/protection/GamingSetup";
@@ -89,10 +89,11 @@ function detail(state: Modes) {
   const mode = state.modes.find(m => m.id === a.id);
   if (!mode) return names[a.id];
   const high = effectiveHigh(mode).length;
+  const low = effectiveLow(mode).length;
   const parts = [
     a.id === "hotspot" && formatBytes(a.used_bytes) + " used",
     high && high + " high priority",
-    mode.low.length && mode.low.length + " low priority",
+    low && low + " low priority",
     mode.blocked.length && mode.blocked.length + " blocked apps",
     mode.websites.length && mode.websites.length + " blocked sites",
     mode.quiet && "Notifications muted",

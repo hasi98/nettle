@@ -18,7 +18,10 @@ export function useWindowVisibility(): boolean {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     if (isTauri()) {
-      void listen<boolean>("nettle:window-active", event => setNativeActive(event.payload))
+      void listen<boolean>("nettle:window-active", event => {
+        update();
+        setNativeActive(event.payload);
+      })
         .then(fn => { if (disposed) fn(); else unlisten = fn; })
         .catch(() => {});
     }
