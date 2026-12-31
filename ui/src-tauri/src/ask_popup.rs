@@ -4,7 +4,6 @@
 //! after the other, so there is never more than one window. It also works while only the tray icon runs.
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -111,9 +110,7 @@ pub fn ask_popup_open_nettle(app: AppHandle, unlock: bool, later: Vec<String>) {
     if let Ok(mut pending) = app.state::<AskPopup>().pending.lock() {
         *pending = Some(json!({ "unlock": unlock }));
     }
-    let flags = app.state::<crate::RuntimeFlags>();
-    crate::ensure_main_window(&app, &flags.window_active);
-    flags.window_active.store(true, Ordering::SeqCst);
+    crate::request_main_window(&app);
     // A window that is still loading asks for this by itself when it is ready.
     let _ = app.emit("nettle:open-protection", ());
 }

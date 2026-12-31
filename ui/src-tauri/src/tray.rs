@@ -14,7 +14,6 @@ use tauri::{AppHandle, Emitter, Manager};
 pub fn setup_tray(
     app: &AppHandle,
     paused_live: Arc<AtomicBool>,
-    window_active: Arc<AtomicBool>,
 ) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Open Nettle", true, None::<&str>)?;
     let pause_item = CheckMenuItem::with_id(
@@ -46,7 +45,6 @@ pub fn setup_tray(
 
     let pause_menu_clone = pause_item.clone();
     let paused_for_menu = Arc::clone(&paused_live);
-    let active_for_menu = Arc::clone(&window_active);
 
     let mut builder = TrayIconBuilder::with_id("nettle-tray")
         .menu(&menu)
@@ -60,7 +58,7 @@ pub fn setup_tray(
     builder
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => {
-                crate::ensure_main_window(app, &active_for_menu);
+                crate::request_main_window(app);
             }
             "pause" => {
                 let next = !paused_for_menu.load(Ordering::SeqCst);
@@ -76,7 +74,7 @@ pub fn setup_tray(
                         Ok(_) => { let _ = handle.emit("nettle:firewall-changed", ()); }
                         // The main window asks for permission.
                         Err(e) if e.contains(nettle_lock::LOCKED) => {
-                            crate::ensure_main_window(&handle, &handle.state::<crate::RuntimeFlags>().window_active);
+                            crate::request_main_window(&handle);
                         }
                         Err(_) => {}
                     }
@@ -99,9 +97,8 @@ pub fn setup_tray(
             } = event
             {
                 let app = tray.app_handle();
-                let flags = app.state::<crate::RuntimeFlags>();
                 crate::opening::begin("tray_click");
-                crate::ensure_main_window(app, &flags.window_active);
+                crate::request_main_window(app);
             }
         })
         .build(app)?;
@@ -173,7 +170,7 @@ async fn watch_modes(
         let result = match request {
             Some(1) if old.is_some() && old != Some(1) && crate::gaming_setup_needed() => {
                 crate::GAMING_REQUEST.store(true, Ordering::SeqCst);
-                crate::ensure_main_window(&app, &app.state::<crate::RuntimeFlags>().window_active);
+                crate::request_main_window(&app);
                 let _ = app.emit("nettle:gaming-request", ());
                 client.get_protection("modes").await
             }

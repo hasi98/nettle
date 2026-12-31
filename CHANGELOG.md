@@ -2,6 +2,18 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.6.2] - 2026-12-31
+
+### Windows fixes
+- Opening Nettle again from the Start menu brings back the existing window. Each Windows user session now has one Nettle interface and one tray icon.
+- Fixed a freeze when opening a notification and then clicking the tray icon. Nettle queues overlapping requests and waits for the dashboard to be ready before opening the alert.
+- Starting with 1.6.2, **Download & Install Update** upgrades Nettle in place. After you approve the Windows prompt, setup shows progress and reopens Nettle when the update succeeds.
+
+### Upgrading from 1.6.1
+Quit any duplicate copies using **Quit UI** on each tray icon. If setup asks whether to uninstall first, choose **Do not uninstall** to update in place.
+
+The Windows x64 installer is unsigned. **SHA256SUMS.txt** contains the installer and source archive checksums.
+
 ## [1.6.1] - 2026-12-30
 
 ### Gaming Mode

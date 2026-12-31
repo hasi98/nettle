@@ -318,17 +318,6 @@ function MainApp() {
         void invoke<FirewallStatus>("get_firewall_status").then(setFwStatus).catch(() => {});
       }
     });
-    const unlistenNotifSettings = listen("nettle:open-notification-settings", () => {
-      openSettings("alerts");
-    });
-    const unlistenOpenAlert = listen<number | null>("nettle:open-alert", (ev) => {
-      setActiveTab("alerts");
-      setSelectedApp(null);
-      if (typeof ev.payload === "number") {
-        setSelectedAlertId(ev.payload);
-      }
-    });
-
     const interval = setInterval(() => {
       if (!paused) {
         void refreshSnapshots();
@@ -345,10 +334,38 @@ function MainApp() {
       unlistenAlert.then((fn) => fn());
       unlistenAway.then((fn) => fn());
       unlistenFw.then((fn) => fn());
-      unlistenNotifSettings.then((fn) => fn());
-      unlistenOpenAlert.then((fn) => fn());
     };
-  }, [paused, refreshSnapshots, refreshFirewall, openSettings]);
+  }, [paused, refreshSnapshots, refreshFirewall]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    type Navigation = { kind: "alert"; id: number | null } | { kind: "notification_settings" };
+    const generation = Number(new URLSearchParams(window.location.search).get("generation"));
+    let disposed = false;
+    // Subscribe before draining so clicks during startup cannot fall between the two.
+    let pending = Promise.resolve();
+    const drain = () => {
+      pending = pending.then(async () => {
+        if (disposed) return;
+        const actions = await invoke<Navigation[]>("take_main_navigation", { generation });
+        for (const action of actions) {
+          if (action.kind === "notification_settings") {
+            openSettings("alerts");
+          } else {
+            setActiveTab("alerts");
+            setSelectedApp(null);
+            setSelectedAlertId(action.id);
+          }
+        }
+      }).catch(console.error);
+    };
+    const listener = listen("nettle:main-navigation", drain);
+    void listener.then(drain).catch(console.error);
+    return () => {
+      disposed = true;
+      void listener.then(unlisten => unlisten()).catch(console.error);
+    };
+  }, [openSettings]);
 
   const handleUpdateSettings = (next: UiSettings) => {
     setUseBinaryUnits(Boolean(next.binary_units));

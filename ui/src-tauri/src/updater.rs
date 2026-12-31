@@ -179,12 +179,15 @@ fn launch_installer_elevated(path: &std::path::Path) -> Result<(), String> {
     }
     let verb = to_wide("runas");
     let exe = to_wide(&path.to_string_lossy());
+    // Tauri NSIS: keep the existing installation, show progress without the
+    // uninstall choice, and restart as the desktop user only after success.
+    let args = to_wide("/UPDATE /P /R");
     let res = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(exe.as_ptr()),
-            PCWSTR::null(),
+            PCWSTR(args.as_ptr()),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )

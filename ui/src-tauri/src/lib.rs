@@ -5,6 +5,8 @@ mod demo;
 mod export;
 mod game_candidates;
 mod icons;
+#[cfg(windows)]
+mod instance;
 mod lock;
 mod opening;
 #[cfg(feature = "reopen-probe")]
@@ -754,40 +756,21 @@ fn set_main_webview_memory_target(window: &tauri::WebviewWindow, active: bool) {
     let _ = (window, active);
 }
 
-pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
-    if let Some(win) = app.get_webview_window("main") {
-        if opening::PENDING_SHOW.load(Ordering::SeqCst) { return false; }
-        let _ = win.unminimize();
-        let _ = win.show();
-        set_main_webview_memory_target(&win, true);
-        let _ = win.set_focus();
-        window_active.store(true, Ordering::SeqCst);
-        let _ = app.emit("nettle:window-active", true);
-        return false;
-    }
+pub fn request_main_window(app: &AppHandle) {
+    opening::request(app, None);
+}
 
-    // Closing the main window releases its WebView. Recreate it only when absent,
-    // and never race another tray or notification request to create it.
-    static CREATING_MAIN: AtomicBool = AtomicBool::new(false);
-    if CREATING_MAIN.swap(true, Ordering::SeqCst) {
-        return false;
-    }
-    struct CreationGuard;
-    impl Drop for CreationGuard {
-        fn drop(&mut self) {
-            CREATING_MAIN.store(false, Ordering::SeqCst);
-        }
-    }
-    let _creation = CreationGuard;
+// Only called by the serialized blocking worker, never by the event loop.
+fn ensure_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        if opening::PENDING_SHOW.load(Ordering::SeqCst) { return false; }
+        if opening::PENDING_SHOW.load(Ordering::SeqCst) { return; }
         let _ = win.unminimize();
         let _ = win.show();
         set_main_webview_memory_target(&win, true);
         let _ = win.set_focus();
-        window_active.store(true, Ordering::SeqCst);
+        app.state::<RuntimeFlags>().window_active.store(true, Ordering::SeqCst);
         let _ = app.emit("nettle:window-active", true);
-        return false;
+        return;
     }
 
     let initial = load_settings();
@@ -801,7 +784,7 @@ pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
         ThemeMode::Light => "light",
         ThemeMode::Dark => "dark",
     };
-    let url = format!("index.html?openingTheme={mode}");
+    let url = format!("index.html?openingTheme={mode}&generation={generation}");
     if let Ok(win) = tauri::WebviewWindowBuilder::new(
         app,
         "main",
@@ -826,10 +809,9 @@ pub fn ensure_main_window(app: &AppHandle, window_active: &AtomicBool) -> bool {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             if opening::is_current(generation) { opening::show_pending(&win); }
         });
-        return true;
+        return;
     }
     opening::PENDING_SHOW.store(false, Ordering::SeqCst);
-    false
 }
 
 #[tauri::command]
@@ -840,37 +822,15 @@ fn hide_alert_toast(app: AppHandle) {
 }
 
 #[tauri::command]
-fn open_notification_settings(app: AppHandle, flags: State<'_, RuntimeFlags>) {
-    if let Some(toast) = app.get_webview_window("alert-toast") {
-        let _ = toast.close();
-    }
-    let freshly_created = ensure_main_window(&app, &flags.window_active);
-    if freshly_created {
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-            let _ = handle.emit("nettle:open-notification-settings", ());
-        });
-    } else {
-        let _ = app.emit("nettle:open-notification-settings", ());
-    }
+fn open_notification_settings(app: AppHandle) {
+    opening::request(&app, Some(opening::Navigation::NotificationSettings));
+    hide_alert_toast(app);
 }
 
 #[tauri::command]
-fn open_alert_from_toast(app: AppHandle, flags: State<'_, RuntimeFlags>, alert_id: Option<i64>) {
-    if let Some(toast) = app.get_webview_window("alert-toast") {
-        let _ = toast.close();
-    }
-    let freshly_created = ensure_main_window(&app, &flags.window_active);
-    if freshly_created {
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-            let _ = handle.emit("nettle:open-alert", alert_id);
-        });
-    } else {
-        let _ = app.emit("nettle:open-alert", alert_id);
-    }
+fn open_alert_from_toast(app: AppHandle, alert_id: Option<i64>) {
+    opening::request(&app, Some(opening::Navigation::Alert(alert_id)));
+    hide_alert_toast(app);
 }
 
 #[tauri::command]
@@ -890,6 +850,11 @@ async fn download_and_install_update(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let start_hidden = std::env::args_os().any(|arg| arg == "--hidden");
+    #[cfg(windows)]
+    let Some(instance) = instance::acquire(start_hidden).expect("Failed to register Nettle instance") else {
+        return;
+    };
     let paused_live = Arc::new(AtomicBool::new(false));
     let window_active = Arc::new(AtomicBool::new(true));
 
@@ -919,7 +884,6 @@ pub fn run() {
         ))
         .setup(move |app| {
             let initial = load_settings();
-            let start_hidden = std::env::args().any(|a| a == "--hidden");
             if let Some(win) = app.get_webview_window("main") {
                 let light = settings::light_window_theme(&initial.theme);
                 let _ = win.set_background_color(Some(main_background(light)));
@@ -927,8 +891,11 @@ pub fn run() {
                     apply_window_vibrancy(&win, true, !light);
                 }
                 if start_hidden {
-                    let _ = win.close();
+                    opening::closed();
                     active_setup.store(false, Ordering::SeqCst);
+                    if win.close().is_err() {
+                        opening::finish_close(app.handle());
+                    }
                 } else {
                     window_state::restore(&win);
                     let _ = win.show();
@@ -936,7 +903,7 @@ pub fn run() {
                     window_state::shown(&win);
                 }
             }
-            tray::setup_tray(app.handle(), Arc::clone(&paused_setup), Arc::clone(&active_setup))?;
+            tray::setup_tray(app.handle(), Arc::clone(&paused_setup))?;
             if !start_hidden {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -960,6 +927,8 @@ pub fn run() {
                 let remote = handle.state::<Arc<remote::Remote>>().inner().clone();
                 remote.start(Box::new(move |event, payload| { let _ = handle.emit(event, payload); })).await;
             });
+            #[cfg(windows)]
+            instance.listen(app.handle().clone())?;
             #[cfg(feature = "reopen-probe")]
             opening_probe::start(app.handle().clone());
             Ok(())
@@ -1029,6 +998,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             wake::wake_ack,
+            opening::take_main_navigation,
             opening::opening_shell_ready,
             opening::opening_milestone,
             export::export_csv,
@@ -1153,6 +1123,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| match event {
+            // Tauri has now released the old "main" label.
+            tauri::RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. }
+                if label == "main" => opening::finish_close(app),
             tauri::RunEvent::ExitRequested { api, code, .. } => {
                 // Only exit when explicitly requested via app.exit(0) (e.g. tray "Quit UI").
                 if code.is_none() {
