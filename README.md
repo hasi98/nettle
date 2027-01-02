@@ -213,6 +213,8 @@ Found a bug or missing something? [Open an issue](https://github.com/hasi98/nett
 
 If Nettle helps you, a ⭐ helps other people find it.
 
+You can also [support Nettle on Ko-fi](https://ko-fi.com/nettleapp) to help fund bug fixes and new features.
+
 <details>
 <summary><strong>Build it yourself (Windows)</strong></summary>
 

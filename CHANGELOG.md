@@ -2,6 +2,13 @@
 
 All notable changes to Nettle are documented in this file.
 
+## [1.6.3] - 2027-01-02
+
+### Windows dashboard
+- The app filter now closes when you click outside it, press Escape, or switch to another window. Your selected app stays filtered.
+- Traffic remembers your graph time range when you switch tabs or restart Nettle.
+- Added an optional **Support Nettle** link in the Settings footer. It opens [Ko-fi](https://ko-fi.com/nettleapp) in your browser.
+
 ## [1.6.2] - 2026-12-31
 
 ### Windows fixes

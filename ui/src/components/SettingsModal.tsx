@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useState } from "react";
 import type {
   AccentColor,
@@ -1346,9 +1347,26 @@ export function SettingsModal({
 
         {/* Footer */}
         <div
-          className="h-11 px-4 border-t flex items-center justify-end shrink-0"
+          className="h-11 px-4 border-t flex items-center justify-between shrink-0"
           style={{ borderColor: "var(--glass-border)", backgroundColor: "var(--glass-strip-bg)" }}
         >
+          <button
+            type="button"
+            title="Donate on Ko-fi (opens in your browser)"
+            className="group flex items-center gap-1.5 py-1 rounded text-[11px] cursor-pointer hover:underline"
+            style={{ color: "var(--text-secondary)" }}
+            onClick={() => {
+              const url = "https://ko-fi.com/nettleapp";
+              void openUrl(url).catch(() => window.alert(`Couldn't open your browser. Visit ${url}`));
+            }}
+          >
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
+              stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"
+              className="fill-transparent transition-colors group-hover:text-rose-500 group-hover:fill-rose-500">
+              <path d="M12 21 3.5 12.5a5.7 5.7 0 0 1 8-8l.5.5.5-.5a5.7 5.7 0 0 1 8 8Z" />
+            </svg>
+            Support Nettle
+          </button>
           <button
             type="button"
             onClick={onClose}

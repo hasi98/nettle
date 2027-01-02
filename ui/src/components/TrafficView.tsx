@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { dismissFilter, RANGES, readRange, saveRange } from "../utils/trafficControls";
 import { sampleApps, sampleUsage } from "../sampleTraffic";
 import { reportOpening } from "../utils/openingTiming";
 import { invoke } from "@tauri-apps/api/core";
@@ -30,13 +31,6 @@ import { ExportButton } from "./ExportButton";
 
 type SubMode = "graph" | "breakdown" | "map" | "usage";
 type UsageDays = 7 | 30 | 90;
-
-const RANGES: Array<{ key: TimeRangeKey; label: string }> = [
-  { key: "5m", label: "5 Minutes" },
-  { key: "1h", label: "1 Hour" },
-  { key: "24h", label: "24 Hours" },
-  { key: "7d", label: "7 Days" },
-];
 
 const MAP_NAME_ALIASES: Record<string, string> = {
   US: "United States of America",
@@ -312,16 +306,22 @@ export function TrafficView({
   onSelectAlert: (alertId: number) => void;
 }) {
   const [subMode, setSubMode] = useState<SubMode>("graph");
-  const [range, setRange] = useState<TimeRangeKey>("1h");
+  const [range, setRange] = useState<TimeRangeKey>(readRange);
   const [direction, setDirection] = useState<"down" | "up">("down");
   const [filterAppId, setFilterAppId] = useState<number | "all">("all");
   const [filterOpen, setFilterOpen] = useState(false);
+  const filterRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (filterOpen && filterRoot.current) {
+      return dismissFilter(filterRoot.current, () => setFilterOpen(false));
+    }
+  }, [filterOpen]);
 
   const apps = import.meta.env.DEV && preview ? sampleApps : realApps;
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [windowBounds, setWindowBounds] = useState<{ from: number; to: number }>(() => {
     const to = Math.floor(Date.now() / 1000);
-    return { from: to - rangeToSeconds("1h"), to };
+    return { from: to - rangeToSeconds(range), to };
   });
   const [loading, setLoading] = useState(false);
 
@@ -933,9 +933,10 @@ export function TrafficView({
       >
         {/* Left: Filter + Direction toggle */}
         <div className="flex items-center gap-2 justify-self-start">
-          <div className="relative">
+          <div className="relative" ref={filterRoot}>
             <button
               type="button"
+              aria-expanded={filterOpen}
               onClick={() => setFilterOpen((o) => !o)}
               className="px-2.5 py-1 rounded-full glass-subtle text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-white/10"
               style={
@@ -1127,7 +1128,11 @@ export function TrafficView({
             <select
               aria-label="Time window"
               value={range}
-              onChange={(e) => setRange(e.target.value as TimeRangeKey)}
+              onChange={(e) => {
+                const next = e.target.value as TimeRangeKey;
+                setRange(next);
+                saveRange(next);
+              }}
               className="px-2.5 py-1 rounded-full text-[11px] font-medium glass-subtle cursor-pointer"
               style={{ color: "var(--text-primary)" }}
             >
